@@ -13,6 +13,7 @@ mod echo;
 mod finish;
 mod keywords;
 mod listen;
+mod manifest;
 mod models;
 mod notify;
 mod reply;

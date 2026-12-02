@@ -25,6 +25,7 @@
 | `run-assistant.sh` | 语音助手：安装之后是否会打开麦克风（声卡没有打开时只报告一次）；`miyu listen` 能否开始和结束对话（切换、`on`、`off`）；不认识的参数；重启以后不保留对话 |
 | `run-turn.sh` | 完整的一轮：唤醒（唤醒词“周望军”，使用 KWS 的 `5.wav`）→ 识别成文字 → `voice` 场所 → 假模型流式返回 → 逐句交给 `tts`。可以使用的开关：`MIYU_VOICE_TEST_MIC_CUT_IN=<wav>` 加上 `TTS_DELAY=6` 测试一开口就打断（再加上 `HALF_DUPLEX=1` 会关闭 `说话时可以打断 AI`，这时无法打断）；`FAKE_CHAT_TOOL=say PERSONA_VOICE=nova` 测试按人格选择音色；`MIYU_VOICE_MEASURE=1` 输出时延；`BY_COMMAND=1` 不说唤醒词，而是用 `miyu listen` 开始对话、结束后关闭（假麦克风换成 `model-dl` 里的 `zh.wav`） |
 | `run-end.sh` | AI 自己结束一场对话（施工 VO-51）：`miyu listen on` 开始对话，假麦克风说一句（SenseVoice 的 `zh.wav`），假模型调用 `end_conversation`。输出工具面里有没有这件工具、这一轮完了多久弹出“对话结束”（不调用工具时要等 30 秒的追问窗口过完，用 `NO_TOOL=1` 对照）、提示音的记录（开始时响 `wake`，结束时不响）。它使用 PATH 里装好的 `miyu`（或者 `MIYU_BIN`）和本仓库 `target/debug` 里的程序（或者 `PROFILE=release`），暂存目录里要有 `zh.wav` 和 `vi-cache/` |
+| `run-settings.sh` | 语音助手的配置页引用朗读的设置（施工 VO-51，核心 PK-11）：安装三个包，输出 `config.schema` 里 `say.voice`、`say.speed`、`say.personas` 在哪几组（朗读、语音助手各一行，语音助手那一行带 `declared_by`），修改以后读到的值。它使用 `MIYU_CORE` 里编好的核心（默认 `target/debug`，`CORE_PROFILE=release` 换成 release）和本仓库 `target/debug` 里的程序 |
 | `gap.sh` | 句子和句子之间是否断开：使用假的实时音箱（ALSA 的 file 插件把声音写进管道，`pace.py` 按实时速度读取），每句 2 秒、合成慢 1 秒，输出声卡打开了几次、每次播放了多久、中间静音了多久 |
 | `measure.sh` | 量尺：三个程序空闲时的 RSS、PSS 和私有匿名内存，识别在冷启动和热启动时的时延，识别子进程的峰值，语音助手开着并监听静音时的内存和 CPU 占用 |
 

@@ -4,7 +4,8 @@
 [package]
 version = "0.1.3"
 # 最低要求的 Miyu 版本。旧版本的核心读到这一行，会先提示需要更新 Miyu，而不是报告不认识的设置写法。
-miyu = "2026.11.0-rc.2.4"
+# 2026.11.0-rc.9 是第一个读得懂设置引用 from 的核心（PK-11，施工 VO-51）：再旧的读到 from 会拒这份清单。
+miyu = "2026.11.0-rc.9"
 targets = ["linux-x86_64", "macos-aarch64", "windows-x86_64"]
 protocol = [1, 1]
 name = { en = "Voice assistant", zh = "语音助手", ja = "音声アシスタント" }
@@ -35,7 +36,7 @@ platform = "voice"
 [depends]
 packages = ["voice-input", "say"]
 
-# 配置页（设计 20 第九节「配置页」）：唤醒词、灵敏度、麦克风、人格、预设。键是 voice-assistant.*。
+# 配置页（设计 20 第九节「配置页」）：唤醒词、灵敏度、麦克风、人格、预设，后面是引用朗读的音色、语速（施工 VO-51）。键是 voice-assistant.*。
 # 唤醒词、门槛、麦克风改了当场生效（施工 VO-44：程序收到配置推送就照新的重建、重开，不用等它重开）。
 
 [settings.wake_words]
@@ -92,3 +93,19 @@ layers = ["system"]
 applies = "new_session"
 name = { en = "Preset", zh = "预设", ja = "プリセット" }
 description = { en = "The preset of the voice conversation, which decides what the AI can use. If you don't choose one, the default preset is used. After a change, the next voice conversation starts a new session.", zh = "语音对话使用的预设，它决定 AI 能使用哪些功能。不选择时使用默认的预设。修改之后，下一次语音对话会开始一个新的会话。", ja = "音声会話のプリセット（AI が使える機能）。未選択なら既定のプリセット。変更すると、次の音声会話から新しいセッションになります。" }
+
+# 说话的声音（施工 VO-51，项目主人 12-02：「在语音助手的软件包配置页配置声音更合理」）：引用朗读的默认音色、语速、每个人格的
+# 音色（核心 PK-11），不另存一份。配置里只有 say.* 那几项，两个包的配置页改的是同一项，显示的值始终一致；名字、说明照朗读那边。
+# 引擎、地址和密钥留在朗读的配置页。这个程序不读它们：念的时候交 tts，由朗读照这几项挑音色。
+
+[settings.voice]
+from = "say.voice"
+type = "text"
+
+[settings.speed]
+from = "say.speed"
+type = "number"
+
+[settings.personas]
+from = "say.personas"
+type = "list"

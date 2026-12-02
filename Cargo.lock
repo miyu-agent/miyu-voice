@@ -1224,6 +1224,7 @@ dependencies = [
  "serde_json",
  "sherpa-onnx",
  "sonora",
+ "toml_edit",
  "voice-common",
 ]
 
