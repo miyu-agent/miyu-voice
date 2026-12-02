@@ -4,7 +4,8 @@
 //!
 //! 包装着、没停用就一直听唤醒词（项目主人 2026-11-10 定）：不想让它听的，在软件包里把它停用。`miyu listen` 开关的是对话：
 //! 开了同喊了唤醒词，响一声、等 30 秒你开口；关了她还在想、在说的打断，回到只等唤醒词。对话自己也会结束：叫醒了一直没
-//! 开口、她答完 30 秒没再说，弹一条「对话结束」（施工 VO-18）。结束都不响（施工 VO-51，项目主人 12-02，[`crate::cues`]）。
+//! 开口、她答完 30 秒没再说，或者她调了 `end_conversation`（[`crate::finish`]），弹一条「对话结束」（施工 VO-18）。结束都不
+//! 响（施工 VO-51，项目主人 12-02，[`crate::cues`]）。
 //!
 //! 配置改了当场生效（施工 VO-44，项目主人 2026-11-20 验收第 1、3 条）：唤醒词、门槛下一帧照新的重建听的那一套
 //! （[`crate::ears`]），换了麦克风关了重开；换了人格、预设的，这一场对话完了另开一个语音会话（[`crate::choice`]），不打断正在说的。
@@ -23,6 +24,7 @@ use crate::choice::Choice;
 use crate::conversation::Conversation;
 use crate::cues::{self, Moment};
 use crate::ears::{self, Ears, Tuning};
+use crate::finish;
 use crate::listen::{Event, Listener, RATE};
 use crate::models::Models;
 use crate::notify::{Notice, Notifier, Step};
@@ -143,6 +145,11 @@ impl Service {
         // 配置页麦克风下拉的选项（施工 VO-21）。
         ext.method_with(Method::new("microphones"), |_, _, core| {
             Ok(voice_common::mic::choices(&core.language()))
+        });
+        // 她自己结束这一场对话（施工 VO-51）。
+        let service = Arc::clone(self);
+        ext.tool(finish::spec(), move |_, call| {
+            finish::call(service.conversation(), &service.switches, call.session())
         });
         // 会话推来的事件（订阅了 events 流）：她的回答一句句念。
         let service = Arc::clone(self);

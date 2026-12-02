@@ -12,7 +12,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use miyu_ext::Core;
 use serde_json::{Value, json};
@@ -21,8 +21,10 @@ use voice_common::{blobs, refusal};
 
 use crate::capture::Switches;
 use crate::choice::Choice;
+use crate::finish;
 use crate::notify::{Identity, Notice, Notifier, Step};
 use crate::reply::Reply;
+use crate::window::Window;
 
 /// 场所编号。
 pub const VENUE: &str = "voice:local";
@@ -36,25 +38,6 @@ const INTERRUPTED_FACT: &str = "The person cut in while you were speaking. They 
 
 /// 告诉她这一场是念出来的（第九节「告诉她这一轮是念出来的」）：客观写明，不指使；记在 `docs/prompt-ledger.md`。
 const SPOKEN_FACT: &str = "This conversation is spoken: what you write is read aloud to the person, and they don't see the text.";
-
-/// 窗口：开着的时候说话不用唤醒词。
-#[derive(Debug, Default)]
-pub struct Window {
-    /// 她这一轮还在想、在说。
-    in_turn: bool,
-    /// 念完以后开到什么时候。
-    until: Option<Instant>,
-    /// 这一轮半路关了对话（`miyu listen off`）：这一轮完了不开追问窗口。
-    closed: bool,
-}
-
-impl Window {
-    /// 现在开着没有。
-    #[must_use]
-    pub fn open(&self) -> bool {
-        self.in_turn || self.until.is_some_and(|until| Instant::now() < until)
-    }
-}
 
 /// 一场谈话：会话编号、窗口、要念的句子。
 pub struct Conversation {
@@ -96,6 +79,13 @@ impl Conversation {
         notifier: &Arc<Notifier>,
         speaker: &Speaker,
     ) -> Result<Arc<Conversation>, String> {
+        // 结束对话的工具只在这个场所里给（场所插件，核心只记在内存里：每次连上都报一次）。
+        if let Err(error) = core.call(
+            "venue.plugins",
+            json!({"venue": VENUE, "on": [finish::PLUGIN]}),
+        ) {
+            eprintln!("miyu-voice-assistant: venue.plugins: {error}");
+        }
         let opened = core
             .call("venue.session", choice.session_params(VENUE, OWNER, fresh))
             .map_err(|error| format!("venue.session: {error}"))?;
@@ -160,15 +150,27 @@ impl Conversation {
 
     /// 关了对话（`miyu listen off`）：追问窗口收掉；她还在想、在说的，打断这一轮（同开口就打断），完了也不再开窗口。
     pub fn close(&self, core: &Core) {
-        let in_turn = {
-            let mut window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
-            window.until = None;
-            window.closed = window.in_turn;
-            window.in_turn
-        };
-        if in_turn {
+        if self
+            .window
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .close()
+        {
             self.barge_in(core);
         }
+    }
+
+    /// 她自己结束对话（`end_conversation`，施工 VO-51）：不打断，这一轮说的照样念完，完了不开追问窗口。不是这一场的会话
+    /// （另开了会话以后，旧会话在别的头里接着聊）交回 `false`、什么都不做。
+    pub fn finish(&self, session: &str) -> bool {
+        if session != self.session {
+            return false;
+        }
+        self.window
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .close();
+        true
     }
 
     /// 窗口现在开着没有（收麦的线程照它决定要不要唤醒词）。
@@ -245,10 +247,11 @@ impl Conversation {
         }
         let body = &event["body"];
         match event["kind"].as_str() {
-            Some("turn.started") => {
-                let mut window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
-                window.in_turn = true;
-            }
+            Some("turn.started") => self
+                .window
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .turn_started(),
             Some("model.delta") => {
                 let index = body["index"].as_u64().unwrap_or(0);
                 if let Some(kind) = body["start"].as_str() {
@@ -438,10 +441,10 @@ fn play_in_order(core: &Core, speaking: &Speaking, turn: &Turn, to_play: mpsc::R
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .clear();
-                let mut window = turn.window.lock().unwrap_or_else(PoisonError::into_inner);
-                window.in_turn = false;
-                window.until =
-                    (!std::mem::take(&mut window.closed)).then(|| Instant::now() + FOLLOW_UP);
+                turn.window
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .turn_ended(FOLLOW_UP);
             }
         }
     }
@@ -454,6 +457,3 @@ fn play(core: &Core, speaker: &Speaker, audio: &str) -> Result<bool, String> {
         PlayError::BadAudio(why) | PlayError::NoSpeaker(why) => why,
     })
 }
-
-#[cfg(test)]
-mod tests;

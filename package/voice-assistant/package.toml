@@ -25,8 +25,8 @@ args = ["serve"]
 start = "always"
 # audio.record：听唤醒词；audio.play：提示音；packages.call：调 stt、tts；act_for_external：在 voice 场所里替主人说话
 # （核心 VA-1：voice 平台的 owner 天然是主人）；events.read：订阅会话，一句一句念出 AI 的回答；sessions.drive：开口打断时
-# 打断这一轮（session.interrupt）。
-capabilities = ["audio.record", "audio.play", "packages.call", "act_for_external", "events.read", "sessions.drive"]
+# 打断这一轮（session.interrupt）；tools：AI 结束这一场语音对话的工具 end_conversation（施工 VO-51，只在语音场所里给）。
+capabilities = ["audio.record", "audio.play", "packages.call", "act_for_external", "events.read", "sessions.drive", "tools"]
 
 # 场所会话的平台：voice:local 一个场所，只有主人（设计 20 第九节，2026-11-10 定）。
 [connection]

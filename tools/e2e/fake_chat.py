@@ -1,5 +1,6 @@
 # 假的 OpenAI 兼容对话服务：POST /v1/chat/completions 记下请求体，流式回一段固定的回答（SSE）。
-# FAKE_CHAT_TOOL=<工具名>：请求里带了工具、对话里还没有工具结果的，先叫这件工具（参数 {"text": ...}），拿到结果以后照常回字。
+# FAKE_CHAT_TOOL=<工具名>：请求里带了工具、对话里还没有工具结果的，先叫这件工具（参数 {"text": ...}，FAKE_CHAT_ARGS 写了的照它），
+# 拿到结果以后照常回字。
 import http.server, json, os, sys, time
 
 LOG = sys.argv[2]
@@ -33,7 +34,7 @@ class H(http.server.BaseHTTPRequestHandler):
         offered = [t["function"]["name"] for t in body.get("tools") or []]
         if tool and tool in offered and not has_result:
             call = {"index": 0, "id": "call_1", "type": "function",
-                    "function": {"name": tool, "arguments": json.dumps({"text": "**你好**，我在。"}, ensure_ascii=False)}}
+                    "function": {"name": tool, "arguments": os.environ.get("FAKE_CHAT_ARGS") or json.dumps({"text": "**你好**，我在。"}, ensure_ascii=False)}}
             sse(self, chunk({"tool_calls": [call]}))
             sse(self, chunk({}, "tool_calls"))
         else:

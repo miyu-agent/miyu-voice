@@ -10,12 +10,14 @@ mod conversation;
 mod cues;
 mod ears;
 mod echo;
+mod finish;
 mod keywords;
 mod listen;
 mod models;
 mod notify;
 mod reply;
 mod service;
+mod window;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
