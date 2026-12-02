@@ -35,7 +35,7 @@ pub struct Switches {
     pub open: Arc<AtomicBool>,
     /// 关了对话：收麦的线程把唤醒以后等下一句的那一段也收掉。
     pub ended: Arc<AtomicBool>,
-    /// 对话是 `miyu listen off` 关的（已经响过、说过）：收麦的线程看到对话完了不再响、不再说。
+    /// 对话是 `miyu listen off` 关的（已经说过）：收麦的线程看到对话完了不再说。
     pub silenced: Arc<AtomicBool>,
     /// 她在说话。
     pub speaking: Arc<AtomicBool>,

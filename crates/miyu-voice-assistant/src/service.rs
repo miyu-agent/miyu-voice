@@ -3,8 +3,8 @@
 //! 接着说不用再叫她。
 //!
 //! 包装着、没停用就一直听唤醒词（项目主人 2026-11-10 定）：不想让它听的，在软件包里把它停用。`miyu listen` 开关的是对话：
-//! 开了同喊了唤醒词，响一声、等 30 秒你开口；关了响另一声，她还在想、在说的打断，回到只等唤醒词。对话自己也会结束：
-//! 叫醒了一直没开口、她答完 30 秒没再说，响结束那一声、弹一条「对话结束」（施工 VO-18，主人：「什么时候off啊？」）。
+//! 开了同喊了唤醒词，响一声、等 30 秒你开口；关了她还在想、在说的打断，回到只等唤醒词。对话自己也会结束：叫醒了一直没
+//! 开口、她答完 30 秒没再说，弹一条「对话结束」（施工 VO-18）。结束都不响（施工 VO-51，项目主人 12-02，[`crate::cues`]）。
 //!
 //! 配置改了当场生效（施工 VO-44，项目主人 2026-11-20 验收第 1、3 条）：唤醒词、门槛下一帧照新的重建听的那一套
 //! （[`crate::ears`]），换了麦克风关了重开；换了人格、预设的，这一场对话完了另开一个语音会话（[`crate::choice`]），不打断正在说的。
@@ -21,12 +21,12 @@ use voice_common::{audio, blobs, newest, speaker::Speaker};
 use crate::capture::{self, Switches};
 use crate::choice::Choice;
 use crate::conversation::Conversation;
+use crate::cues::{self, Moment};
 use crate::ears::{self, Ears, Tuning};
 use crate::listen::{Event, Listener, RATE};
 use crate::models::Models;
 use crate::notify::{Notice, Notifier, Step};
 use crate::reply::Reply;
-use voice_common::chime::{self, Chime};
 
 /// 喊了唤醒词以后等下一句多久（只说了唤醒词的）：这么久还没开口就不等了，开了口的等这一句说完。
 const AWAIT: Duration = Duration::from_secs(8);
@@ -299,10 +299,10 @@ impl Service {
                 let open = awaiting.is_some() || follow_up;
                 switches.open.store(open, Ordering::SeqCst);
                 listener.set_window(open);
-                // 对话自己结束了（`miyu listen off` 关的那边已经响过、说过）。
+                // 对话自己结束了（`miyu listen off` 关的那边已经说过）。
                 if was_open && !open {
                     if !switches.silenced.swap(false, Ordering::SeqCst) {
-                        chime::play(&service.speaker, Chime::Off);
+                        cues::play(&service.speaker, Moment::Ended);
                         service.notifier.show(Notice::ConversationOff);
                     }
                     // 对话时改了人格、预设的，这会儿另开会话。
@@ -435,7 +435,7 @@ fn understand(core: &Core, audio: &[f32]) -> Result<Option<String>, String> {
 
 impl Service {
     /// `listen {to: on|off|toggle}`（`miyu listen`、绑它的热键）：开、关对话，交回现在开没开。开了同喊了唤醒词（响一声，
-    /// 等 30 秒你开口）；在对话里（喊唤醒词叫来的也算）切一下是关：响另一声，收掉窗口，她还在想、在说的打断这一轮。
+    /// 等 30 秒你开口）；在对话里（喊唤醒词叫来的也算）切一下是关：收掉窗口，她还在想、在说的打断这一轮。
     fn switch(&self, params: &Value, core: &Core) -> Result<Value, MethodError> {
         let switches = &self.switches;
         let now = switches.open.load(Ordering::SeqCst);
@@ -463,7 +463,7 @@ impl Service {
                 let core = core.clone();
                 std::thread::spawn(move || conversation.close(&core));
             }
-            chime::play(&self.speaker, Chime::Off);
+            cues::play(&self.speaker, Moment::Ended);
             self.notifier.show(Notice::ConversationOff);
         }
         Ok(json!({"listening": on}))
@@ -474,7 +474,7 @@ impl Service {
 fn woken(core: &Core, speaker: &Speaker) {
     let core = core.clone();
     std::thread::spawn(move || warm_up(&core));
-    chime::play(speaker, Chime::Wake);
+    cues::play(speaker, Moment::Woken);
 }
 
 #[cfg(test)]
