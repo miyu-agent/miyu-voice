@@ -142,15 +142,8 @@ pub fn text(notice: &Notice, language: &str, name: &str) -> (String, String) {
             pick("在听", "聞いています", "Listening"),
             pick("说吧", "どうぞ", "Go ahead"),
         ),
-        Notice::ConversationOn => (
-            pick("对话开着", "会話中", "Conversation on"),
-            pick(
-                "直接说话即可；30 秒没有说话会自动结束，也可以运行 miyu listen 结束",
-                "そのまま話してください。30 秒黙ると終了、miyu listen でも終了",
-                "Just talk; it ends after 30 s of quiet, or run miyu listen to end it",
-            ),
-        ),
-        // 只说结束了，不教怎么再开始（施工 VO-51，项目主人 12-02）。
+        // 开着、结束了都只说这一句，不教怎么说、怎么结束、怎么再开始（施工 VO-51，项目主人 12-02）。
+        Notice::ConversationOn => (pick("对话开着", "会話中", "Conversation on"), String::new()),
         Notice::ConversationOff => (
             pick("对话结束", "会話を終了しました", "Conversation ended"),
             String::new(),

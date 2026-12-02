@@ -132,3 +132,18 @@ fn the_end_notice_only_says_the_conversation_ended() {
         assert_eq!(body, "", "{language}: no how-to in the body");
     }
 }
+
+/// 施工 VO-51（项目主人 12-02 拍板）：「对话开着」的通知也只说对话开着，不教怎么说、怎么结束（原来正文是「直接说话即可；
+/// 30 秒没有说话会自动结束，也可以运行 miyu listen 结束」）。
+#[test]
+fn the_start_notice_only_says_the_conversation_is_on() {
+    for (language, title) in [
+        ("zh", "对话开着"),
+        ("en", "Conversation on"),
+        ("ja", "会話中"),
+    ] {
+        let (shown, body) = text(&Notice::ConversationOn, language, "Miyu");
+        assert_eq!(shown, title);
+        assert_eq!(body, "", "{language}: no how-to in the body");
+    }
+}
