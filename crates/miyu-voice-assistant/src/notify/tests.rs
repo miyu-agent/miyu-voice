@@ -117,3 +117,18 @@ fn linux_notification_bodies_escape_markup() {
     );
     assert_eq!(super::platform::escaped("好的"), "好的");
 }
+
+/// 施工 VO-51（项目主人 12-02）：对话结束的通知只说结束了，不教怎么再开始（原来正文是「说出唤醒词，或者运行 miyu listen
+/// 重新开始」）。
+#[test]
+fn the_end_notice_only_says_the_conversation_ended() {
+    for (language, title) in [
+        ("zh", "对话结束"),
+        ("en", "Conversation ended"),
+        ("ja", "会話を終了しました"),
+    ] {
+        let (shown, body) = text(&Notice::ConversationOff, language, "Miyu");
+        assert_eq!(shown, title);
+        assert_eq!(body, "", "{language}: no how-to in the body");
+    }
+}

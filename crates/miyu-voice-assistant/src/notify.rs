@@ -28,7 +28,7 @@ pub enum Notice {
     Listening,
     /// `miyu listen` 开了对话。
     ConversationOn,
-    /// 对话结束了：`miyu listen` 关的，或者叫醒了一直没开口、她答完 30 秒没再说。
+    /// 对话结束了：`miyu listen` 关的，叫醒了一直没开口、她答完 30 秒没再说，或者她自己结束的（`end_conversation`）。
     ConversationOff,
     /// 认成了这句、交给她了：在想。
     Heard(String),
@@ -150,13 +150,10 @@ pub fn text(notice: &Notice, language: &str, name: &str) -> (String, String) {
                 "Just talk; it ends after 30 s of quiet, or run miyu listen to end it",
             ),
         ),
+        // 只说结束了，不教怎么再开始（施工 VO-51，项目主人 12-02）。
         Notice::ConversationOff => (
             pick("对话结束", "会話を終了しました", "Conversation ended"),
-            pick(
-                "说出唤醒词，或者运行 miyu listen 重新开始",
-                "名前を呼ぶか、miyu listen でまた始められます",
-                "Say the wake word, or run miyu listen to start again",
-            ),
+            String::new(),
         ),
         Notice::Heard(heard) => (
             pick("在想…", "考えています…", "Thinking…"),
