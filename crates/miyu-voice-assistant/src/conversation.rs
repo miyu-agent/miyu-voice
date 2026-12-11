@@ -1,5 +1,5 @@
 //! 和她说话（设计 20 第九节「一个本机场所」「规程」第 3～5 步）：助手是 `voice` 平台的桥（清单 `[connection] platform`），
-//! 场所 `voice:local` 里只有主人一个人（核心 VA-1：`voice` 平台的 `owner` 天然算主人，2026-11-10 定）。会话一直续下去，
+//! 场所 `voice:local` 里只有主人一个人（清单 `[connection] owner` 写的 `voice:owner` 是主人，核心照清单认，施工 VL-1；原来核心写死，VA-1）。会话一直续下去，
 //! 终端、网页里看得到；`images=false`（说话看不到图）。
 //!
 //! 听到的一句照主人说话交过去（`session.send` 带 `as`）；她的回答照会话推来的增量一句句念（[`crate::reply`]）：一句句交
@@ -16,11 +16,12 @@ use std::time::Duration;
 
 use miyu_ext::Core;
 use serde_json::{Value, json};
+use voice_common::blobs;
 use voice_common::speaker::{PlayError, Speaker};
-use voice_common::{blobs, refusal};
 
 use crate::capture::Switches;
 use crate::choice::Choice;
+use crate::failure::{Failure, TurnFailure};
 use crate::finish;
 use crate::notify::{Identity, Notice, Notifier, Step};
 use crate::reply::Reply;
@@ -28,7 +29,7 @@ use crate::window::Window;
 
 /// 场所编号。
 pub const VENUE: &str = "voice:local";
-/// 主人在这个平台上的身份：带平台前缀（2026-11-10，VA-1：核心只认 `voice:` 场所里的 `voice:owner` 是主人）。
+/// 主人在这个平台上的身份：带平台前缀。核心照清单 `[connection] owner` 认它是主人（施工 VL-1，原来核心写死，VA-1），两处要一样。
 pub const OWNER: &str = "voice:owner";
 /// 念完以后追问窗口开多久（第 5 步）。
 pub const FOLLOW_UP: Duration = Duration::from_secs(30);
@@ -52,6 +53,8 @@ pub struct Conversation {
     /// 这一轮她说了的（一句句交出去念的连起来）：通知里跟着写。
     said: Mutex<String>,
     notifier: Arc<Notifier>,
+    /// 这一轮的模型请求出没出错（施工 VL-1：出错结束的这一轮弹一条，原来什么都不说）。
+    turn_failure: Mutex<TurnFailure>,
     /// 助手自己的音箱：她念的每一句从这放（回声消除要旁听，施工 VO-20）。
     speaker: Speaker,
 }
@@ -134,6 +137,7 @@ impl Conversation {
             played,
             said: Mutex::new(String::new()),
             notifier: Arc::clone(notifier),
+            turn_failure: Mutex::new(TurnFailure::default()),
             speaker: speaker.clone(),
         }))
     }
@@ -246,6 +250,14 @@ impl Conversation {
             return;
         }
         let body = &event["body"];
+        let failed = self
+            .turn_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .seen(event["kind"].as_str().unwrap_or_default(), body);
+        if let Some(notice) = failed {
+            self.notifier.show(notice);
+        }
         match event["kind"].as_str() {
             Some("turn.started") => self
                 .window
@@ -355,10 +367,10 @@ impl Speaking {
     }
 
     /// 念不成（合不了、放不了）：这一轮只听不说，通知里说一次为什么。
-    fn fail(&self, why: String) {
-        eprintln!("miyu-voice-assistant: tts: {why}");
+    fn fail(&self, failure: Failure) {
+        eprintln!("miyu-voice-assistant: tts: {}", failure.why);
         if !self.mute.swap(true, Ordering::SeqCst) {
-            self.notifier.show(Notice::Trouble(Step::Speech, why));
+            self.notifier.show(failure.notice(Step::Speech));
         }
     }
 
@@ -398,9 +410,11 @@ fn synthesize_ahead(
                         let _ = ready.send(Ready::Sentence(audio, sentence, mine));
                     }
                     other => {
-                        let why = other
-                            .map_or_else(|error| refusal::why(&error), |answer| answer.to_string());
-                        speaking.fail(why);
+                        let failure = other.map_or_else(
+                            |error| Failure::of(&error),
+                            |answer| Failure::from(answer.to_string()),
+                        );
+                        speaking.fail(failure);
                         speaking.end();
                     }
                 }
@@ -431,7 +445,7 @@ fn play_in_order(core: &Core, speaking: &Speaking, turn: &Turn, to_play: mpsc::R
                             .unwrap_or_else(PoisonError::into_inner)
                             .push(sentence),
                         Ok(false) => {}
-                        Err(why) => speaking.fail(why),
+                        Err(why) => speaking.fail(Failure::from(why)),
                     }
                 }
                 speaking.end();

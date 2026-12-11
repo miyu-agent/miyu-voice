@@ -1209,6 +1209,7 @@ dependencies = [
  "miyu-ext",
  "serde_json",
  "sha2",
+ "toml_edit",
  "ureq 3.5.1",
  "voice-common",
 ]

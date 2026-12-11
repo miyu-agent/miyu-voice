@@ -45,7 +45,7 @@ jobs:
           [ -f "dist/voice-input/$need" ] || { echo "包里少了 voice-input/$need"; exit 1; }
         done
 
-  # 包里：清单、bin/miyu-say。
+  # 包里：清单、human/（余额用完那条通知的话，施工 VL-1）、bin/miyu-say。
   say:
     strategy:
       fail-fast: false
@@ -75,9 +75,10 @@ jobs:
         if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
         rm -rf dist/say && mkdir -p dist/say/bin
         cp package/say/package.toml dist/say/
+        cp -R package/say/human dist/say/
         cp "target/release/miyu-say$exe" dist/say/bin/
         cp LICENSE THIRD-PARTY-LICENSES.txt dist/say/
-        for need in package.toml THIRD-PARTY-LICENSES.txt "bin/miyu-say$exe" LICENSE; do
+        for need in package.toml THIRD-PARTY-LICENSES.txt "bin/miyu-say$exe" LICENSE human/en.json human/zh.json human/ja.json; do
           [ -f "dist/say/$need" ] || { echo "包里少了 say/$need"; exit 1; }
         done
 

@@ -11,6 +11,7 @@ mod http;
 mod mimo;
 mod minimax;
 mod mp3;
+mod notice;
 mod openai;
 mod say;
 mod service;

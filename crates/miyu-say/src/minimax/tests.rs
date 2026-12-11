@@ -50,3 +50,19 @@ fn a_refusal_says_the_code_and_message() {
     );
     assert_eq!(error.code(), "engine_failed");
 }
+
+/// 施工 VL-1：余额不足（1008）、点数不够（2053）回 `quota`（MiniMax 错误码文档，2026-12-11 查），原因照旧；别的照旧 `engine_failed`。
+#[test]
+fn out_of_balance_is_quota() {
+    for (code, said) in [
+        (1008, "insufficient balance"),
+        (2053, "insufficient credit"),
+    ] {
+        let answer = json!({"base_resp": {"status_code": code, "status_msg": said}});
+        let error = parse(answer.to_string().as_bytes(), Format::Mp3).unwrap_err();
+        assert_eq!(
+            error,
+            EngineError::Quota(format!("MiniMax refused ({code}): {said}."))
+        );
+    }
+}

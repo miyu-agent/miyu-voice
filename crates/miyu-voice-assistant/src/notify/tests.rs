@@ -1,6 +1,7 @@
 use serde_json::json;
 
-use super::{Notice, Step, save_avatar, tail, text};
+use super::words::tail;
+use super::{Notice, Step, save_avatar, text};
 
 #[test]
 fn every_step_reads_in_the_persons_language() {
@@ -146,4 +147,55 @@ fn the_start_notice_only_says_the_conversation_is_on() {
         assert_eq!(shown, title);
         assert_eq!(body, "", "{language}: no how-to in the body");
     }
+}
+
+/// 施工 VL-1：余额或额度用完的标题直说是哪一步的余额不足（「朗读余额不足」这种），正文是对方说的原因；念不出来的照旧写回答
+/// 在哪看。
+#[test]
+fn out_of_credit_says_which_balance_ran_out() {
+    for (step, language, title) in [
+        (Step::Speech, "zh", "朗读余额不足"),
+        (Step::Speech, "en", "Out of credit for speech"),
+        (Step::Speech, "ja", "読み上げの残高が足りません"),
+        (Step::Recognition, "zh", "语音识别余额不足"),
+        (Step::Model, "zh", "对话模型余额不足"),
+        (Step::Model, "en", "Out of credit for the chat model"),
+    ] {
+        let (shown, body) = text(
+            &Notice::OutOfCredit(step, "Insufficient Balance".to_string()),
+            language,
+            "Miyu",
+        );
+        assert_eq!(shown, title);
+        assert!(body.starts_with("Insufficient Balance"), "{body}");
+    }
+    let (_, body) = text(
+        &Notice::OutOfCredit(Step::Speech, "x".to_string()),
+        "zh",
+        "Miyu",
+    );
+    assert!(body.contains("通知"), "{body}");
+    let (title, _) = text(&Notice::Trouble(Step::Model, "x".to_string()), "zh", "小美");
+    assert_eq!(title, "小美 答不上来");
+}
+
+/// 施工 VL-1：Linux 上出错的那一条不被下一条换掉（原来每一条都换掉上一条，「在听」一弹，出错的那条就没了）；也不换掉一路进度
+/// 的那一条。
+#[test]
+fn an_error_notice_is_not_replaced_by_the_next_one() {
+    let mut slot = super::Slot::default();
+    assert_eq!(slot.replacing(false), None);
+    slot.shown(false, 1);
+    assert_eq!(slot.replacing(false), Some(1), "progress follows along");
+    assert_eq!(slot.replacing(true), None, "an error pops on its own");
+    slot.shown(true, 2);
+    assert_eq!(
+        slot.replacing(false),
+        Some(1),
+        "the next progress replaces the progress, not the error"
+    );
+    assert!(Notice::Trouble(Step::Speech, String::new()).stays());
+    assert!(Notice::OutOfCredit(Step::Speech, String::new()).stays());
+    assert!(!Notice::Listening.stays());
+    assert!(!Notice::NotHeard.stays());
 }

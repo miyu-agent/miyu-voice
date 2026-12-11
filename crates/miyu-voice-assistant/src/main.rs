@@ -10,6 +10,7 @@ mod conversation;
 mod cues;
 mod ears;
 mod echo;
+mod failure;
 mod finish;
 mod keywords;
 mod listen;

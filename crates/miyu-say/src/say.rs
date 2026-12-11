@@ -16,7 +16,7 @@ pub enum SayError {
     EmptyText,
     /// 太长（`too_long`）。
     TooLong,
-    /// 引擎的错（`not_configured`、`engine_failed`）。
+    /// 引擎的错（`not_configured`、`engine_failed`、`quota`）。
     Engine(EngineError),
 }
 

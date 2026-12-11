@@ -2,7 +2,8 @@
 //! 在想、她答了什么，没听清、哪一步出了错。项目主人 2026-11-10 真机验收：「缺少通知。用户完全不知道中途是什么情况」。
 //!
 //! 一个线程照先后弹（D-Bus、WinRT 要一会儿，不耽误收麦）；弹不出来的（没有通知服务）说一次，别的照旧。三个平台做得到的不一样（关在这里）：
-//! - Linux（freedesktop 的通知服务）：每一条换掉上一条（记着上一条的编号，`replaces_id`），一路只有一条，跟着变。
+//! - Linux（freedesktop 的通知服务）：一路的进度换掉上一条（记着上一条的编号，`replaces_id`），只有一条，跟着变；出错的单独
+//!   一条，不换掉别的，也不被下一条换掉（施工 VL-1，[`Slot`]）。
 //! - Windows、macOS：换不掉上一条，每变一次多弹一条；所以「在听」、回答说到一半的不弹，只弹认成了什么、回答完了、没听清、
 //!   出错、开关对话。
 //!
@@ -18,8 +19,8 @@ use std::sync::{Mutex, PoisonError};
 
 use serde_json::json;
 
-/// 回答在通知里最多留几个字：长的留后面这些，跟着她说到哪儿。
-const REPLY_CHARS: usize = 200;
+mod words;
+pub use words::text;
 
 /// 弹一条什么。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +39,9 @@ pub enum Notice {
     Reply { text: String, done: bool },
     /// 哪一步出了错、为什么。
     Trouble(Step, String),
+    /// 哪一步的模型供应商余额或额度用完了（总线方法回 `quota`、模型请求的错分到 `quota`，施工 VL-1）、对方怎么说的：
+    /// 要人去充值，标题直说余额不足。
+    OutOfCredit(Step, String),
 }
 
 /// 出错的那一步。
@@ -51,12 +55,43 @@ pub enum Step {
     Sending,
     /// 念（`tts`）：这一轮只在通知、各个头里看得到回答。
     Speech,
+    /// 她答（会话的模型请求出错，这一轮以 `error` 结束，施工 VL-1）。
+    Model,
 }
 
 impl Notice {
     /// Windows、macOS 换不掉上一条：这几种不弹，免得一句话弹好几条。
     fn passing(&self) -> bool {
         matches!(self, Notice::Listening | Notice::Reply { done: false, .. })
+    }
+
+    /// 出错的要人看见（施工 VL-1）：Linux 上单独弹一条，不换掉别的，也不被下一条换掉（[`Slot`]）。
+    fn stays(&self) -> bool {
+        matches!(self, Notice::Trouble(..) | Notice::OutOfCredit(..))
+    }
+}
+
+/// Linux 上换掉哪一条（施工 VL-1）：一路的进度（在听、在想、在说）只有一条、跟着变；出错的单独一条，原来也换掉上一条，下一条
+/// 「在听」马上就把它换没了，人看不到为什么。Windows、macOS 换不掉上一条，用不上。
+#[derive(Debug, Default)]
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+struct Slot {
+    /// 一路进度的那一条的编号。
+    last: Option<u32>,
+}
+
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+impl Slot {
+    /// 这一条换掉哪一条：没有的是新弹一条。
+    fn replacing(&self, stays: bool) -> Option<u32> {
+        if stays { None } else { self.last }
+    }
+
+    /// 弹出来了，编号是 `id`。
+    fn shown(&mut self, stays: bool, id: u32) {
+        if !stays {
+            self.last = Some(id);
+        }
     }
 }
 
@@ -126,90 +161,6 @@ impl Default for Identity {
     }
 }
 
-/// 标题和正文，照人的语言（`zh`、`ja`，别的用英语）；`name` 是她的名字（人格的）。
-#[must_use]
-pub fn text(notice: &Notice, language: &str, name: &str) -> (String, String) {
-    let pick = |zh: &str, ja: &str, en: &str| -> String {
-        match language {
-            "zh" => zh,
-            "ja" => ja,
-            _ => en,
-        }
-        .to_string()
-    };
-    match notice {
-        Notice::Listening => (
-            pick("在听", "聞いています", "Listening"),
-            pick("说吧", "どうぞ", "Go ahead"),
-        ),
-        // 开着、结束了都只说这一句，不教怎么说、怎么结束、怎么再开始（施工 VO-51，项目主人 12-02）。
-        Notice::ConversationOn => (pick("对话开着", "会話中", "Conversation on"), String::new()),
-        Notice::ConversationOff => (
-            pick("对话结束", "会話を終了しました", "Conversation ended"),
-            String::new(),
-        ),
-        Notice::Heard(heard) => (
-            pick("在想…", "考えています…", "Thinking…"),
-            format!("{}{heard}", pick("你：", "あなた：", "You: ")),
-        ),
-        Notice::NotHeard => (
-            pick("没听清", "聞き取れませんでした", "Didn't catch that"),
-            pick("再说一次", "もう一度どうぞ", "Say it again"),
-        ),
-        Notice::Reply { text, done } => (
-            if *done {
-                name.to_string()
-            } else {
-                match language {
-                    "zh" => format!("{name} 在说…"),
-                    "ja" => format!("{name} が話しています…"),
-                    _ => format!("{name} is speaking…"),
-                }
-            },
-            tail(text, REPLY_CHARS),
-        ),
-        Notice::Trouble(step, why) => {
-            let title = match step {
-                Step::Microphone => pick(
-                    "麦克风打不开",
-                    "マイクを開けません",
-                    "Can't open the microphone",
-                ),
-                Step::Recognition => pick("认不了字", "文字にできません", "Can't recognize speech"),
-                Step::Sending => match language {
-                    "zh" => format!("交不给{name}"),
-                    "ja" => format!("{name} に届きません"),
-                    _ => format!("Can't reach {name}"),
-                },
-                Step::Speech => pick("念不出来", "読み上げできません", "Can't speak"),
-            };
-            let body = if *step == Step::Speech {
-                format!(
-                    "{why}\n{}",
-                    pick(
-                        "这一轮的回答看通知和各个界面",
-                        "この回答は通知と各画面で見られます",
-                        "Read this reply in the notification or any Miyu window",
-                    )
-                )
-            } else {
-                why.clone()
-            };
-            (title, body)
-        }
-    }
-}
-
-/// 长的留最后 `chars` 个字，前面写省略号。
-fn tail(text: &str, chars: usize) -> String {
-    let count = text.chars().count();
-    if count <= chars {
-        return text.to_string();
-    }
-    let kept: String = text.chars().skip(count - chars).collect();
-    format!("…{kept}")
-}
-
 /// 弹通知的：交给它的照先后弹。
 pub struct Notifier {
     queue: Mutex<mpsc::Sender<(Notice, String, Identity)>>,
@@ -245,7 +196,7 @@ impl Notifier {
                             let _ = writeln!(file, "{line}");
                         }
                     }
-                    None => shown.show(&identity, &title, &body),
+                    None => shown.show(&identity, &title, &body, notice.stays()),
                 }
             }
         });
@@ -296,15 +247,16 @@ mod platform {
     /// 能换掉上一条。
     pub const REPLACES: bool = true;
 
-    /// 弹过的：上一条的编号（下一条换掉它），弹不出来的说过没有。
+    /// 弹过的：一路进度的那一条（下一条换掉它，[`super::Slot`]），弹不出来的说过没有。
     #[derive(Default)]
     pub struct Shown {
-        last: Option<u32>,
+        slot: super::Slot,
         failed: bool,
     }
 
     impl Shown {
-        pub fn show(&mut self, identity: &Identity, title: &str, body: &str) {
+        /// `stays` 是出错的那种：单独一条，不换别的、不被换掉。
+        pub fn show(&mut self, identity: &Identity, title: &str, body: &str, stays: bool) {
             let mut notification = Notification::new();
             notification
                 .appname(&identity.name)
@@ -315,12 +267,12 @@ mod platform {
             if let Some(avatar) = identity.avatar.as_ref().and_then(|path| path.to_str()) {
                 notification.icon(avatar);
             }
-            if let Some(id) = self.last {
+            if let Some(id) = self.slot.replacing(stays) {
                 notification.id(id);
             }
             match notification.show() {
                 Ok(handle) => {
-                    self.last = Some(handle.id());
+                    self.slot.shown(stays, handle.id());
                     self.failed = false;
                 }
                 Err(error) => {
@@ -358,7 +310,8 @@ mod platform {
     }
 
     impl Shown {
-        pub fn show(&mut self, identity: &Identity, title: &str, body: &str) {
+        /// 每条都是新弹的，`stays` 用不上。
+        pub fn show(&mut self, identity: &Identity, title: &str, body: &str, _stays: bool) {
             let mut notification = Notification::new();
             notification
                 .appname(&identity.name)

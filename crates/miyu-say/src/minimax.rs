@@ -14,6 +14,9 @@ pub const INTERNATIONAL: &str = "https://api.minimax.io";
 pub const MODEL: &str = "speech-2.8-turbo";
 /// 没配音色时用的。
 pub const DEFAULT_VOICE: &str = "female-tianmei";
+/// 余额不足（1008）、点数不够（2053）的 `status_code`（官方错误码表，2026-12-11 查），回 `quota`（施工 VL-1）。套餐 5 小时窗口
+/// 用满的（2056、2067）等一会儿就好，不算。
+const OUT_OF_CREDIT: [i64; 2] = [1008, 2053];
 
 /// 配好的 MiniMax。
 pub struct MiniMax {
@@ -89,9 +92,12 @@ pub(crate) fn parse(answer: &[u8], format: Format) -> Result<Audio, EngineError>
         let message = answer["base_resp"]["status_msg"]
             .as_str()
             .unwrap_or("unknown error");
-        return Err(EngineError::Failed(format!(
-            "MiniMax refused ({status}): {message}."
-        )));
+        let message = format!("MiniMax refused ({status}): {message}.");
+        return Err(if OUT_OF_CREDIT.contains(&status) {
+            EngineError::Quota(message)
+        } else {
+            EngineError::Failed(message)
+        });
     }
     let hex_audio = answer["data"]["audio"].as_str().unwrap_or_default();
     let bytes = hex::decode(hex_audio)

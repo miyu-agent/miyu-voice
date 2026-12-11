@@ -4,7 +4,8 @@
 [package]
 version = "0.1.4"
 # 最低要求的 Miyu 版本。旧版本的核心读到这一行，会先提示需要更新 Miyu，而不是报告不认识的设置写法。
-miyu = "2026.11.0-rc.2.4"
+# 2026.12.1 是第一个认得能力 notify、方法 notice.post 的核心（核心 VL-1）：再旧的不认识 notify，会拒这份清单。
+miyu = "2026.12.1"
 targets = ["linux-x86_64", "macos-aarch64", "windows-x86_64"]
 protocol = [1, 1]
 name = { en = "Say", zh = "朗读", ja = "読み上げ" }
@@ -23,8 +24,9 @@ about = { en = "Read text aloud", zh = "把文字念出来", ja = "文字を読�
 [process]
 args = ["serve"]
 start = "always"
-# tools：say 工具；audio.play：从本机音箱放；network：调云端合成；packages.call：调社区的 tts.engine。永远不要麦克风。
-capabilities = ["tools", "audio.play", "network", "packages.call"]
+# tools：say 工具；audio.play：从本机音箱放；network：调云端合成；packages.call：调社区的 tts.engine；notify：余额用完时给人
+# 发通知（notice.post，那一句在 human/<语言>.json，施工 VL-1）。永远不要麦克风。
+capabilities = ["tools", "audio.play", "network", "packages.call", "notify"]
 
 # 总线（设计 67）：选的引擎配好了才登记（设计 20 第三节「登记了才算可用」）。
 [export]

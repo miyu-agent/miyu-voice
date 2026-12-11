@@ -24,6 +24,7 @@ use crate::choice::Choice;
 use crate::conversation::Conversation;
 use crate::cues::{self, Moment};
 use crate::ears::{self, Ears, Tuning};
+use crate::failure::Failure;
 use crate::finish;
 use crate::listen::{Event, Listener, RATE};
 use crate::models::Models;
@@ -365,9 +366,9 @@ impl Service {
                         notifier.show(Notice::NotHeard);
                         continue;
                     }
-                    Err(why) => {
-                        eprintln!("miyu-voice-assistant: stt: {why}");
-                        notifier.show(Notice::Trouble(Step::Recognition, why));
+                    Err(failure) => {
+                        eprintln!("miyu-voice-assistant: stt: {}", failure.why);
+                        notifier.show(failure.notice(Step::Recognition));
                         continue;
                     }
                 };
@@ -421,17 +422,17 @@ fn warm_up(core: &Core) {
 ///
 /// # Errors
 ///
-/// 存不了、`stt` 拒了（没装、没起来、出错）：为什么。
-fn understand(core: &Core, audio: &[f32]) -> Result<Option<String>, String> {
+/// 存不了、`stt` 拒了（没装、没起来、出错、余额用完）：为什么。
+fn understand(core: &Core, audio: &[f32]) -> Result<Option<String>, Failure> {
     let wav = audio::write_wav(audio, u32::try_from(RATE).unwrap_or(16_000));
     let heard = blobs::put(core, &wav, "heard.wav", "audio/wav")
-        .map_err(|error| error.to_string())
+        .map_err(|error| Failure::from(error.to_string()))
         .and_then(|blob| {
             core.call(
                 "bus.call",
                 json!({"name": "stt", "method": "transcribe", "params": {"audio": blob}}),
             )
-            .map_err(|error| voice_common::refusal::why(&error))
+            .map_err(|error| Failure::of(&error))
         });
     heard.map(|answer| {
         (answer["clear"] == true)

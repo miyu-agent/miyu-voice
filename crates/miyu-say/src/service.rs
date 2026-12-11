@@ -7,9 +7,9 @@ use miyu_ext::{Core, Extension, Method, MethodError};
 use serde_json::{Map, Value, json};
 use voice_common::blobs;
 
-use crate::engine::Format;
-use crate::say;
+use crate::engine::{EngineError, Format};
 use crate::settings::Settings;
+use crate::{notice, say};
 use voice_common::speaker::{PlayError, Speaker};
 
 /// 三个方法的全名。
@@ -135,7 +135,13 @@ impl Service {
         let settings = self.settings();
         let (voice, speed) = settings.voice_for(persona);
         let said = say::synthesize(settings.engine(core).as_ref(), text, &voice, speed, format)
-            .map_err(|error| MethodError::new(error.code(), error.message()))?;
+            .map_err(|error| {
+                // 余额用完要人去充值：告诉人一声（施工 VL-1），调的一方照旧拿到 quota。
+                if let say::SayError::Engine(EngineError::Quota(_)) = &error {
+                    notice::post(core, &settings.engine);
+                }
+                MethodError::new(error.code(), error.message())
+            })?;
         if let Some(voice) = &said.unknown_voice {
             eprintln!(
                 "miyu-say: the engine {} has no voice {voice}; its default voice was used",

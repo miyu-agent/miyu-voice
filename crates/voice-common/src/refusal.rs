@@ -14,5 +14,12 @@ pub fn why(error: &CoreError) -> String {
         .map_or_else(|| error.to_string(), str::to_string)
 }
 
+/// 是不是模型供应商的余额或额度用完了（核心 `docs/zh/reference/bus.md` 的 `quota`，施工 VL-1）：总线方法回的原因码核心转成
+/// `method_failed`、放进 `data.code`；核心自己直接回的在 `reason`。
+#[must_use]
+pub fn quota(error: &CoreError) -> bool {
+    error.data["code"] == "quota" || error.reason.as_deref() == Some("quota")
+}
+
 #[cfg(test)]
 mod tests;

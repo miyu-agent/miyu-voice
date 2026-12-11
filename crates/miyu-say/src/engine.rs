@@ -69,8 +69,10 @@ pub struct Voice {
 pub enum EngineError {
     /// 没配好：没填 key、地址（`not_configured`）。
     NotConfigured(String),
-    /// 云端答错、超时、额度用完（`engine_failed`），带对方说的原因；不带 key。
+    /// 云端答错、超时（`engine_failed`），带对方说的原因；不带 key。
     Failed(String),
+    /// 模型供应商的余额或额度用完了（`quota`，施工 VL-1）：人要去充值，不是重试能好的；带对方说的原因。
+    Quota(String),
 }
 
 impl EngineError {
@@ -80,6 +82,7 @@ impl EngineError {
         match self {
             EngineError::NotConfigured(_) => "not_configured",
             EngineError::Failed(_) => "engine_failed",
+            EngineError::Quota(_) => "quota",
         }
     }
 
@@ -87,7 +90,9 @@ impl EngineError {
     #[must_use]
     pub fn message(&self) -> &str {
         match self {
-            EngineError::NotConfigured(message) | EngineError::Failed(message) => message,
+            EngineError::NotConfigured(message)
+            | EngineError::Failed(message)
+            | EngineError::Quota(message) => message,
         }
     }
 }

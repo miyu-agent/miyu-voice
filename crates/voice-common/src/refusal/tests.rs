@@ -1,7 +1,7 @@
 use miyu_ext::CoreError;
 use serde_json::json;
 
-use super::why;
+use super::{quota, why};
 
 fn refused(reason: &str, message: &str, data: serde_json::Value) -> CoreError {
     CoreError {
@@ -42,4 +42,23 @@ fn other_refusals_keep_the_reason_and_the_core_s_words() {
         json!({"reason": "method_failed", "message": " "}),
     );
     assert_eq!(why(&empty), "method_failed: Method failed.");
+}
+
+/// 施工 VL-1：引擎、提供方回的 `quota` 经核心转成 `method_failed`，原因码在 `data.code`，认得出；别的原因码不算。
+#[test]
+fn quota_is_read_from_the_code_the_program_gave() {
+    let out = refused(
+        "method_failed",
+        "方法执行失败。",
+        json!({"reason": "method_failed", "code": "quota", "message": "Insufficient Balance"}),
+    );
+    assert!(quota(&out));
+    let direct = refused("quota", "Out of credit.", json!({"reason": "quota"}));
+    assert!(quota(&direct));
+    let other = refused(
+        "method_failed",
+        "方法执行失败。",
+        json!({"reason": "method_failed", "code": "engine_failed"}),
+    );
+    assert!(!quota(&other));
 }

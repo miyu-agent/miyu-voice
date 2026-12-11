@@ -86,10 +86,16 @@ impl Community {
     }
 }
 
-/// 调不成：写明是哪个包，原因照它自己说的（[`refusal::why`]；原来只剩核心那句「方法执行失败。」，施工 VO-45）。
+/// 调不成：写明是哪个包，原因照它自己说的（[`refusal::why`]；原来只剩核心那句「方法执行失败。」，施工 VO-45）。引擎回 `quota`
+/// 的原样交 `quota`，不包成 `engine_failed`（核心 `bus.md` 的 `tts.engine`，施工 VL-1）。
 #[must_use]
 pub fn failed(package: &str, error: &CoreError) -> EngineError {
-    EngineError::Failed(format!("{package}: {}", refusal::why(error)))
+    let message = format!("{package}: {}", refusal::why(error));
+    if refusal::quota(error) {
+        EngineError::Quota(message)
+    } else {
+        EngineError::Failed(message)
+    }
 }
 
 /// `tts.engine.voices` 的回应读成音色。

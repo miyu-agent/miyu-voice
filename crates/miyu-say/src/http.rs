@@ -40,17 +40,37 @@ pub fn post_json(
     let status = response.status();
     let bytes = read_capped(response.into_body().into_reader(), LONGEST, host(url))?;
     if !status.is_success() {
-        let excerpt: String = String::from_utf8_lossy(&bytes)
-            .chars()
-            .take(EXCERPT)
-            .collect();
-        return Err(EngineError::Failed(format!(
-            "{} answered {}: {excerpt}",
-            host(url),
-            status.as_u16()
-        )));
+        return Err(refused(status.as_u16(), &bytes, host(url)));
     }
     Ok(bytes)
+}
+
+/// 对方回了 4xx/5xx：照实写状态码和对方回的头一段字。余额、额度用完的是 [`EngineError::Quota`]（施工 VL-1）：任何一家回 402
+/// （DeepSeek、MiMo 的错误码文档：余额不足）；OpenAI 和照它的几家回 429，`error.type` 或 `error.code` 写明额度用完
+/// （`insufficient_quota`、`credit_balance_exhausted`）。只是来得太快的 429 照旧是 `engine_failed`。
+fn refused(status: u16, answer: &[u8], host: &str) -> EngineError {
+    let excerpt: String = String::from_utf8_lossy(answer)
+        .chars()
+        .take(EXCERPT)
+        .collect();
+    let message = format!("{host} answered {status}: {excerpt}");
+    if status == 402 || (status == 429 && out_of_credit(answer)) {
+        EngineError::Quota(message)
+    } else {
+        EngineError::Failed(message)
+    }
+}
+
+/// 回应是 OpenAI 那种 `{"error": {"type", "code"}}`，写明额度用完了。
+fn out_of_credit(answer: &[u8]) -> bool {
+    const SAID: [&str; 2] = ["insufficient_quota", "credit_balance_exhausted"];
+    let Ok(answer) = serde_json::from_slice::<Value>(answer) else {
+        return false;
+    };
+    ["type", "code"]
+        .iter()
+        .filter_map(|field| answer["error"][field].as_str())
+        .any(|said| SAID.contains(&said))
 }
 
 /// 读完回应，最多 `limit` 个字节；多读一个字节看超没超，超了的照实报错，不悄悄截成半段音频（审计 #126）。

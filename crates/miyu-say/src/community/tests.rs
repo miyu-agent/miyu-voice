@@ -152,3 +152,21 @@ fn an_engine_failure_keeps_the_engine_s_reason() {
         "deepseek-tools: DeepSeek text to speech failed (402: the DeepSeek balance is too low): Insufficient Balance"
     );
 }
+
+/// 施工 VL-1：引擎回 `quota`（核心转成 `method_failed`，原因码在 `data.code`）的原样交 `quota`，不包成 `engine_failed`；原因照旧。
+#[test]
+fn an_engine_out_of_credit_stays_quota() {
+    let error = miyu_ext::CoreError {
+        code: Some(-32000),
+        reason: Some("method_failed".to_string()),
+        message: "方法执行失败。".to_string(),
+        data: json!({"reason": "method_failed", "code": "quota",
+                     "message": "DeepSeek text to speech failed (402: the DeepSeek balance is too low): Insufficient Balance"}),
+    };
+    let failed = super::failed("deepseek-tools", &error);
+    assert_eq!(failed.code(), "quota");
+    assert_eq!(
+        failed.message(),
+        "deepseek-tools: DeepSeek text to speech failed (402: the DeepSeek balance is too low): Insufficient Balance"
+    );
+}

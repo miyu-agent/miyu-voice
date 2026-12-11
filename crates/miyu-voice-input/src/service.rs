@@ -308,10 +308,16 @@ fn nothing_heard(
 }
 
 /// 社区引擎认不了：写明是哪个包，原因照它自己说的（[`voice_common::refusal::why`]；原来只剩核心那句「方法执行失败。」，
-/// 项目主人 2026-11-20 验收第 6 条，施工 VO-45）。
+/// 项目主人 2026-11-20 验收第 6 条，施工 VO-45）。引擎回 `quota`（余额或额度用完）的原样交 `quota`，不包成 `engine_failed`
+/// （核心 `bus.md` 的 `stt.engine`，施工 VL-1）。
 fn engine_failed(engine: &str, error: &miyu_ext::CoreError) -> MethodError {
+    let code = if voice_common::refusal::quota(error) {
+        "quota"
+    } else {
+        "engine_failed"
+    };
     MethodError::new(
-        "engine_failed",
+        code,
         format!("{engine}: {}", voice_common::refusal::why(error)),
     )
 }

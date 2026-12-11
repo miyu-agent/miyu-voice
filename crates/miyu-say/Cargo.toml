@@ -23,5 +23,9 @@ miyu-ext.workspace = true
 serde_json.workspace = true
 voice-common = { workspace = true, features = ["speaker"] }
 
+[dev-dependencies]
+# 测试里读清单（package.toml），查声明了 notify、最低版本（施工 VL-1）。工作区里本来就有这一版，不多一个依赖。
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+
 [lints]
 workspace = true
