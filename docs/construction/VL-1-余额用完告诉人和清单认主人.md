@@ -25,7 +25,7 @@
     不算，等一会儿就好。
   - 社区引擎回 `quota` 的原样交 `quota`，不包成 `engine_failed`。
   - 合成回 `quota` 时另开线程调 `notice.post {"key": "software/say/quota", "fields": {"engine": <引擎的名字>}}`，不等回应，发不成只记
-    一行；调的一方照旧拿到 `quota`。那一句在 `package/say/human/{en,zh,ja}.json` 的 `said.quota`（中文「朗读的余额不足：{engine}」）。
+    一行；调的一方照旧拿到 `quota`。那一句在 `package/say/human/{en,zh,ja}.json` 的 `said.quota`（中文「余额不足：{engine}」；界面在前面写包名，2026-12-12 主人照推荐去掉了句子里重复的「朗读」）。
     引擎的名字：内置的照 `data/engines.json`、社区引擎照 `package.info`，都照核心给的语言。限流（同一句 10 分钟一次）在核心。
   - 清单声明能力 `notify`，`[package] miyu` 改成 `2026.12.1`；发版的包里带上 `human/`（`release.yml`）。
 - `voice-input`：社区引擎回 `quota` 的原样交 `quota`。不发通知：通知要再开一份 `human/`、声明 `notify`、改发版流程，而语音输入的
@@ -49,7 +49,7 @@
 - 先写测试、只加空壳（照旧的行为）时这 13 个全红，改完全绿。
 - fmt、clippy `-D warnings`、doc、全部测试、许可证、行数都过。
 - 真机：要等核心 VL-1 发版（2026.12.1）。用 DeepSeek 引擎、余额为零的密钥念一句：调的一方拿到 `quota`，头弹「朗读」包的通知
-  「朗读的余额不足：DeepSeek 功能全家桶」，10 分钟内再念不再弹；语音助手弹「朗读余额不足」，下一条「在听」不把它换掉。
+  「朗读：余额不足：DeepSeek 功能全家桶」，10 分钟内再念不再弹；语音助手弹「朗读余额不足」，下一条「在听」不把它换掉。
 
 ## 四、还没做的
 

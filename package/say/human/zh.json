@@ -1,5 +1,5 @@
 {
   "said": {
-    "quota": "朗读的余额不足：{engine}"
+    "quota": "余额不足：{engine}"
   }
 }

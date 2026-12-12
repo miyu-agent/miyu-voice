@@ -1,5 +1,5 @@
 {
   "said": {
-    "quota": "読み上げの残高が足りません：{engine}"
+    "quota": "残高が足りません：{engine}"
   }
 }

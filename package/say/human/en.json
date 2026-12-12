@@ -1,5 +1,5 @@
 {
   "said": {
-    "quota": "Out of credit for reading aloud: {engine}"
+    "quota": "Out of credit: {engine}"
   }
 }
