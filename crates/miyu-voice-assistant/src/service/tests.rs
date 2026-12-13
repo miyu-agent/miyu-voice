@@ -1,8 +1,8 @@
-use std::sync::atomic::Ordering;
-use std::sync::{Mutex, mpsc};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use miyu_ext::{Extension, FakeCore};
+use miyu_ext::{Core, Extension, FakeCore};
 use serde_json::{Map, Value, json};
 
 use super::{DEFAULT_WAKE_WORDS, Service, Settings, UTTERANCES_KEPT, utterance_queue};
@@ -40,29 +40,31 @@ fn a_stuck_recognizer_keeps_only_the_newest_utterances() {
     assert!((first[0] - 70.0).abs() < f32::EPSILON);
 }
 
-/// 起一个助手，假核心答开会话那几样；`ready` 里等测试装好答法再开语音会话。交回助手和假核心。
-fn assistant_with_a_session() -> (std::sync::Arc<Service>, FakeCore) {
+/// 起一个助手，交回助手、假核心和助手手里的那个核心（ready 时拿到的）：测试装好答法以后自己开语音会话。
+fn assistant() -> (Arc<Service>, FakeCore, Core) {
     let dir = std::env::temp_dir().join(format!("miyu-va-end-{}", std::process::id()));
     let service = Service::new(dir, None);
     let mut ext = Extension::new("t", "0");
     service.register(&mut ext);
-    let (go, wait) = mpsc::channel::<()>();
-    let wait = Mutex::new(wait);
-    let (opened, done) = mpsc::channel();
-    let opening = std::sync::Arc::clone(&service);
+    let (ready, client) = mpsc::channel::<Core>();
+    let ready = Mutex::new(ready);
     ext.ready(move |core| {
-        wait.lock().unwrap().recv().unwrap();
-        opening.open_session(core);
-        opened.send(()).unwrap();
+        let _ = ready.lock().unwrap().send(core.clone());
     });
     let core = FakeCore::start(ext, Map::new());
+    let client = client.recv_timeout(Duration::from_secs(10)).unwrap();
+    (service, core, client)
+}
+
+/// 起一个助手，假核心答开会话那几样，开好语音会话 `s1`。交回助手和假核心。
+fn assistant_with_a_session() -> (Arc<Service>, FakeCore) {
+    let (service, core, client) = assistant();
     core.answer("venue.session", |_| {
         Ok(json!({"session": "s1", "created": false}))
     });
     core.answer("venue.plugins", |_| Ok(json!({})));
     core.answer("subscribe", |_| Ok(json!({})));
-    go.send(()).unwrap();
-    done.recv_timeout(Duration::from_secs(10)).unwrap();
+    service.open_session(&client);
     assert!(service.conversation().is_some(), "the voice session opened");
     (service, core)
 }
@@ -142,5 +144,172 @@ fn the_ai_can_end_the_conversation_and_listening_stops_after_the_turn() {
         window_becomes(&service, false),
         "back to waiting for the wake word"
     );
+    core.close().unwrap();
+}
+
+/// 核心答一路：语音会话一个个新造（`s1`、`s2`…，`venue_session` 换成拒的就拒），`session.send` 往 `s1` 发的一律
+/// `session_not_found`（主人在网页里把它删了），认字认出「现在几点」。交回造过几次会话的数。
+fn core_that_lost_s1(
+    core: &FakeCore,
+    venue_session: impl Fn(usize) -> Result<Value, Value> + Send + Sync + 'static,
+) -> Arc<AtomicUsize> {
+    let opened = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&opened);
+    core.answer("venue.session", move |_| {
+        venue_session(counted.fetch_add(1, Ordering::SeqCst) + 1)
+    });
+    for quiet in ["venue.plugins", "subscribe", "unsubscribe", "session.note"] {
+        core.answer(quiet, |_| Ok(json!({})));
+    }
+    core.answer("session.send", |params| {
+        if params["session"] == "s1" {
+            Err(json!({"code": -32000, "message": "会话不存在。",
+                       "data": {"reason": "session_not_found"}}))
+        } else {
+            Ok(json!({}))
+        }
+    });
+    core.answer("blob.put", |_| Ok(json!({"blob": "b1"})));
+    core.answer("bus.call", |_| {
+        Ok(json!({"clear": true, "text": "现在几点"}))
+    });
+    opened
+}
+
+/// 第 `n` 次造的会话：`s<n>`，头一次以外是新造的。
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "交给假核心当答法，答法要交回 Result"
+)]
+fn made(n: usize) -> Result<Value, Value> {
+    Ok(json!({"session": format!("s{n}"), "created": n > 1}))
+}
+
+/// 假核心收到的 `method`，挑出 `field` 来（没有的是空的），照先后。
+fn calls(core: &FakeCore, method: &str, field: &str) -> Vec<String> {
+    core.received()
+        .into_iter()
+        .filter(|line| line["method"] == method)
+        .map(|line| {
+            line["params"][field]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+/// 等到 `until` 成立，最多五秒。
+fn eventually(until: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if until() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+/// 施工 VO-54（项目主人 12-14，Miyu 2026.12.1-rc.2 + 语音助手 0.1.5）：语音会话在网页里删了以后，每次唤醒都弹「交不给
+/// Miyu：`session.send: session_not_found`」，不重启助手好不了。现在核心拒成 `session_not_found` 的，丢掉这个会话、照现在的
+/// 人格和预设再找一次（核心新造一个），订阅它、记上「这一场是念出来的」，这一句重发过去；原来的会话退订，念的线程跟着收掉。
+#[test]
+fn a_deleted_voice_session_is_reopened_and_the_sentence_sent_again() {
+    let (service, core, client) = assistant();
+    core_that_lost_s1(&core, made);
+    service.open_session(&client);
+    let lost = Arc::downgrade(&service.conversation().unwrap());
+    let (mut utterances, heard) = utterance_queue();
+    service.understand_in_turn(&client, heard);
+    utterances.send(vec![0.1; 16_000]);
+    assert!(
+        eventually(|| calls(&core, "session.send", "session").len() >= 2),
+        "the sentence was sent again: {:?}",
+        calls(&core, "session.send", "session")
+    );
+    assert_eq!(calls(&core, "session.send", "session"), ["s1", "s2"]);
+    assert_eq!(
+        calls(&core, "session.send", "text"),
+        ["现在几点", "现在几点"]
+    );
+    assert_eq!(calls(&core, "venue.session", "venue"), ["voice:local"; 2]);
+    let fresh: Vec<Value> = core
+        .received()
+        .into_iter()
+        .filter(|line| line["method"] == "venue.session")
+        .map(|line| line["params"]["fresh"].clone())
+        .collect();
+    assert_eq!(
+        fresh,
+        [Value::Null, Value::Null],
+        "never asks for a fresh one"
+    );
+    assert_eq!(calls(&core, "subscribe", "session"), ["s1", "s2"]);
+    assert_eq!(
+        calls(&core, "session.note", "session"),
+        ["s2"],
+        "spoken fact on the new one"
+    );
+    assert_eq!(calls(&core, "unsubscribe", "session"), ["s1"]);
+    assert_eq!(calls(&core, "venue.plugins", "venue"), ["voice:local"; 2]);
+    assert!(
+        eventually(|| lost.upgrade().is_none()),
+        "the old conversation (and its speaking threads) is let go"
+    );
+    // 下一句直接交给新的会话，不再去找。
+    utterances.send(vec![0.1; 16_000]);
+    assert!(eventually(
+        || calls(&core, "session.send", "session").len() >= 3
+    ));
+    assert_eq!(calls(&core, "session.send", "session"), ["s1", "s2", "s2"]);
+    assert_eq!(calls(&core, "venue.session", "venue").len(), 2);
+    core.close().unwrap();
+}
+
+/// 施工 VO-54：重开也失败的只试这一次、照原来的样子发通知，不循环；下一句再试一次。别的拒法（没批能力）不重开。
+#[test]
+fn a_failed_reopen_is_tried_once_per_sentence_and_other_refusals_never_reopen() {
+    let (service, core, client) = assistant();
+    core_that_lost_s1(&core, |n| {
+        if n == 1 {
+            made(n)
+        } else {
+            Err(json!({"code": -32000, "message": "核心没起来。", "data": {"reason": "internal"}}))
+        }
+    });
+    service.open_session(&client);
+    let (mut utterances, heard) = utterance_queue();
+    service.understand_in_turn(&client, heard);
+    utterances.send(vec![0.1; 16_000]);
+    assert!(eventually(
+        || calls(&core, "venue.session", "venue").len() >= 2
+    ));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        calls(&core, "venue.session", "venue").len(),
+        2,
+        "no retry loop"
+    );
+    assert_eq!(calls(&core, "session.send", "session"), ["s1"]);
+    utterances.send(vec![0.1; 16_000]);
+    assert!(eventually(
+        || calls(&core, "venue.session", "venue").len() >= 3
+    ));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(calls(&core, "venue.session", "venue").len(), 3);
+    assert_eq!(calls(&core, "session.send", "session"), ["s1", "s1"]);
+
+    // 没批 act_for_external：照旧只说一声，不去重开。
+    core.answer("session.send", |_| {
+        Err(json!({"code": -32000, "message": "需要批准。",
+                   "data": {"reason": "needs_approval", "capabilities": ["act_for_external"]}}))
+    });
+    utterances.send(vec![0.1; 16_000]);
+    assert!(eventually(
+        || calls(&core, "session.send", "session").len() >= 3
+    ));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(calls(&core, "venue.session", "venue").len(), 3);
     core.close().unwrap();
 }

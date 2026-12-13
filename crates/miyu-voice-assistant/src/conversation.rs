@@ -14,7 +14,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use miyu_ext::Core;
+use miyu_ext::{Core, CoreError};
 use serde_json::{Value, json};
 use voice_common::blobs;
 use voice_common::speaker::{PlayError, Speaker};
@@ -26,6 +26,13 @@ use crate::finish;
 use crate::notify::{Identity, Notice, Notifier, Step};
 use crate::reply::Reply;
 use crate::window::Window;
+
+/// 核心说这个会话没有了（`session_not_found`，核心 `docs/zh/reference/sessions.md`：删了的也这样回）：主人在终端、网页里把语音
+/// 会话删了（施工 VO-54）。只认原因码，不认给人看的那一句。
+#[must_use]
+pub fn gone(error: &CoreError) -> bool {
+    error.reason.as_deref() == Some("session_not_found")
+}
 
 /// 场所编号。
 pub const VENUE: &str = "voice:local";
@@ -190,8 +197,8 @@ impl Conversation {
     ///
     /// # Errors
     ///
-    /// 核心拒了。
-    pub fn say(&self, core: &Core, text: &str) -> Result<(), String> {
+    /// 核心拒了：原样交回，会话没了（[`gone`]）的由助手另找一个（施工 VO-54）。
+    pub fn say(&self, core: &Core, text: &str) -> Result<(), CoreError> {
         let n = self.sent.fetch_add(1, Ordering::Relaxed);
         let msg = format!("{}-{n}", std::process::id());
         core.call(
@@ -200,7 +207,6 @@ impl Conversation {
                    "as": {"external": OWNER}, "venue": {"msg": msg}}),
         )
         .map(drop)
-        .map_err(|error| format!("session.send: {error}"))
     }
 
     /// 她说的一句：记进这一轮说了的、通知跟着写，交出去念。

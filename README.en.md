@@ -33,6 +33,8 @@ This section covers waking the voice assistant, talking to it and interrupting i
 
 You can choose which persona and preset voice conversations use under `Persona` and `Preset` on the settings page; if you choose none, the default persona and preset are used. After a change, a conversation you are having with the AI is not interrupted; when it ends, the voice assistant starts a new session. The old session is kept, and you can see it in the terminal UI and the web UI.
 
+If you delete the voice session in the terminal UI or the web UI, the next time you speak the voice assistant starts a new session and sends what you said to it; you don't need to restart the voice assistant.
+
 `miyu listen` starts or ends a conversation, and you can also say which one with `miyu listen on` or `miyu listen off`:
 
 - Starting a conversation works the same as saying the wake word: you can speak after the sound plays;

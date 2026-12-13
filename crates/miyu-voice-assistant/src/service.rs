@@ -204,65 +204,6 @@ impl Service {
         }
     }
 
-    /// 人格、预设改过、现在没在对话：另开会话（另开线程，不耽误收麦、配置推送）。
-    fn session_between_conversations(self: &Arc<Service>, core: &Core) {
-        let talking = self.switches.open.load(Ordering::SeqCst)
-            || self
-                .conversation()
-                .is_some_and(|conversation| conversation.window_open());
-        if !talking && self.reopen_session.swap(false, Ordering::SeqCst) {
-            let service = Arc::clone(self);
-            let core = core.clone();
-            std::thread::spawn(move || service.open_session(&core));
-        }
-    }
-
-    /// 照现在的人格、预设找回或者另开语音会话：和上一次照着开的（[`Choice::load`]）不一样的另开一个（`fresh`）。开好的换上、
-    /// 记下，原来的退订；开不了的说一声，原来的接着用。
-    fn open_session(&self, core: &Core) {
-        let _one = self.opening.lock().unwrap_or_else(PoisonError::into_inner);
-        let choice = self.settings().choice;
-        let last = self
-            .applied
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .or_else(|| self.state.as_deref().map(Choice::load))
-            .unwrap_or_default();
-        let fresh = choice != last;
-        if !fresh && self.conversation().is_some() {
-            return;
-        }
-        let opened = Conversation::open(
-            core,
-            &choice,
-            fresh,
-            &self.switches,
-            &self.notifier,
-            &self.speaker,
-        );
-        match opened {
-            Ok(conversation) => {
-                if let Some(Err(why)) = self.state.as_deref().map(|dir| choice.save(dir)) {
-                    eprintln!("miyu-voice-assistant: {why}");
-                }
-                *self.applied.lock().unwrap_or_else(PoisonError::into_inner) = Some(choice);
-                let old = self
-                    .conversation
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .replace(conversation);
-                if let Some(old) = old {
-                    old.unsubscribe(core);
-                }
-            }
-            Err(why) => {
-                eprintln!("miyu-voice-assistant: {why}");
-                self.notifier.show(Notice::Trouble(Step::Sending, why));
-            }
-        }
-    }
-
     /// 起来以后：下模型，建听的那一套，一直收着麦（另开线程）；认字也另开线程，免得认的时候漏了麦克风的声音。
     pub fn start(self: &Arc<Service>, core: &Core) {
         let models = Models::in_cache(&self.cache);
@@ -380,7 +321,7 @@ impl Service {
                     continue;
                 };
                 notifier.show(Notice::Heard(text.clone()));
-                if let Err(why) = conversation.say(&worker_core, &text) {
+                if let Err(why) = service.say(&worker_core, &conversation, &text) {
                     eprintln!("miyu-voice-assistant: {why}");
                     notifier.show(Notice::Trouble(Step::Sending, why));
                 }
@@ -485,5 +426,6 @@ fn woken(core: &Core, speaker: &Speaker) {
     cues::play(speaker, Moment::Woken);
 }
 
+mod session;
 #[cfg(test)]
 mod tests;
