@@ -2,9 +2,10 @@
 # 不依赖那两个包的包名；它依赖这两个包，所以安装它就会安装全套（设计 20 第二节）。
 
 [package]
-version = "0.1.3"
+version = "0.1.5"
 # 最低要求的 Miyu 版本。旧版本的核心读到这一行，会先提示需要更新 Miyu，而不是报告不认识的设置写法。
-miyu = "2026.11.0-rc.2.4"
+# 2026.12.1-rc.1 是第一个认 [connection] owner 和 sessions 的核心（核心 VL-1，施工 VO-52）。
+miyu = "2026.12.1-rc.1"
 targets = ["linux-x86_64", "macos-aarch64", "windows-x86_64"]
 protocol = [1, 1]
 name = { en = "Voice assistant", zh = "语音助手", ja = "音声アシスタント" }
@@ -24,13 +25,15 @@ about = { en = "Start or end a conversation with the AI", zh = "开始或结束�
 args = ["serve"]
 start = "always"
 # audio.record：听唤醒词；audio.play：提示音；packages.call：调 stt、tts；act_for_external：在 voice 场所里替主人说话
-# （核心 VA-1：voice 平台的 owner 天然是主人）；events.read：订阅会话，一句一句念出 AI 的回答；sessions.drive：开口打断时
+# （核心 VL-1：由下面 [connection] owner 声明）；events.read：订阅会话，一句一句念出 AI 的回答；sessions.drive：开口打断时
 # 打断这一轮（session.interrupt）。
 capabilities = ["audio.record", "audio.play", "packages.call", "act_for_external", "events.read", "sessions.drive"]
 
-# 场所会话的平台：voice:local 一个场所，只有主人（设计 20 第九节，2026-11-10 定）。
+# 场所会话的平台：voice:local 一个场所，只有主人（设计 20 第九节；核心 VL-1 起由清单声明 owner 与 sessions，施工 VO-52）。
 [connection]
 platform = "voice"
+owner = "voice:owner"
+sessions = { en = "Voice assistant", zh = "语音助手", ja = "音声アシスタント" }
 
 [depends]
 packages = ["voice-input", "say"]
