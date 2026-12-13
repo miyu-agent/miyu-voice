@@ -2,11 +2,11 @@
 # 不依赖那两个包的包名；它依赖这两个包，所以安装它就会安装全套（设计 20 第二节）。
 
 [package]
-version = "0.1.4"
+version = "0.1.5"
 # 最低要求的 Miyu 版本。旧版本的核心读到这一行，会先提示需要更新 Miyu，而不是报告不认识的设置写法。
-# 2026.11.0-rc.9 是第一个读得懂设置引用 from 的核心（PK-11，施工 VO-51）；2026.12.1 是第一个读得懂 [connection] 的 owner、
+# 2026.11.0-rc.9 是第一个读得懂设置引用 from 的核心（PK-11，施工 VO-51）；2026.12.1-rc.1 是第一个读得懂 [connection] 的 owner、
 # sessions 的核心（核心 VL-1，施工 VL-1）：再旧的读到这两格会拒这份清单。
-miyu = "2026.12.1"
+miyu = "2026.12.1-rc.1"
 targets = ["linux-x86_64", "macos-aarch64", "windows-x86_64"]
 protocol = [1, 1]
 name = { en = "Voice assistant", zh = "语音助手", ja = "音声アシスタント" }

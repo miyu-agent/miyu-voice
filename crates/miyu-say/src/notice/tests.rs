@@ -43,7 +43,7 @@ fn the_manifest_declares_notify() {
         .map(|list| list.iter().filter_map(|one| one.as_str()).collect())
         .unwrap_or_default();
     assert!(capabilities.contains(&"notify"), "{capabilities:?}");
-    assert_eq!(manifest["package"]["miyu"].as_str(), Some("2026.12.1"));
+    assert_eq!(manifest["package"]["miyu"].as_str(), Some("2026.12.1-rc.1"));
 }
 
 /// 施工 VL-1：社区引擎回 `quota`，`tts.synthesize` 照样回 `quota`（不包成 `engine_failed`），并且给人发一条通知，写引擎的名字。

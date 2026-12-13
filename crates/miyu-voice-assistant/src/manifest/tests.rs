@@ -89,7 +89,7 @@ fn the_manifest_names_the_owner_and_the_session_group() {
     }
     assert_eq!(
         table(&assistant, &["package"]).and_then(|package| package.get("miyu")?.as_str()),
-        Some("2026.12.1"),
+        Some("2026.12.1-rc.1"),
         "the first core that reads [connection] owner and sessions (VL-1)"
     );
 }
