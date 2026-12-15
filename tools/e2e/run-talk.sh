@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# 试用包 voice-trial 对真核心的端到端（施工 LV-5），照 run-turn.sh 搭：独立的数据根（调用的一方设好 MIYU_HOME，并且是空的）、
+# 假的对话服务（fake_chat_talk.py，控制文件定每一轮怎么答）、假的合成服务（fake_tts_sine.py，回正弦波），把 voice-input、
+# say、voice-trial 三个包从目录装进去。试用包的「麦克风」是拼好的 wav（MIYU_TALK_TEST_MIC，talk_mic.py 拼），放出来的声音经
+# ALSA 的 file 插件写进管道，record_paced.py 照实时的速度读、每 10 毫秒量一次（同 gap.sh 的办法），talk_measure.py 找出一句句。
+#   run-talk.sh roundtrip|duck|blip|stop|unsure
+# 要的环境变量：MIYU_VOICE_E2E（暂存目录，绝对路径）、MIYU_HOME（空的数据根）、TALK_AUDIO（一男一女的 16 kHz 单声道录音，
+# 男的是主播：LV-1 的素材，片段的时刻照它写死）、TALK_ASR（SenseVoice 模型目录）、TALK_VAD（silero_vad.onnx）、
+# TALK_SPK（wespeaker_zh_cnceleb_resnet34.onnx）。可选：MIYU_BIN（默认 PATH 里的 miyu）、PROFILE（debug）、CHAT_PORT、TTS_PORT。
+# 「压低和打断」「短促的一声」的人声是拼进麦克风文件里的（AI 开口以后大约 9 秒），不是收到信号才喂（见施工单第五节）。
+set -u
+S=${MIYU_VOICE_E2E:?set MIYU_VOICE_E2E to an absolute scratch folder}
+: "${MIYU_HOME:?set MIYU_HOME to an empty data root}"
+M=${MIYU_BIN:-miyu}
+V=$(cd "$(dirname "$0")/../.." && pwd)
+P=${PROFILE:-debug}
+SC=${1:-}
+case "$SC" in roundtrip|duck|blip|stop|unsure) ;; *) echo "usage: run-talk.sh roundtrip|duck|blip|stop|unsure" >&2; exit 2;; esac
+case "$S" in /*) ;; *) echo "MIYU_VOICE_E2E must be absolute" >&2; exit 2;; esac
+[ -z "$(ls -A "$MIYU_HOME" 2>/dev/null)" ] || { echo "MIYU_HOME is not empty: $MIYU_HOME" >&2; exit 2; }
+SRC=${TALK_AUDIO:?}; ASR=${TALK_ASR:?}; VAD=${TALK_VAD:?}; SPK=${TALK_SPK:?}
+CHAT=${CHAT_PORT:-18971}; TTS=${TTS_PORT:-18972}
+D=$S/$SC
+rm -rf -- "$D"; mkdir -p "$D/pkg"; mkfifo "$D/out.fifo"
+PIDS=()
+say() { echo "[$(date +%H:%M:%S.%3N)] $*"; }
+stop_all() {
+  $M core stop >/dev/null 2>&1
+  for pid in "${PIDS[@]}"; do kill "$pid" 2>/dev/null; done
+  wait 2>/dev/null
+}
+trap stop_all EXIT
+for port in $CHAT $TTS; do
+  python3 -I -c "import socket,sys; s=socket.socket(); s.bind(('127.0.0.1', int(sys.argv[1])))" $port || { say "port $port is taken"; exit 1; }
+done
+
+# 麦克风：前面 14 秒安静（装包、登记、打开开关的工夫），再是主播的一句，后面照场景接。
+HOST="$SRC@99.11-102.26"; HOST2="$SRC@141.67-144.212"; GUEST="$SRC@71.078-74.078"; BLIP="$SRC@46.5-46.9"
+case $SC in
+  roundtrip|stop) MIC=(silence:14 "$HOST" silence:40) ;;
+  duck) MIC=(silence:14 "$HOST" silence:9 "$GUEST" silence:30) ;;
+  blip) MIC=(silence:14 "$HOST" silence:9 "$BLIP" silence:30) ;;
+  unsure) MIC=(silence:14 "$HOST2" silence:40) ;;
+esac
+python3 -I $V/tools/e2e/talk_mic.py $D/mic.wav "${MIC[@]}" > $D/mic.json || exit 1
+python3 -I $V/tools/e2e/talk_mic.py $D/enroll.wav "$SRC@21.798-24.98" "$SRC@25.67-29.428" "$SRC@38.118-40.66" > /dev/null || exit 1
+
+# 每一轮怎么答：第一轮照场景，后面的都不出声（安静了很久、不确定的那几种轮不在这次要看的里面）。
+# 长的回答：每句二十几个字（假的合成服务每个字 0.15 秒，一句三四秒），插进来的人声落在一句的中间。
+LONG='["今天我们来完整地体验一下这个系统，从安装开始一步一步地做。", "先把安装盘准备好，然后在电脑的启动菜单里选择这个盘。", "接着会进入引导界面，在这里可以先试用再决定是否安装。", "安装的时候要选择语言、键盘布局和时区这几项设置。", "然后设置用户名和密码，等进度条走完就已经装好了。", "重启以后就能看到桌面，我们再一起装几个常用的软件。"]'
+case $SC in
+  roundtrip) FIRST='{"chunks": ["好的，我们今天就来体验一下。", "先装系统，再看看日常用的软件。", "有问题随时问我。"], "pause": 0.05}' ;;
+  duck|blip|stop) FIRST='{"chunks": '"$LONG"', "pause": 0.05}' ;;
+  unsure) FIRST='{"silent": true}' ;;
+esac
+echo "[$FIRST, {\"silent\": true}, {\"silent\": true}, {\"silent\": true}, {\"silent\": true}]" > $D/plan.json
+
+# 先经 plug 转成 16 位整数再写：file 插件写 wav 头时不分整数和浮点（32 位浮点的头里也写成 PCM），量不准音量。
+printf 'pcm.!default {\n    type plug\n    slave { pcm "rec"; format S16_LE }\n}\npcm.rec {\n    type file\n    slave.pcm { type null }\n    file "%s"\n    format wav\n}\n' $D/out.fifo > $D/alsa.conf
+export ALSA_CONFIG_PATH=$D/alsa.conf MIYU_TALK_TEST_MIC=$D/mic.wav
+python3 -I $V/tools/e2e/record_paced.py $D/out.fifo $D > $D/record.log 2>&1 & PIDS+=($!)
+python3 -I $V/tools/e2e/fake_chat_talk.py $CHAT $D/chat.log $D/plan.json & PIDS+=($!)
+python3 -I $V/tools/e2e/fake_tts_sine.py $TTS $D/tts.log & PIDS+=($!)
+$M core > $D/core.log 2>&1 & PIDS+=($!)
+for _ in $(seq 100); do $M core status >/dev/null 2>&1 && break; sleep 0.2; done
+say "core: $($M core status --format json)"
+c() { $M config set "$@" >/dev/null 2>>$D/config.err || say "config set $1 failed"; }
+c providers.fake.base_url http://127.0.0.1:$CHAT/v1; c providers.fake.driver openai-chat; c models.chat fake/fake-model
+
+# 模型拷进各个包的缓存目录（下载的那一路不走）：写下「装好了」的记号。
+place() { mkdir -p "$1"; cp --reflink=auto "${@:2}" "$1/"; touch "$1/.done"; }
+place $MIYU_HOME/var/cache/voice-input/sense-voice-int8-2024-07-17 $ASR/model.int8.onnx $ASR/tokens.txt
+place $MIYU_HOME/var/cache/voice-trial/silero-vad "$VAD"
+place $MIYU_HOME/var/cache/voice-trial/wespeaker-zh-cnceleb-resnet34 "$SPK"
+for id in voice-input say voice-trial; do
+  mkdir -p $D/pkg/$id/bin; cp $V/package/$id/package.toml $D/pkg/$id/; cp $V/target/$P/miyu-$id $D/pkg/$id/bin/
+done
+for id in voice-input say; do $M pkg install --yes $D/pkg/$id 2>&1 | tail -1; done
+c say.engine openai; c say.openai.base_url http://127.0.0.1:$TTS/v1; c say.openai.model fake-tts
+$M pkg install --yes $D/pkg/voice-trial 2>&1 | tail -1
+# 试用包说「running: true」的时候引擎已经起来、收音的线程马上开始喂：喂的起点不晚于这一刻（量第一句离那句话结束多久用）。
+for _ in $(seq 100); do $M talk status 2>/dev/null | grep -q "running: true" && break; sleep 0.2; done
+T0=$(date +%s.%N)
+say "enroll: $($M talk enroll 阿明 --wav $D/enroll.wav 2>&1)"
+[ $SC = unsure ] || say "talk: $($M talk on 2>&1)"
+say "status:"; $M talk status 2>&1 | sed -n '1,4p'
+
+case $SC in
+  stop)
+    for _ in $(seq 300); do [ "$(grep -c . $D/tts.log 2>/dev/null)" -ge 2 ] && break; sleep 0.1; done
+    # 第一句合成好以后再等 4 秒（播着第二、三句），叫它停。
+    sleep 4; STOP_AT=$(date +%s.%N); say "stop: $($M talk stop 2>&1) (asked at $STOP_AT)"; echo "$STOP_AT" > $D/stop_at
+    sleep 8 ;;
+  *) sleep ${WAIT:-36} ;;
+esac
+say "the mic was fed from no later than $T0; mic layout (seconds from the start of feeding):"; cat $D/mic.json
+
+echo "--- session (venue messages, turns, notes, tools)"
+python3 -I - $MIYU_HOME <<'EOF'
+import glob, json, sys, datetime
+for f in sorted(glob.glob(sys.argv[1] + "/root/sessions/*/0*.jsonl")):
+    for line in open(f):
+        e = json.loads(line)
+        k, b = e["kind"], e.get("body", {})
+        at = datetime.datetime.fromisoformat(e["at"].replace("Z", "+00:00")).timestamp()
+        if k == "message.user":
+            text = "".join(x.get("text", "") for x in b.get("blocks", []))
+            print(f"{at:.3f} seq={e['seq']} message.user by={json.dumps(e['by'], ensure_ascii=False)} venue={json.dumps(b.get('venue'), ensure_ascii=False)} text={text}")
+        elif k in ("turn.started", "turn.joined"):
+            print(f"{at:.3f} seq={e['seq']} {k} triggers={b.get('triggers')} trigger={b.get('trigger')} tail={b.get('tail')}")
+        elif k == "turn.ended":
+            print(f"{at:.3f} seq={e['seq']} turn.ended turn={e.get('turn')} reason={b.get('reason')}")
+        elif k == "context.injected" and b.get("kind") == "voice":
+            print(f"{at:.3f} seq={e['seq']} note: {b.get('text')}")
+        elif k == "message.assistant":
+            print(f"{at:.3f} seq={e['seq']} assistant: {json.dumps(b.get('blocks'), ensure_ascii=False)[:160]} interrupted={b.get('interrupted')}")
+        elif k == "tool.result":
+            print(f"{at:.3f} seq={e['seq']} tool.result {b.get('status')} end_turn={b.get('end_turn')}")
+EOF
+echo "--- model requests (not the title ones): the last message"
+python3 -I -c "
+import json,sys
+for l in open(sys.argv[1]):
+    d=json.loads(l)
+    if d['behavior'].get('side'): continue
+    print(round(d['t'],3), json.dumps(d['messages'][-1]['content'], ensure_ascii=False)[-200:], '| answered', json.dumps(d['behavior'], ensure_ascii=False)[:80])
+" $D/chat.log 2>/dev/null
+echo "--- tts requests"
+python3 -I -c "
+import json,sys
+for l in open(sys.argv[1]):
+    d=json.loads(l); print(round(d['t'],3), d['n'], d['freq'], 'Hz', d['seconds'], 's', d['body'].get('input'), '| voice', d['body'].get('voice'))
+" $D/tts.log 2>/dev/null
+echo "--- speaker opens"; cat $D/opens.log 2>/dev/null
+echo "--- sentences in the recording"; python3 -I $V/tools/e2e/talk_measure.py $D/frames.tsv 2>&1 | tee $D/measure.json
+echo "--- the first sentence against the end of the fed speech"
+python3 -I - $D $T0 <<'EOF'
+import json, sys
+d, t0 = sys.argv[1], float(sys.argv[2])
+items = [json.loads(l) for l in open(d + "/mic.json")]
+speech = [i for i in items if not i["item"].startswith("silence")][0]
+said = [json.loads(l) for l in open(d + "/measure.json") if '"start"' in l]
+end = t0 + speech["end"]
+print(f"fed speech ends no later than {end:.3f}")
+if said:
+    print(f"first sentence starts at {said[0]['start']:.3f}: at least {round((said[0]['start'] - end) * 1000)} ms later")
+else:
+    print("no sentence was played")
+try:
+    stop = float(open(d + "/stop_at").read())
+    last = said[-1]
+    print(f"miyu talk stop asked at {stop:.3f}; the last sound ended at {last['end']:.3f}: {round((last['end'] - stop) * 1000)} ms later")
+except OSError:
+    pass
+EOF
+echo "--- trial stderr"; tail -5 $MIYU_HOME/var/log/voice-trial/stderr 2>/dev/null
+echo "--- notifications or chimes in the core log: $(grep -c -i -E 'notice|chime' $D/core.log)"

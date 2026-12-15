@@ -1,0 +1,109 @@
+//! 引擎要的认字、合成、嘴的真实现（施工 LV-5 第二节丁）。认字、合成只照总线上的名字调（`stt`、`tts`），不写包名
+//! （仓库规矩第 3 条）。
+//!
+//! | 引擎要的 | 真的实现 |
+//! |---|---|
+//! | 认字 | 声音写成 16 kHz 单声道 wav，存成 blob，调 `stt.transcribe` |
+//! | 合成 | 调 `tts.synthesize`（要 wav，带上会话的人格），取回 blob |
+//! | 嘴 | `voice_common::speaker`，用 LV-4 加的调音量、报播到哪里 |
+
+use std::sync::Arc;
+
+use miyu_ext::Core;
+use serde_json::json;
+use voice_common::speaker::{PlayError, Speaker};
+use voice_common::{audio, blobs};
+use voice_engine::{Clip, Mouth, Played, Recognizer, Synthesizer, Transcript};
+use voice_hear::RATE;
+
+use crate::desk::Shared;
+
+/// 认字：总线上的 `stt`。
+pub struct Stt(pub Core);
+
+impl Recognizer for Stt {
+    fn transcribe(&mut self, samples: &[f32]) -> Result<Transcript, String> {
+        let wav = audio::write_wav(samples, u32::try_from(RATE).unwrap_or(16_000));
+        let blob = blobs::put(&self.0, &wav, "heard.wav", "audio/wav")
+            .map_err(|error| format!("blob.put: {error}"))?;
+        let answer = self
+            .0
+            .call(
+                "bus.call",
+                json!({"name": "stt", "method": "transcribe", "params": {"audio": blob}}),
+            )
+            .map_err(|error| format!("stt.transcribe: {error}"))?;
+        Ok(Transcript {
+            text: answer["text"].as_str().unwrap_or_default().to_string(),
+            clear: answer["clear"] == true,
+        })
+    }
+}
+
+/// 合成：总线上的 `tts`，带上会话的人格（照它挑音色）。
+pub struct Tts {
+    /// 连着的核心。
+    pub core: Core,
+    /// 会话的人格从这里读（开会话时记下的）。
+    pub shared: Arc<Shared>,
+}
+
+impl Synthesizer for Tts {
+    fn synthesize(&mut self, text: &str) -> Result<Clip, String> {
+        let persona = self
+            .shared
+            .persona
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let answer = self
+            .core
+            .call(
+                "bus.call",
+                json!({"name": "tts", "method": "synthesize",
+                       "params": {"text": text, "persona": persona, "format": "wav"}}),
+            )
+            .map_err(|error| format!("tts.synthesize: {error}"))?;
+        let blob = answer["audio"]
+            .as_str()
+            .ok_or_else(|| format!("tts.synthesize gave no audio: {answer}"))?;
+        let bytes = blobs::get(&self.core, blob)?;
+        let duration = audio::wav_duration_ms(&bytes).map_err(|why| why.0)?;
+        Ok(Clip {
+            audio: bytes,
+            duration,
+        })
+    }
+}
+
+/// 嘴：本机的音箱。
+pub struct SpeakerMouth(pub Speaker);
+
+impl Mouth for SpeakerMouth {
+    fn play(&self, clip: &Clip) -> Played {
+        match self.0.play(clip.audio.clone()) {
+            Ok(true) => Played::Finished,
+            Ok(false) => Played::Stopped,
+            Err(PlayError::BadAudio(why) | PlayError::NoSpeaker(why)) => Played::Failed(why),
+        }
+    }
+
+    fn set_volume(&self, volume: f32) {
+        self.0.set_volume(volume);
+    }
+
+    fn stop(&self) {
+        self.0.stop();
+    }
+
+    fn position(&self) -> Option<u64> {
+        self.0.position()
+    }
+}
+
+/// 「念得出来」的转换：`voice_common::speakable`，转完是空的没有可念的。
+#[must_use]
+pub fn speakable(text: &str) -> Option<String> {
+    let speech = voice_common::speakable::to_speech(text);
+    (!speech.trim().is_empty()).then_some(speech)
+}

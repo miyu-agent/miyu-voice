@@ -1,0 +1,79 @@
+//! 给模型看的字（施工 LV-5 第二节丙）：只有这几句，一个词都不改、不加；每一处记在 `docs/prompt-ledger.md`。
+//!
+//! AI 的名字不在这里：「当前情况」里的 `<name>` 是说话人的写法（登记的名字、`#编号`、认不出的 `?`），不是 AI。
+
+use voice_engine::Heard;
+use voice_floor::{Reason, Start};
+
+/// 建会话时记一次（`session.note`）。
+pub const INTRO: &str = "Replies in this session are spoken aloud through text-to-speech; listeners hear them and do not see text. Several people may speak. Each line carries the speaker's name; a name ending in ? is uncertain, and # followed by a number is a voice that has not been named. Speech is transcribed by a recognizer and may contain wrong words.";
+
+/// 当前情况：有人对它说话。`{name}` 是说话人。
+const ADDRESSED: &str = "{name} just spoke to you.";
+/// 当前情况：文字参与者的消息（这一步用不到）。
+const TEXT: &str = "Text messages arrived.";
+/// 当前情况：不确定是对谁说的。
+const UNSURE: &str = "It is unclear whether the last speech was meant for you. Calling stay_silent keeps you silent this turn.";
+/// 当前情况：安静了很久。`{n}` 是秒数。
+const SILENCE: &str =
+    "Nobody has spoken for {n} seconds. Calling stay_silent keeps you silent this turn.";
+/// 当前情况：补上名字。`{words}` 是没说到的词。
+const THANKS: &str = "Your last reply did not say: {words}.";
+
+/// 打断以后记一次：语音助手 `INTERRUPTED_FACT` 的原文（`crates/miyu-voice-assistant/src/conversation.rs`），`{heard}` 换成
+/// 听到的最后一截。
+const INTERRUPTED: &str = "The person cut in while you were speaking. They heard your reply up to: {heard} The rest was not read aloud.";
+
+/// 没说出来的句子。
+const UNSAID: &str = "These sentences were prepared but not spoken: {sentences}";
+
+/// 工具 `stay_silent` 的说明。
+pub const STAY_SILENT: &str = "Stay silent this turn.";
+
+/// 这一轮的「当前情况」：`speaker` 是这一轮回的最后一行的说话人（第 1 种用），`words` 是补上名字要说到的词（这一步没有文字
+/// 参与者，交来的是空的）。补上名字却没有词的交回 `None`，不写半句。
+#[must_use]
+pub fn tail(start: &Start, speaker: Option<&str>, words: &[String]) -> Option<String> {
+    match start.reason {
+        Reason::Addressed => Some(ADDRESSED.replace("{name}", speaker.unwrap_or("?"))),
+        Reason::Paid | Reason::Named | Reason::Plain => Some(TEXT.to_string()),
+        Reason::Unsure => Some(UNSURE.to_string()),
+        Reason::Silence => {
+            let quiet = start
+                .situation
+                .since_voice
+                .or(start.situation.since_ai)
+                .unwrap_or(0);
+            Some(SILENCE.replace("{n}", &(quiet / 1000).to_string()))
+        }
+        Reason::Thanks => (!words.is_empty()).then(|| THANKS.replace("{words}", &words.join(", "))),
+    }
+}
+
+/// 打断以后记的那一句：听到的最后一截是完整播完的最后一句，后面接上被停的那一句播到的地方；什么都没听到的写 `nothing.`
+/// （同语音助手）。
+#[must_use]
+pub fn interrupted(heard: &Heard) -> String {
+    let last = heard.done.last().map_or("", String::as_str);
+    let cut = heard.cut.as_deref().unwrap_or("");
+    let said = format!("{last}{cut}");
+    let heard = if said.trim().is_empty() {
+        "nothing.".to_string()
+    } else {
+        format!("\u{201c}{said}\u{201d}")
+    };
+    INTERRUPTED.replace("{heard}", &heard)
+}
+
+/// 没说出来的那几句：每句加引号，空格隔开。
+#[must_use]
+pub fn unsaid(texts: &[String]) -> String {
+    let quoted: Vec<String> = texts
+        .iter()
+        .map(|text| format!("\u{201c}{text}\u{201d}"))
+        .collect();
+    UNSAID.replace("{sentences}", &quoted.join(" "))
+}
+
+#[cfg(test)]
+mod tests;

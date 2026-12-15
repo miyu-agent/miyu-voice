@@ -68,6 +68,8 @@ struct Shared {
     play: Bounded<(u64, Clip, u64)>,
     /// 让耳朵就地结束这一句。
     end_utterance: AtomicBool,
+    /// 要登记进花名册的人（名字、声纹），耳朵下一次醒来时登记（施工 LV-5）。
+    enrolls: Mutex<Vec<(String, Vec<f32>)>>,
     gate: Gate,
     mouth: Arc<dyn Mouth + Send + Sync>,
 }
@@ -82,6 +84,7 @@ impl Shared {
             synth: Bounded::new(SPEECH_MAX, one),
             play: Bounded::new(PLAY_MAX, one),
             end_utterance: AtomicBool::new(false),
+            enrolls: Mutex::new(Vec::new()),
             gate: Gate::default(),
             mouth,
         }
@@ -185,6 +188,17 @@ impl Handle {
     /// 交人的控制。
     pub fn control(&self, control: Control) {
         self.shared.inbox.send(Msg::Control(control));
+    }
+
+    /// 往耳朵的花名册里登记一个人（施工 LV-5：试用包的 `miyu talk enroll`）：`voice` 是声纹向量，同名的换成新的
+    /// （`voice_hear::Roster::enroll`）。耳朵在下一块声音以前登记；这里交一块空的声音叫醒它。
+    pub fn enroll(&self, name: &str, voice: Vec<f32>) {
+        self.shared
+            .enrolls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((name.to_string(), voice));
+        self.shared.audio.send(Vec::new());
     }
 }
 
@@ -308,6 +322,15 @@ fn next<T>(queue: &Bounded<T>) -> Got<T> {
 fn ear<V: Vad, E: Embedder>(shared: &Shared, mut hearer: Hearer<V, E>) {
     let mut origin = None;
     while let Got::Item(block) = next(&shared.audio) {
+        let enrolls = std::mem::take(
+            &mut *shared
+                .enrolls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for (name, voice) in enrolls {
+            hearer.roster_mut().enroll(&name, &voice);
+        }
         let mut events = Vec::new();
         if shared.end_utterance.swap(false, Ordering::SeqCst) {
             events.extend(hearer.finish());
