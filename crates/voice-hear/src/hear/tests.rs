@@ -263,3 +263,87 @@ fn confidence_follows_the_thresholds_in_the_work_order() {
         (None, Confidence::Unsure)
     );
 }
+
+/// 能分出很多人的假声纹：幅度乘 100 取整是第几个坐标轴（0.10 是第 10 个），一段里各轴的采样数就是向量。
+struct Many;
+
+impl Embedder for Many {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "幅度在 0 到 1 之间"
+    )]
+    fn embed(&mut self, samples: &[f32]) -> Option<Vec<f32>> {
+        let mut voice = vec![0.0; 101];
+        for sample in samples.iter().filter(|s| s.abs() > 0.05) {
+            voice[((sample.abs() * 100.0).round() as usize).min(100)] += 1.0;
+        }
+        voice.iter().any(|x| *x > 0.0).then_some(voice)
+    }
+}
+
+/// 第 `n` 个陌生人（从 1 起）的声音：幅度 0.09 + 0.01 n。
+#[expect(clippy::cast_precision_loss, reason = "n 不大")]
+fn stranger(n: usize, seconds: f32) -> Vec<f32> {
+    voice(0.09 + 0.01 * n as f32, seconds)
+}
+
+fn autos(hearer: &Hearer<FakeVad, Many>) -> Vec<Who> {
+    hearer
+        .roster()
+        .people()
+        .iter()
+        .filter(|person| matches!(person.who, Who::Auto(_)))
+        .map(|person| person.who.clone())
+        .collect()
+}
+
+#[test]
+fn at_most_sixteen_people_are_opened_and_the_least_recent_one_goes() {
+    let config = Config::default();
+    let fresh = || {
+        let mut roster = Roster::new();
+        let mut enrolled = vec![0.0; 101];
+        enrolled[90] = 1.0;
+        assert!(roster.enroll("主播", &enrolled));
+        Hearer::new(FakeVad::default(), Many, Config::default(), roster)
+    };
+    let meet = |hearer: &mut Hearer<FakeVad, Many>, n: usize, seconds: f32| {
+        hear(hearer, &join(&[stranger(n, seconds), voice(0.0, 1.0)]), 320)
+    };
+    // 连着来 20 个陌生人：自动归出来的人不超过 16 个，留下的是最新的 16 个，登记的人还在。
+    let mut hearer = fresh();
+    for n in 1..=20 {
+        let heard = pieces(&meet(&mut hearer, n, 2.5));
+        assert_eq!(
+            heard[0].speaker,
+            Some(Who::Auto(u32::try_from(n).unwrap_or(0)))
+        );
+        assert!(autos(&hearer).len() <= config.auto_max);
+    }
+    let mut kept = autos(&hearer);
+    kept.sort_by_key(ToString::to_string);
+    let mut newest: Vec<Who> = (5..=20).map(Who::Auto).collect();
+    newest.sort_by_key(ToString::to_string);
+    assert_eq!(kept, newest);
+    assert_eq!(
+        hearer.roster().people()[0].who,
+        Who::Named("主播".to_string())
+    );
+    assert_eq!(hearer.roster().len(), 17);
+    // 丢的是最久没有出现的，不是最早开的：#1 中途又出现过，就丢 #2。
+    let mut hearer = fresh();
+    for n in 1..=16 {
+        meet(&mut hearer, n, 2.5);
+    }
+    let again = pieces(&meet(&mut hearer, 1, 1.0));
+    assert_eq!(again[0].speaker, Some(Who::Auto(1)));
+    meet(&mut hearer, 17, 2.5);
+    let kept = autos(&hearer);
+    assert!(
+        kept.contains(&Who::Auto(1)) && kept.contains(&Who::Auto(17)),
+        "{kept:?}"
+    );
+    assert!(!kept.contains(&Who::Auto(2)), "{kept:?}");
+    assert_eq!(kept.len(), config.auto_max);
+}

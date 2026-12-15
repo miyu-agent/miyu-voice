@@ -19,7 +19,7 @@ fn rank_reports_a_runner_up_only_when_there_are_two_people() {
 #[test]
 fn add_voice_moves_the_average_and_counts_how_many_times() {
     let mut roster = Roster::new();
-    let who = roster.open(&[1.0, 0.0]).expect("opened");
+    let who = roster.open(&[1.0, 0.0], 16).expect("opened");
     assert_eq!(who, Who::Auto(1));
     assert!(roster.add_voice(&who, &[0.0, 1.0]));
     let person = &roster.people()[0];

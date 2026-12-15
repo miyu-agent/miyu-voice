@@ -1,4 +1,5 @@
-//! 离线回放（施工 LV-1）：读一个 16 kHz 单声道的 wav，按 20 毫秒一块喂给 `voice-hear`，把事件写成一行一条的 JSON。
+//! 离线回放（施工 LV-1、LV-2）：读一个 16 kHz 单声道的 wav，按 20 毫秒一块喂给 `voice-hear`，把事件写成一行一条的 JSON。
+//! 要开 `voice-hear` 的特性 `sherpa` 才编（真的人声检测、声纹提取在库里）。
 //!
 //! ```text
 //! replay <录音.wav> --vad <silero_vad.onnx> --spk <声纹模型.onnx>
@@ -8,37 +9,33 @@
 //!        [--vad-silence <秒>]            人声检测静多久算说完，默认 0.6
 //!        [--threads <n>]                 声纹提取、识别各用几个线程，默认 2
 //!        [--set <配置项>=<值>]...         改库的配置（试参数用）：sure、margin、maybe 是相似度，其余是秒
+//!        [--floor <输出.jsonl>]          另写一种输出：片段、文字、对谁说的判断连在一起，一行一条
+//!        [--name <AI 的名字>]...          AI 的名字，可以写多个、可以不写；按识别出来的文字兜底找有没有叫到
 //! ```
 //!
 //! 结束时在标准错误上打印：声音总长、处理用时、每个片段从「这段话结束」到「事件发出」隔了多久（按声音的时间算，中位数
 //! 和最大值）、常驻内存的最高值。
 
+mod args;
 mod backend;
+mod floor;
 mod wav;
 
 use std::io::Write;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use serde_json::json;
-use voice_hear::{Confidence, Config, Event, Hearer, RATE, Roster};
+use serde_json::{Value, json};
+use voice_hear::sherpa::{Silero, Speaker};
+use voice_hear::{Confidence, Event, Hearer, Piece, RATE, Roster};
 
-use backend::{Asr, Silero, Speaker, seconds_to_samples};
+use args::{Options, parse};
+use backend::Asr;
+use floor::Floor;
 
 /// 一次喂多少个采样：20 毫秒。
 const CHUNK: usize = RATE / 50;
-
-struct Options {
-    wav: String,
-    vad: String,
-    spk: String,
-    enroll: Vec<(String, f64, f64)>,
-    asr: Option<String>,
-    out: Option<String>,
-    vad_silence: f32,
-    threads: i32,
-    config: Config,
-    sets: Vec<String>,
-}
+/// 回放结束时核对起止用：人声检测自己切的段最多留这么多。
+const SEGMENTS_KEPT: usize = 100_000;
 
 fn main() {
     if let Err(error) = run() {
@@ -52,8 +49,11 @@ fn run() -> Result<(), String> {
     let bytes = std::fs::read(&options.wav).map_err(|error| format!("{}: {error}", options.wav))?;
     let audio = wav::read(&bytes)?;
     drop(bytes);
-    let vad = Silero::new(&options.vad, options.vad_silence)?;
-    let mut speaker = Speaker::new(&options.spk, options.threads)?;
+    let mut vad =
+        Silero::new(&options.vad, options.vad_silence).map_err(|error| error.to_string())?;
+    vad.record_segments(SEGMENTS_KEPT);
+    let mut speaker =
+        Speaker::new(&options.spk, options.threads).map_err(|error| error.to_string())?;
     let asr = options
         .asr
         .as_deref()
@@ -61,17 +61,12 @@ fn run() -> Result<(), String> {
         .transpose()?;
     let roster = enroll(&options, &audio, &mut speaker)?;
     let mut hearer = Hearer::new(vad, speaker, options.config.clone(), roster);
-    let mut out: Box<dyn Write> = match &options.out {
-        Some(path) => Box::new(std::io::BufWriter::new(
-            std::fs::File::create(path).map_err(|error| format!("{path}: {error}"))?,
-        )),
-        None => Box::new(std::io::stdout().lock()),
+    let mut out = create(options.out.as_deref())?;
+    let mut floor = match &options.floor {
+        Some(path) => Some(Floor::new(options.names.clone(), create(Some(path))?)),
+        None => None,
     };
-    let mut latencies: Vec<u64> = Vec::new();
-    let mut marks: Vec<(bool, u64)> = Vec::new();
-    let mut hearing = std::time::Duration::ZERO;
-    let mut recognizing = std::time::Duration::ZERO;
-    let mut pieces = 0_usize;
+    let mut stats = Stats::default();
     let chunks: Vec<&[f32]> = audio.chunks(CHUNK).collect();
     for index in 0..=chunks.len() {
         let began = Instant::now();
@@ -79,59 +74,104 @@ fn run() -> Result<(), String> {
             Some(chunk) => hearer.feed(chunk),
             None => hearer.finish(),
         };
-        hearing += began.elapsed();
+        stats.hearing += began.elapsed();
         let now = hearer.position();
         for event in events {
             let line = match event {
                 Event::Onset { at } => {
-                    marks.push((true, at));
+                    stats.marks.push((true, at));
                     json!({"event": "onset", "at": seconds(at)})
                 }
                 Event::Quiet { at } => {
-                    marks.push((false, at));
+                    stats.marks.push((false, at));
                     json!({"event": "quiet", "at": seconds(at)})
                 }
                 Event::Piece(piece) => {
-                    pieces += 1;
-                    latencies.push(now.saturating_sub(piece.end));
+                    stats.pieces += 1;
+                    stats.tails += usize::from(piece.tail);
+                    stats.latencies.push(now.saturating_sub(piece.end));
                     let began = Instant::now();
                     let text = asr.as_ref().map(|asr| asr.text(&piece.audio));
-                    recognizing += began.elapsed();
-                    json!({
-                        "event": "piece",
-                        "start": seconds(piece.start),
-                        "end": seconds(piece.end),
-                        "speaker": piece.speaker.as_ref().map(ToString::to_string),
-                        "confidence": match piece.confidence {
-                            Confidence::Sure => "sure",
-                            Confidence::Likely => "likely",
-                            Confidence::Unsure => "unsure",
-                        },
-                        "similarity": piece.similarity,
-                        "runner_up": piece.runner_up,
-                        "new": piece.new_speaker,
-                        "emitted": seconds(now),
-                        "text": text,
-                    })
+                    stats.recognizing += began.elapsed();
+                    if let Some(floor) = &mut floor {
+                        floor.piece(&piece, text.as_deref())?;
+                    }
+                    piece_line(&piece, now, text.as_deref())
                 }
             };
             writeln!(out, "{line}").map_err(|error| error.to_string())?;
         }
     }
     out.flush().map_err(|error| error.to_string())?;
-    latencies.sort_unstable();
-    let median = latencies.get(latencies.len() / 2).copied().unwrap_or(0);
-    let worst = latencies.last().copied().unwrap_or(0);
-    let total = seconds(u64::try_from(audio.len()).unwrap_or(0));
+    if let Some(floor) = &mut floor {
+        floor.flush()?;
+    }
+    report(&options, &mut stats, audio.len(), &hearer);
+    Ok(())
+}
+
+/// 回放时攒的统计。
+#[derive(Default)]
+struct Stats {
+    latencies: Vec<u64>,
+    marks: Vec<(bool, u64)>,
+    hearing: Duration,
+    recognizing: Duration,
+    pieces: usize,
+    tails: usize,
+}
+
+/// 打开输出：有路径写文件，没有写标准输出。
+fn create(path: Option<&str>) -> Result<Box<dyn Write>, String> {
+    Ok(match path {
+        Some(path) => Box::new(std::io::BufWriter::new(
+            std::fs::File::create(path).map_err(|error| format!("{path}: {error}"))?,
+        )),
+        None => Box::new(std::io::stdout().lock()),
+    })
+}
+
+/// 一个片段写成一行。
+fn piece_line(piece: &Piece, now: u64, text: Option<&str>) -> Value {
+    json!({
+        "event": "piece",
+        "start": seconds(piece.start),
+        "end": seconds(piece.end),
+        "speaker": piece.speaker.as_ref().map(ToString::to_string),
+        "confidence": match piece.confidence {
+            Confidence::Sure => "sure",
+            Confidence::Likely => "likely",
+            Confidence::Unsure => "unsure",
+        },
+        "similarity": piece.similarity,
+        "runner_up": piece.runner_up,
+        "new": piece.new_speaker,
+        "tail": piece.tail,
+        "emitted": seconds(now),
+        "text": text,
+    })
+}
+
+/// 结束时在标准错误上打印统计。
+fn report(options: &Options, stats: &mut Stats, samples: usize, hearer: &Hearer<Silero, Speaker>) {
+    stats.latencies.sort_unstable();
+    let median = stats
+        .latencies
+        .get(stats.latencies.len() / 2)
+        .copied()
+        .unwrap_or(0);
+    let worst = stats.latencies.last().copied().unwrap_or(0);
+    let total = seconds(u64::try_from(samples).unwrap_or(0));
     eprintln!(
-        "audio: {total:.1} s, pieces: {pieces}, people: {}",
+        "audio: {total:.1} s, pieces: {}, people: {}",
+        stats.pieces,
         hearer.roster().len()
     );
     eprintln!(
         "hearing took {:.1} s ({:.3}x real time), recognizing took {:.1} s",
-        hearing.as_secs_f64(),
-        hearing.as_secs_f64() / total,
-        recognizing.as_secs_f64()
+        stats.hearing.as_secs_f64(),
+        stats.hearing.as_secs_f64() / total,
+        stats.recognizing.as_secs_f64()
     );
     eprintln!(
         "piece end -> event: median {:.2} s, max {:.2} s (audio time)",
@@ -146,8 +186,8 @@ fn run() -> Result<(), String> {
         "config: {:?}; vad-silence {} s; sets {:?}",
         options.config, options.vad_silence, options.sets
     );
-    check_edges(&marks, &hearer.vad().segments);
-    Ok(())
+    eprintln!("tail cuts: {}", stats.tails);
+    check_edges(&stats.marks, hearer.vad().segments());
 }
 
 /// 核对库按 `lead`、`lag` 挪出来的区间起止和 sherpa-onnx 自己切的段对不对得上：每个开口、结束找最近的段头、段尾。
@@ -215,92 +255,6 @@ fn enroll(options: &Options, audio: &[f32], speaker: &mut Speaker) -> Result<Ros
         );
     }
     Ok(roster)
-}
-
-fn parse(args: Vec<String>) -> Result<Options, String> {
-    let mut options = Options {
-        wav: String::new(),
-        vad: String::new(),
-        spk: String::new(),
-        enroll: Vec::new(),
-        asr: None,
-        out: None,
-        vad_silence: 0.6,
-        threads: 2,
-        config: Config::default(),
-        sets: Vec::new(),
-    };
-    let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
-        match arg.as_str() {
-            "--vad" => options.vad = value()?,
-            "--spk" => options.spk = value()?,
-            "--asr" => options.asr = Some(value()?),
-            "--out" => options.out = Some(value()?),
-            "--vad-silence" => options.vad_silence = number(&value()?)?,
-            "--threads" => {
-                options.threads = value()?.parse().map_err(|_| "bad --threads".to_string())?;
-            }
-            "--enroll" => {
-                let spec = value()?;
-                let (name, range) = spec
-                    .rsplit_once('=')
-                    .ok_or("--enroll wants <name>=<from>-<to>")?;
-                let (from, to) = range
-                    .split_once('-')
-                    .ok_or("--enroll wants <name>=<from>-<to>")?;
-                let parse = |text: &str| {
-                    text.parse::<f64>()
-                        .map_err(|_| format!("bad time in --enroll {spec}"))
-                };
-                options
-                    .enroll
-                    .push((name.to_string(), parse(from)?, parse(to)?));
-            }
-            "--set" => {
-                let spec = value()?;
-                set(&mut options.config, &spec)?;
-                options.sets.push(spec);
-            }
-            _ if options.wav.is_empty() && !arg.starts_with("--") => options.wav = arg,
-            _ => return Err(format!("unknown argument {arg}")),
-        }
-    }
-    if options.wav.is_empty() || options.vad.is_empty() || options.spk.is_empty() {
-        return Err("usage: replay <file.wav> --vad <silero_vad.onnx> --spk <speaker.onnx> [--enroll name=from-to]...".to_string());
-    }
-    Ok(options)
-}
-
-/// `--set 配置项=值`：相似度直接写，长度写秒。
-fn set(config: &mut Config, spec: &str) -> Result<(), String> {
-    let (key, value) = spec
-        .split_once('=')
-        .ok_or_else(|| format!("--set wants <key>=<value>, got {spec}"))?;
-    let value = number(value)?;
-    let length = seconds_to_samples(value);
-    match key {
-        "sure" => config.sure = value,
-        "margin" => config.margin = value,
-        "maybe" => config.maybe = value,
-        "window" => config.window = length,
-        "step" => config.step = length,
-        "cut_search" => config.cut_search = length,
-        "onset" => config.onset = length,
-        "too_short" => config.too_short = length,
-        "follow_gap" => config.follow_gap = length,
-        "new_speaker" => config.new_speaker = length,
-        "learn" => config.learn = length,
-        "max_talk" => config.max_talk = length,
-        "embed_max" => config.embed_max = length,
-        _ => return Err(format!("unknown config key {key}")),
-    }
-    Ok(())
-}
-
-fn number(text: &str) -> Result<f32, String> {
-    text.parse().map_err(|_| format!("not a number: {text}"))
 }
 
 #[expect(clippy::cast_precision_loss, reason = "录音的长度换成秒")]

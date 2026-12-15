@@ -237,6 +237,7 @@ impl Talk {
 }
 
 mod cut;
+mod tail;
 
 #[cfg(test)]
 mod tests;

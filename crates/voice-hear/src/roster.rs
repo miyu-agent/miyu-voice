@@ -1,4 +1,5 @@
 //! 花名册：登记的人（名字和声纹向量，由调用者交进来）和自动归出来的人（编号、向量的滑动平均、见过几次）。
+//! 自动归出来的人有上限（[`crate::Config::auto_max`]），满了以后新开的人顶替最久没有出现的那一个。
 
 use std::fmt;
 
@@ -35,13 +36,18 @@ pub struct Person {
     pub voice: Vec<f32>,
     /// 这个向量由几段声音平均出来。
     pub seen: u32,
+    /// 最近一次出现（登记、新开、被认成某个片段的说话人）时花名册的钟：越大越近。
+    pub last: u64,
 }
 
-/// 花名册。人只加不删，下标一直不变。
+/// 花名册。登记的人只加不删；自动归出来的人满了上限以后，新开的人顶替最久没有出现的那一个，占它的下标。别的人的下标
+/// 一直不变。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Roster {
     people: Vec<Person>,
     next_auto: u32,
+    /// 每有人出现一次走一格。
+    clock: u64,
 }
 
 /// 和花名册比的结果：最像的人的下标和相似度，第二像的人的相似度。
@@ -67,30 +73,68 @@ impl Roster {
         };
         let name: String = name.chars().take(NAME_MAX).collect();
         let who = Who::Named(name);
+        let last = self.tick();
         if let Some(person) = self.people.iter_mut().find(|person| person.who == who) {
             person.voice = voice;
             person.seen = 1;
+            person.last = last;
         } else {
             self.people.push(Person {
                 who,
                 voice,
                 seen: 1,
+                last,
             });
         }
         true
     }
 
-    /// 自动新开一个人，交回编号。
-    pub(crate) fn open(&mut self, voice: &[f32]) -> Option<Who> {
+    /// 自动新开一个人，交回编号。自动归出来的人已经有 `limit` 个时，新开的人顶替最久没有出现的那一个（占它的下标）；
+    /// `limit` 是 0 时不开。
+    pub(crate) fn open(&mut self, voice: &[f32], limit: usize) -> Option<Who> {
         let voice = unit(voice)?;
+        if limit == 0 {
+            return None;
+        }
         self.next_auto += 1;
         let who = Who::Auto(self.next_auto);
-        self.people.push(Person {
+        let person = Person {
             who: who.clone(),
             voice,
             seen: 1,
-        });
+            last: self.tick(),
+        };
+        let autos = self
+            .people
+            .iter()
+            .filter(|person| matches!(person.who, Who::Auto(_)))
+            .count();
+        let oldest = self
+            .people
+            .iter()
+            .enumerate()
+            .filter(|(_, person)| matches!(person.who, Who::Auto(_)))
+            .min_by_key(|(_, person)| person.last)
+            .map(|(index, _)| index);
+        match oldest {
+            Some(index) if autos >= limit => self.people[index] = person,
+            _ => self.people.push(person),
+        }
         Some(who)
+    }
+
+    /// 记下某个人刚出现过（被认成一个片段的说话人）。
+    pub(crate) fn touch(&mut self, who: &Who) {
+        let now = self.tick();
+        if let Some(person) = self.people.iter_mut().find(|person| &person.who == who) {
+            person.last = now;
+        }
+    }
+
+    /// 钟走一格，交回走以后的值。
+    fn tick(&mut self) -> u64 {
+        self.clock = self.clock.saturating_add(1);
+        self.clock
     }
 
     /// 把一段声音的声纹并进某个人的声纹（滑动平均），交回并进去没有。没有这个人、向量长度对不上的交回 `false`。

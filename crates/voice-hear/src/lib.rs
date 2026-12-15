@@ -1,4 +1,4 @@
-//! 持续监听的「听」（施工 LV-1）：把 16 kHz 单声道的声音切成一段段单人的片段，认出每段是谁说的。
+//! 持续监听的「听」（施工 LV-1、LV-2）：把 16 kHz 单声道的声音切成一段段单人的片段，认出每段是谁说的。
 //!
 //! 输入是 `f32` 帧，一次交多少都可以，来源由调用者决定（麦克风、文件）；库本身不打开任何设备。输出是一串 [`Event`]：
 //! 有人开口（[`Event::Onset`]）、一个单人片段（[`Event::Piece`]）、这个人声区间结束（[`Event::Quiet`]）。
@@ -8,13 +8,19 @@
 //! 投票，相邻小片的说话人不同就在那里切开，切点挪到前后 0.4 秒里能量最低的地方。只等静音切句时，换人的地方经常落在同
 //! 一段里（2026-12-15 在一段双人录音上量过：等 0.6 秒静音时 36.5% 的说话时长落在含两个人的段里）。
 //!
-//! 人声检测和声纹提取各隔在一个 trait 后面：测试里换成假的，不依赖模型文件；真的后端（sherpa-onnx）在回放工具
-//! `examples/replay` 里。
+//! 换人后不到 1.5 秒的插话（「好的」「嗯」）落不满一个窗，投票切不开。所以一个片段交出去以前还要看它的尾巴：尾巴前面
+//! 有一个不短于 120 毫秒的低能量空隙、尾巴本身在 0.4 到 1.5 秒之间时，单独给尾巴提取一次声纹；它和这个片段的说话人的
+//! 相似度低于 0.40，就在空隙处切开，尾巴作为单独的片段去认人（[`Piece::tail`]）。
+//!
+//! 人声检测和声纹提取各隔在一个 trait 后面：测试里换成假的，不依赖模型文件。真的后端（sherpa-onnx 的 Silero 人声检测、
+//! 声纹提取）在 `sherpa` 模块里，要开 cargo 特性 `sherpa`；默认不开，不开时库没有第三方依赖。
 
 #[cfg(test)]
 mod fake;
 mod hear;
 mod roster;
+#[cfg(feature = "sherpa")]
+pub mod sherpa;
 mod tally;
 
 use std::fmt;
@@ -83,6 +89,8 @@ pub struct Piece {
     pub runner_up: Option<f32>,
     /// 说话人是不是这一段新开的。
     pub new_speaker: bool,
+    /// 这一段是不是从前一个片段的尾巴上补切下来的（换人后的短插话）。
+    pub tail: bool,
 }
 
 impl fmt::Debug for Piece {
@@ -96,6 +104,7 @@ impl fmt::Debug for Piece {
             .field("similarity", &self.similarity)
             .field("runner_up", &self.runner_up)
             .field("new_speaker", &self.new_speaker)
+            .field("tail", &self.tail)
             .finish()
     }
 }
@@ -151,6 +160,19 @@ pub struct Config {
     pub embed_max: usize,
     /// 每次交给人声检测多少个采样：512（Silero 的一个窗）。
     pub hop: usize,
+    /// 补切短插话：尾巴前面的低能量空隙至少多长，120 毫秒。
+    pub tail_gap: usize,
+    /// 补切短插话：尾巴（空隙以后到片段结尾）至少多长，0.4 秒。
+    pub tail_min: usize,
+    /// 补切短插话：尾巴最多多长，1.5 秒。
+    pub tail_max: usize,
+    /// 补切短插话：尾巴和这个片段的说话人的相似度低于它就切开，0.40。
+    pub tail_differ: f32,
+    /// 补切短插话时什么算「低能量」：按 [`Config::energy_frame`] 一格算能量（平方和），不高于这个片段各格能量的中位数
+    /// 乘以它的算低能量，0.01（低 20 dB）。施工单没有给这个数，是 LV-2 开工时定的。
+    pub gap_level: f32,
+    /// 花名册里自动归出来的人最多几个，16。满了以后要新开时，顶替最久没有出现的那一个；登记的人不受影响。
+    pub auto_max: usize,
 }
 
 impl Default for Config {
@@ -171,6 +193,12 @@ impl Default for Config {
             max_talk: RATE * 30,
             embed_max: RATE * 10,
             hop: 512,
+            tail_gap: RATE * 3 / 25,
+            tail_min: RATE * 2 / 5,
+            tail_max: RATE * 3 / 2,
+            tail_differ: 0.40,
+            gap_level: 0.01,
+            auto_max: 16,
         }
     }
 }

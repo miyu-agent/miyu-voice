@@ -1,21 +1,32 @@
 [package]
 name = "voice-hear"
-description = "持续监听的「听」：按声纹切句、认说话人（施工 LV-1）。只是库，不打开任何设备。"
+description = "持续监听的「听」：按声纹切句、认说话人（施工 LV-1、LV-2）。只是库，不打开任何设备。"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# 库本身不依赖任何第三方 crate：人声检测和声纹提取隔在 trait 后面，测试换成假的，不依赖模型文件。
+[features]
+# 真的后端（voice_hear::sherpa）：sherpa-onnx 的 Silero 人声检测、声纹提取。默认不开：不开时库没有任何第三方依赖，
+# 人声检测和声纹提取隔在 trait 后面，测试换成假的，不依赖模型文件。
+sherpa = ["dep:sherpa-onnx"]
+
 [dependencies]
+# 同语音输入、语音助手钉的那一版，库照 tools/sherpa-lib.sh 校验过的。
+sherpa-onnx = { version = "=2.0.1", optional = true }
 
 [dev-dependencies]
-# 回放工具（examples/replay）用的真后端：Silero 人声检测、声纹提取、SenseVoice 识别。同语音输入、语音助手钉的那一版，
-# 库照 tools/sherpa-lib.sh 校验过的。
-sherpa-onnx = "=2.0.1"
 # 回放工具一行一条的 JSON。
 serde_json.workspace = true
+# 回放工具把片段、文字连上「对谁说」的判断。
+voice-floor = { path = "../voice-floor" }
+
+# 回放工具用真的后端（还有 SenseVoice 识别），开着 sherpa 才编。
+[[example]]
+name = "replay"
+path = "examples/replay/main.rs"
+required-features = ["sherpa"]
 
 [lints]
 workspace = true

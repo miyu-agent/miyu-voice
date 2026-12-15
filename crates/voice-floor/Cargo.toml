@@ -1,0 +1,15 @@
+[package]
+name = "voice-floor"
+description = "对话引擎里确定性的那一部分：判断一句话是对谁说的（施工 LV-2）。只是库，输入是调用者交来的事件。"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# 按读音比：汉字转成不带声调的拼音。版本同语音助手（crates/miyu-voice-assistant/Cargo.toml）钉的那一版。
+pinyin = "0.11.0"
+
+[lints]
+workspace = true

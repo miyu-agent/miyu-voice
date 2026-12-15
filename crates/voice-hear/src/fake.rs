@@ -14,20 +14,51 @@ const VOICES: [f32; 3] = [JIA, YI, BING];
 /// 平均幅度高过它算有人在说话。
 const LOUD: f32 = 0.05;
 
-/// 假的人声检测：没有延迟，一块的平均幅度高过 [`LOUD`] 就是在说。
+/// 假的人声检测：一块的平均幅度高过 [`LOUD`] 就是在说。默认没有延迟，一块静的就算说完；
+/// [`FakeVad::with_hangover`] 建的要连着静够那么久才算说完（像 Silero 的最短静音），短停顿留在区间里。
 #[derive(Default)]
 pub struct FakeVad {
     speaking: bool,
+    /// 连着静了多少个采样。
+    quiet: usize,
+    /// 刚交的那一块多长。
+    block: usize,
+    /// 静够多少个采样才算说完。
+    hangover: usize,
+}
+
+impl FakeVad {
+    /// 连着静 `seconds` 秒才算说完。
+    pub fn with_hangover(seconds: f32) -> FakeVad {
+        FakeVad {
+            hangover: samples(seconds),
+            ..FakeVad::default()
+        }
+    }
 }
 
 impl Vad for FakeVad {
     fn accept(&mut self, samples: &[f32]) {
         let sum: f32 = samples.iter().map(|s| s.abs()).sum();
-        self.speaking = sum > LOUD * len(samples.len());
+        self.block = samples.len();
+        if sum > LOUD * len(samples.len()) {
+            self.quiet = 0;
+            self.speaking = true;
+        } else {
+            self.quiet += samples.len();
+            if self.quiet >= self.hangover {
+                self.speaking = false;
+            }
+        }
     }
 
     fn speaking(&self) -> bool {
         self.speaking
+    }
+
+    fn lag(&self) -> usize {
+        // 真正说完的地方在连着静的那一截的开头，比刚交的那一块的开头早这么多。
+        self.quiet.saturating_sub(self.block)
     }
 }
 
@@ -108,7 +139,11 @@ pub fn hearer(people: &[(&str, f32)]) -> Hearer<FakeVad, FakeEmbedder> {
 }
 
 /// 每次交 `chunk` 个采样，交完再收尾，交回所有事件。
-pub fn hear(hearer: &mut Hearer<FakeVad, FakeEmbedder>, audio: &[f32], chunk: usize) -> Vec<Event> {
+pub fn hear<E: Embedder>(
+    hearer: &mut Hearer<FakeVad, E>,
+    audio: &[f32],
+    chunk: usize,
+) -> Vec<Event> {
     let mut events: Vec<Event> = audio
         .chunks(chunk.max(1))
         .flat_map(|part| hearer.feed(part))

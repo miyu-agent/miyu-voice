@@ -1,5 +1,6 @@
 //! 区间里面：算窗、小片投票、在换人的地方切开、给切出来的片段认人。
 
+use super::tail::Tail;
 use super::{Hearer, Talk};
 use crate::roster::Who;
 use crate::tally::{Window, as_u64, index, quietest, vote};
@@ -100,10 +101,26 @@ impl<V: Vad, E: Embedder> Hearer<V, E> {
         if at <= start {
             return;
         }
-        let audio = talk.samples(start, at).to_vec();
-        let piece = self.judge(start, at, audio);
-        self.previous = Some((at, piece.speaker.clone()));
-        events.push(Event::Piece(piece));
+        let mut audio = talk.samples(start, at).to_vec();
+        match self.tail(&audio) {
+            Tail::Cut(offset) => {
+                let rest = audio.split_off(offset);
+                let middle = start + as_u64(offset);
+                let head = self.judge(start, middle, audio);
+                self.deliver(head, events);
+                let mut tail = self.judge(middle, at, rest);
+                tail.tail = true;
+                self.deliver(tail, events);
+            }
+            Tail::Keep(voice) => {
+                let piece = self.recognize(start, at, audio, voice);
+                self.deliver(piece, events);
+            }
+            Tail::None => {
+                let piece = self.judge(start, at, audio);
+                self.deliver(piece, events);
+            }
+        }
         talk.piece_start = at;
         // 往后的窗最早从「下一个要算的窗的开头往前一个窗长」起（区间结束时贴着结尾放的那个窗），比它早、比片段开头早的
         // 声音都用不着了。
@@ -116,8 +133,30 @@ impl<V: Vad, E: Embedder> Hearer<V, E> {
         talk.audio_start += as_u64(drop);
     }
 
-    /// 认出一个片段是谁说的。
+    /// 交出一个片段：记下它在哪里结束、是谁说的（太短的片段沿用它）。
+    fn deliver(&mut self, piece: Piece, events: &mut Vec<Event>) {
+        self.previous = Some((piece.end, piece.speaker.clone()));
+        events.push(Event::Piece(piece));
+    }
+
+    /// 认出一个片段是谁说的：不太短的先算声纹。
     fn judge(&mut self, start: u64, end: u64, audio: Vec<f32>) -> Piece {
+        let voice = if audio.len() < self.config.too_short {
+            None
+        } else {
+            self.embedder.embed(middle(&audio, self.config.embed_max))
+        };
+        self.recognize(start, end, audio, voice)
+    }
+
+    /// 拿算好的声纹（长于 [`crate::Config::embed_max`] 的取中间那一截算的；算不出来的是 `None`）认出一个片段是谁说的。
+    fn recognize(
+        &mut self,
+        start: u64,
+        end: u64,
+        audio: Vec<f32>,
+        voice: Option<Vec<f32>>,
+    ) -> Piece {
         let mut piece = Piece {
             start,
             end,
@@ -127,6 +166,7 @@ impl<V: Vad, E: Embedder> Hearer<V, E> {
             similarity: None,
             runner_up: None,
             new_speaker: false,
+            tail: false,
         };
         let length = piece.audio.len();
         if length < self.config.too_short {
@@ -136,11 +176,11 @@ impl<V: Vad, E: Embedder> Hearer<V, E> {
             {
                 piece.speaker = Some(who.clone());
                 piece.confidence = Confidence::Likely;
+                self.roster.touch(who);
             }
             return piece;
         }
-        let middle = middle(&piece.audio, self.config.embed_max);
-        let Some(voice) = self.embedder.embed(middle) else {
+        let Some(voice) = voice else {
             return piece;
         };
         let ranking = self.roster.rank(&voice);
@@ -156,6 +196,7 @@ impl<V: Vad, E: Embedder> Hearer<V, E> {
                 if sure && matches!(who, Who::Auto(_)) && length >= self.config.learn {
                     self.roster.add_voice(&who, &voice);
                 }
+                self.roster.touch(&who);
                 piece.speaker = Some(who);
                 piece.confidence = if sure {
                     Confidence::Sure
@@ -164,7 +205,7 @@ impl<V: Vad, E: Embedder> Hearer<V, E> {
                 };
             }
             _ if length >= self.config.new_speaker => {
-                if let Some(who) = self.roster.open(&voice) {
+                if let Some(who) = self.roster.open(&voice, self.config.auto_max) {
                     piece.speaker = Some(who);
                     piece.confidence = Confidence::Sure;
                     piece.new_speaker = true;
