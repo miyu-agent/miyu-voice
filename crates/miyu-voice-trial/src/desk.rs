@@ -116,6 +116,8 @@ pub struct Shared {
     pub turns: Mutex<Turns>,
     /// 头脑的事件交到哪里（引擎起来以后才有）。
     pub sink: OnceLock<Sink>,
+    /// 场景里的会话没了的时候作废禁词（施工 LV-14；引擎起来以后才有）。
+    pub unban: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// 现在的场景（施工 LV-9）；没有的是在宿主自己的会话里。
     pub scene: Mutex<Option<Scene>>,
 }

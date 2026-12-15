@@ -17,6 +17,7 @@
 //! AI 的名字只从配置进来（[`EngineConfig::names`]），库里不写死任何名字；这里也不写任何给模型看的字：头脑收到的
 //! 「当前情况」是场控的结构（`voice_floor::Situation`）。
 
+mod banned;
 mod config;
 mod entry;
 mod heart;
@@ -24,6 +25,7 @@ mod runtime;
 mod split;
 mod types;
 
+pub use banned::{BANNED_MAX, Banned};
 pub use config::{
     AUDIO_MAX, EngineConfig, GIVEN_MAX, INBOX_MAX, LINES_MAX, PLAY_MAX, SPEECH_MAX, SPLIT_MAX,
     STOPPED_MAX,

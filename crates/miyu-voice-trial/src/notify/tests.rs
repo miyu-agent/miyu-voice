@@ -33,6 +33,7 @@ fn scene(notify: Option<&str>) -> Scene {
         owner: "live:owner".to_string(),
         notify: notify.map(str::to_string),
         from: Some("fake-live".to_string()),
+        banned: 0,
     }
 }
 
@@ -224,4 +225,21 @@ fn the_engine_log_feeds_the_notifier() {
     assert_eq!(target, "fake-stage");
     assert_eq!(batch.len(), 1);
     assert_eq!(batch[0]["round"], 4);
+}
+
+/// 施工 LV-14：带了禁词没念的一句推 `withheld`，不带字。
+#[test]
+fn a_withheld_sentence_is_pushed_without_its_text() {
+    assert_eq!(
+        event(
+            &Entry::Withheld {
+                round: 3,
+                id: 7,
+                word: 1
+            },
+            9
+        ),
+        Some(json!({"kind": "withheld", "round": 3, "id": 7, "at": 9}))
+    );
+    assert_eq!(event(&Entry::Banned { words: 2 }, 9), None);
 }

@@ -2,8 +2,10 @@
 
 use voice_floor::{Event, Input, Reached, Reply};
 
+use std::collections::VecDeque;
+
 use super::{Heart, Job, push_capped};
-use crate::{Clip, Entry, Heard, Lost, STOPPED_MAX, Spoken, Stale};
+use crate::{Clip, Entry, GIVEN_MAX, Heard, Lost, STOPPED_MAX, Spoken, Stale};
 
 /// 交给了场控的一句。
 pub(super) struct Given {
@@ -17,6 +19,8 @@ pub(super) struct Given {
     /// 还没交给嘴的声音。
     pub(super) clip: Option<Clip>,
     pub(super) fate: Fate,
+    /// 带了禁词（施工 LV-14）：场控说播时不播，报「停了、播了 0 毫秒」。
+    pub(super) withheld: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +38,19 @@ pub(super) enum Fate {
 impl Heart {
     /// 场控说播这一句：把它的声音交给嘴的线程。
     pub(super) fn play(&mut self, id: u64) {
+        // 带了禁词的一句（施工 LV-14）：不交给嘴、不记「开始播了」，告诉场控停了、播了 0 毫秒；字留着，这一轮结束或者被打断时
+        // 和别的没说出来的合成一条告诉头脑。
+        if let Some(given) = self
+            .given
+            .iter_mut()
+            .find(|given| given.id == id && given.withheld)
+        {
+            given.fate = Fate::Gone;
+            let kept = (given.round, id, given.text.clone());
+            push_capped(&mut self.withheld, kept, GIVEN_MAX);
+            self.later.push_back(Event::PlayStopped { id, played: 0 });
+            return;
+        }
         let clip = self
             .given
             .iter_mut()
@@ -98,20 +115,36 @@ impl Heart {
             if given.round == round && given.fate == Fate::Queued {
                 given.fate = Fate::Gone;
                 given.clip = None;
-                unsaid.push(given.text.clone());
+                unsaid.push((given.id, given.text.clone()));
             }
         }
         if let Some(speech) = self.speech.take_if(|speech| speech.round == round) {
             unsaid.extend(self.drain(speech));
         }
-        if !unsaid.is_empty() {
-            self.brain.unsaid(round, &unsaid);
+        self.unsaid_merged(round, unsaid);
+    }
+
+    /// 告诉头脑这一轮这几句没说出来：并上这一轮被禁词拿掉的（施工 LV-14），照句子原来的先后合成一条；没有就不说。
+    pub(super) fn unsaid_merged(&mut self, round: u64, mut items: Vec<(u64, String)>) {
+        let mut kept = VecDeque::new();
+        for (of, id, text) in std::mem::take(&mut self.withheld) {
+            if of == round {
+                items.push((id, text));
+            } else {
+                kept.push_back((of, id, text));
+            }
+        }
+        self.withheld = kept;
+        items.sort_by_key(|(id, _)| *id);
+        if !items.is_empty() {
+            let texts: Vec<String> = items.into_iter().map(|(_, text)| text).collect();
+            self.brain.unsaid(round, &texts);
         }
     }
 
     /// 场控说这几句没说出来：照轮告诉头脑。
     pub(super) fn unsaid_ids(&mut self, ids: &[u64]) {
-        let mut rounds: Vec<(u64, Vec<String>)> = Vec::new();
+        let mut rounds: Vec<(u64, Vec<(u64, String)>)> = Vec::new();
         for id in ids {
             let Some(given) = self
                 .given
@@ -122,13 +155,14 @@ impl Heart {
             };
             given.fate = Fate::Gone;
             given.clip = None;
+            let item = (given.id, given.text.clone());
             match rounds.iter_mut().find(|(round, _)| *round == given.round) {
-                Some((_, texts)) => texts.push(given.text.clone()),
-                None => rounds.push((given.round, vec![given.text.clone()])),
+                Some((_, texts)) => texts.push(item),
+                None => rounds.push((given.round, vec![item])),
             }
         }
         for (round, texts) in rounds {
-            self.brain.unsaid(round, &texts);
+            self.unsaid_merged(round, texts);
         }
     }
 

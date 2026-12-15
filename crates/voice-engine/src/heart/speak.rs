@@ -53,6 +53,8 @@ enum State {
     Ready(Clip),
     /// 合成失败了（已经记过、告诉过头脑）。
     Failed,
+    /// 带了禁词（施工 LV-14）：不合成，作为「没有声音、时长 0」的一句交给场控，场控说播时报「停了、播了 0 毫秒」。
+    Withheld,
 }
 
 impl Heart {
@@ -61,9 +63,7 @@ impl Heart {
         if let Some(old) = self.speech.take() {
             let round = old.round;
             let unsaid = self.drain(old);
-            if !unsaid.is_empty() {
-                self.brain.unsaid(round, &unsaid);
-            }
+            self.unsaid_merged(round, unsaid);
         }
         self.given
             .retain(|given| matches!(given.fate, Fate::Queued | Fate::Playing));
@@ -144,17 +144,26 @@ impl Heart {
             };
             self.next_sentence += 1;
             let id = self.next_sentence;
+            // 念之前的禁词（施工 LV-14）：原文和念的字，任何一个带了就不合成。
+            let banned = self.banned.hit(&text).or_else(|| self.banned.hit(&said));
             speech.items.push_back(Item::Sentence(Pending {
                 id,
                 text,
                 said: said.clone(),
-                state: State::Waiting,
+                state: if banned.is_some() {
+                    State::Withheld
+                } else {
+                    State::Waiting
+                },
             }));
-            self.jobs.push(Job::Synthesize {
-                round,
-                id,
-                text: said,
-            });
+            match banned {
+                Some(word) => self.log.record(&Entry::Withheld { round, id, word }),
+                None => self.jobs.push(Job::Synthesize {
+                    round,
+                    id,
+                    text: said,
+                }),
+            }
         }
         if !unsaid.is_empty() {
             self.brain.unsaid(round, &unsaid);
@@ -182,12 +191,22 @@ impl Heart {
             return;
         };
         self.next_sentence += 1;
+        let id = self.next_sentence;
+        // 朗读工具交来的那一句，文字带了禁词也不播（施工 LV-14）。
+        let banned = self.banned.hit(&text);
         speech.items.push_back(Item::Sentence(Pending {
-            id: self.next_sentence,
+            id,
             text: text.clone(),
             said: text,
-            state: State::Ready(clip),
+            state: if banned.is_some() {
+                State::Withheld
+            } else {
+                State::Ready(clip)
+            },
         }));
+        if let Some(word) = banned {
+            self.log.record(&Entry::Withheld { round, id, word });
+        }
         self.release_speech();
     }
 
@@ -312,20 +331,25 @@ impl Heart {
                     id,
                     text,
                     said,
-                    state: State::Ready(clip),
+                    state: state @ (State::Ready(_) | State::Withheld),
                 })) => {
                     if let Some(speech) = self.speech.as_mut() {
                         speech.given += 1;
                     }
-                    let duration = clip.duration;
+                    let (clip, withheld) = match state {
+                        State::Ready(clip) => (Some(clip), false),
+                        _ => (None, true),
+                    };
+                    let duration = clip.as_ref().map_or(0, |clip| clip.duration);
                     let given = Given {
                         id,
                         round,
                         text,
                         said: said.clone(),
                         duration,
-                        clip: Some(clip),
+                        clip,
                         fate: Fate::Queued,
+                        withheld,
                     };
                     push_capped(&mut self.given, given, GIVEN_MAX);
                     self.feed_floor(Event::Sentence(Sentence {
@@ -340,8 +364,8 @@ impl Heart {
         }
     }
 
-    /// 一条流水线不要了：还没交给场控的句子的原文（照先后）；还有在合成的，让合成的那一头丢掉这一轮排着的。
-    pub(super) fn drain(&mut self, speech: Speech) -> Vec<String> {
+    /// 一条流水线不要了：还没交给场控的句子的编号和原文（照先后）；还有在合成的，让合成的那一头丢掉这一轮排着的。
+    pub(super) fn drain(&mut self, speech: Speech) -> Vec<(u64, String)> {
         let mut forget = false;
         let mut unsaid = Vec::new();
         for item in speech.items {
@@ -349,9 +373,9 @@ impl Heart {
                 match pending.state {
                     State::Waiting => {
                         forget = true;
-                        unsaid.push(pending.text);
+                        unsaid.push((pending.id, pending.text));
                     }
-                    State::Ready(_) => unsaid.push(pending.text),
+                    State::Ready(_) | State::Withheld => unsaid.push((pending.id, pending.text)),
                     State::Failed => {}
                 }
             }

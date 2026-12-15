@@ -29,6 +29,8 @@ pub struct SceneRequest {
     pub notify: Option<String>,
     /// 调用的一方的包编号（人调的没有）。
     pub from: Option<String>,
+    /// 念之前的禁词（施工 LV-14，已经照总线约定查过）。
+    pub banned: Vec<String>,
 }
 
 /// 现在的场景。
@@ -44,6 +46,8 @@ pub struct Scene {
     pub notify: Option<String>,
     /// 打开它的包。
     pub from: Option<String>,
+    /// 念之前的禁词有几个（去掉空的以后；不留词本身，施工 LV-14）。
+    pub banned: usize,
 }
 
 impl Desk {
@@ -97,6 +101,7 @@ impl Desk {
             owner: request.owner,
             notify: request.notify,
             from: request.from,
+            banned: voice_engine::Banned::new(&request.banned).len(),
         });
         if !self.noted.contains(&request.session) {
             self.note_in(Some(request.session.clone()), words::INTRO);
@@ -112,6 +117,10 @@ impl Desk {
     /// 场景里的会话没了：回到自己的会话。
     pub(super) fn lost_scene(&mut self) {
         let lost = lock(&self.shared.scene).take();
+        // 场景没了，禁词跟着作废（施工 LV-14）。
+        if let Some(unban) = self.shared.unban.get() {
+            unban();
+        }
         self.journal
             .note("scene", json!({"lost": lost.map(|scene| scene.venue)}));
         let _ = self.open();

@@ -267,6 +267,8 @@ pub enum Msg {
         /// 声音和时长。
         clip: Clip,
     },
+    /// 念之前的禁词（施工 LV-14）：换成这一份词表，空的就是不过滤。
+    Banned(Vec<String>),
     /// 文字参与者来了一条（施工 LV-9）：`id` 是这一行的编号（调用者定，和头脑交回的行号不撞），`from` 是发的人。
     Written(Written),
     /// 到点了（[`crate::Heart::deadline`] 说的时刻）。

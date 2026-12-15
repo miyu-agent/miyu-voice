@@ -56,6 +56,8 @@ pub fn event(entry: &Entry, at: u64) -> Option<Value> {
             let outcome = if *finished { "finished" } else { "stopped" };
             json!({"kind": "said", "round": round, "id": id, "outcome": outcome})
         }
+        // 带了禁词没念的一句（施工 LV-14）：不带字。
+        Entry::Withheld { round, id, .. } => json!({"kind": "withheld", "round": round, "id": id}),
         Entry::Round { round, state } => {
             let state = match state {
                 RoundState::Started => "started",

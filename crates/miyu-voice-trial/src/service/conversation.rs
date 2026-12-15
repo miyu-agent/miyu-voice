@@ -29,6 +29,10 @@ pub const METHODS: [&str; 3] = [
 pub const PLATFORM: &str = "live";
 /// 等调核心的那一头切完场景最多多久（总线默认等 30 秒）。
 pub const SCENE_WAIT: Duration = Duration::from_secs(20);
+/// 禁词最多几个（总线约定，施工 LV-14）。
+pub const BANNED_MAX: usize = voice_engine::BANNED_MAX;
+/// 一个禁词最多几个字（总线约定，施工 LV-14）。
+pub const BANNED_WORD_MAX: usize = 64;
 /// 场所编号、身份最多多少字节（同核心的场所编号）。
 const ID_BYTES: usize = 128;
 
@@ -48,6 +52,32 @@ fn live_id(value: &Value, field: &str) -> Result<String, MethodError> {
         })
         .ok_or_else(|| bad(&format!("{field} must be {PLATFORM}:<something>.")))?;
     Ok(text.to_string())
+}
+
+/// `conversation.scene` 的 `banned`（施工 LV-14）：不写是空的；写了必须是字符串数组，最多 [`BANNED_MAX`] 个，每个最多
+/// [`BANNED_WORD_MAX`] 个字（去掉两头空白以后算）。空的、只有空白的留着，引擎整理时丢掉。
+fn banned(value: &Value) -> Result<Vec<String>, MethodError> {
+    let words = match value {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(words) => words,
+        _ => return Err(bad("banned must be a list of words.")),
+    };
+    if words.len() > BANNED_MAX {
+        return Err(bad(&format!("banned has more than {BANNED_MAX} words.")));
+    }
+    words
+        .iter()
+        .map(|word| {
+            word.as_str()
+                .filter(|word| word.trim().chars().count() <= BANNED_WORD_MAX)
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    bad(&format!(
+                        "banned words are strings of at most {BANNED_WORD_MAX} characters."
+                    ))
+                })
+        })
+        .collect()
 }
 
 /// `conversation.write` 的种类：`plain`、`named`、`paid`（带 `words`）。
@@ -100,6 +130,7 @@ impl Service {
             owner: String::new(),
             notify: None,
             from: from.map(str::to_string),
+            banned: Vec::new(),
         };
         if on {
             request.venue = live_id(&params["venue"], "venue")?;
@@ -114,7 +145,9 @@ impl Service {
                 Value::String(name) if !name.is_empty() => Some(name.clone()),
                 _ => return Err(bad("notify must be a bus name.")),
             };
+            request.banned = banned(&params["banned"])?;
         }
+        let request_banned = request.banned.clone();
         let work = self
             .work
             .get()
@@ -126,8 +159,10 @@ impl Service {
         answer
             .recv_timeout(SCENE_WAIT)
             .map_err(|_| MethodError::new("timeout", "Switching took too long."))??;
-        // 切成了：引擎换会话（打断、丢掉排着的、关掉「对它说」，施工 LV-11）。
+        // 切成了：引擎换会话（打断、丢掉排着的、关掉「对它说」，施工 LV-11）；禁词换成这一份，关场景的作废（施工 LV-14）。
         self.control(Control::Switch)?;
+        let words = if on { request_banned } else { Vec::new() };
+        self.handle()?.banned(words);
         self.address.store(false, Ordering::SeqCst);
         self.journal.note(
             "scene",
@@ -207,6 +242,7 @@ impl Service {
             "address": self.address.load(Ordering::SeqCst),
             "people": people,
             "names": lock(&self.settings).names,
+            "banned": lock(&self.shared.scene).as_ref().map_or(0, |scene| scene.banned),
         })
     }
 }

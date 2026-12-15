@@ -27,6 +27,7 @@ fn request(on: bool, session: &str, from: &str) -> SceneRequest {
         },
         notify: on.then(|| "fake-stage".to_string()),
         from: Some(from.to_string()),
+        banned: Vec::new(),
     }
 }
 
@@ -244,4 +245,43 @@ fn a_deleted_scene_session_falls_back_to_the_own_one() {
         .map(|params| params["session"].clone())
         .collect();
     assert_eq!(sent, [json!("live-1")]);
+}
+
+/// 施工 LV-14：场景只记禁词的个数（空的、只有空白的不算）；场景里的会话没了，禁词跟着作废。
+#[test]
+fn a_scene_keeps_only_the_banned_count_and_a_lost_scene_voids_it() {
+    let (core, client) = live_rig();
+    let (mut desk, shared, _) = desk(&client);
+    let voided = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let count = std::sync::Arc::clone(&voided);
+    let _ = shared.unban.set(Box::new(move || {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }));
+    desk.handle(Work::Open);
+    let mut banned = request(true, "live-1", "fake-live");
+    banned.banned = vec![
+        " 坏词 ".to_string(),
+        "  ".to_string(),
+        String::new(),
+        "Bad".to_string(),
+    ];
+    scene(&mut desk, banned).unwrap();
+    assert_eq!(
+        shared
+            .scene
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|scene| scene.banned),
+        Some(2)
+    );
+    core.answer("session.send", |_| {
+        Err(json!({"code": -32010, "message": "gone", "data": {"reason": "session_not_found"}}))
+    });
+    desk.handle(Work::Record {
+        id: "L1".to_string(),
+        line: line("阿青", "还在吗？"),
+    });
+    assert!(shared.scene.lock().unwrap().is_none());
+    assert_eq!(voided.load(std::sync::atomic::Ordering::SeqCst), 1);
 }

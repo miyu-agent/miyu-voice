@@ -32,6 +32,7 @@
 | `session` | 会话编号。调用的一方已经用 `venue.session` 造好 |
 | `owner` | 主人在这个场所里的身份，例如 `live:owner`。宿主把登记为主人的那个声音说的话记成这个身份 |
 | `notify` | 可选。调用的一方在总线上提供的名字；给了的话，宿主把字幕用的事件推给它的 `event` 方法（见下） |
+| `banned` | 可选（LV-14 加的）。字符串数组：念之前的禁词，AI 的回答里带了其中一个（去掉两头空白、不分大小写、包含就算，同直播包筛子）的句子不念、不上字幕。最多 2000 个词，每个最多 64 个字，超了回 `bad_params`；空的、只有空白的不算。不给或者空数组就是不过滤；同一个包再发 `on` 时换成新的一份；场景关掉（或者场景里的会话没了）以后作废 |
 
 回应（`on` 为真时）：`{"plugins": [...], "names": [...]}`。`plugins` 是宿主的场所插件名（现在是 `["voice-trial"]`），调用的一方要把它们并进自己对这个场所的 `venue.plugins` 的 `on` 里，AI 才有「这一轮不说」的工具。`names` 是宿主配置里 AI 的那几个叫法（字符串数组，可以是空的），调用的一方用它判断哪条文字叫了 AI（`kind` 填 `named`），这样叫法只在一处配置。`on` 为假时回应是 `{}`。
 
@@ -60,7 +61,7 @@
 
 引擎拿到以后：记进行号的本子（之后开始一轮时这个序号可以出现在 `to` 里），交给「对谁说」（判断主播是不是在念这条弹幕），交给场控（`Event::Written`）。
 
-**`conversation.status`**：`{"scene": 场所编号或者 null, "address": 开关, "people": [...], "names": [...]}`，给直播包的面板用。`names` 同 `conversation.scene` 的回应。
+**`conversation.status`**：`{"scene": 场所编号或者 null, "address": 开关, "people": [...], "names": [...], "banned": 个数}`，给直播包的面板用。`names` 同 `conversation.scene` 的回应。`banned`（LV-14 加的）是现在的禁词有几个（不算空的），不交回词本身；没有场景是 0。
 
 ### 调用的一方（`notify` 给的名字）提供方法 `event`
 
@@ -74,6 +75,7 @@
 | `saying` | `round`、`id`、`text`、`duration_ms`：AI 的一句开始播了 |
 | `said` | `round`、`id`、`outcome`（`finished`、`stopped`）：这一句播完或者被停了 |
 | `round` | `round`、`state`（`started`、`ended`、`interrupted`、`silent`）：一轮的开始和结束 |
+| `withheld` | `round`、`id`（LV-14 加的）：这一句带了禁词，没有念、没有字幕；不带文字。这一句没有 `saying`、`said` |
 
 每条都带 `at`（Unix 毫秒）。
 

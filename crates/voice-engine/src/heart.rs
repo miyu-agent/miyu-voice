@@ -20,7 +20,9 @@ use std::sync::Arc;
 
 use voice_floor::{Action, Event, Floor, Held, Mode, What, Whom};
 
-use crate::{Brain, Clip, EngineConfig, Entry, Log, Lost, Mouth, Msg, RoundState, Speakable};
+use crate::{
+    Banned, Brain, Clip, EngineConfig, Entry, Log, Lost, Mouth, Msg, RoundState, Speakable,
+};
 
 /// 心脏交回的、要外面的线程去做的事。
 #[derive(Debug, Clone, PartialEq)]
@@ -120,6 +122,10 @@ pub struct Heart {
     cut_at: Option<(u64, Option<u64>)>,
     /// 记过「开始播了」（[`Entry::Saying`]）、还没记「播完了」的那一句。
     announced: Option<u64>,
+    /// 念之前的禁词（施工 LV-14）。
+    banned: Banned,
+    /// 被禁词拿掉、场控已经「停下」了的句子：轮、编号、原文。这一轮结束或者被打断时和别的没说出来的合成一条告诉头脑。
+    withheld: VecDeque<(u64, u64, String)>,
 }
 
 impl Heart {
@@ -156,6 +162,8 @@ impl Heart {
             stopped: VecDeque::new(),
             cut_at: None,
             announced: None,
+            banned: Banned::default(),
+            withheld: VecDeque::new(),
         }
     }
 
@@ -177,6 +185,12 @@ impl Heart {
             Msg::Control(control) => self.control(control),
             Msg::Written(written) => self.written(written),
             Msg::Voice { round, text, clip } => self.voiced(round, text, clip),
+            Msg::Banned(words) => {
+                self.banned = Banned::new(&words);
+                self.log.record(&Entry::Banned {
+                    words: self.banned.len(),
+                });
+            }
             Msg::Tick => self.feed_floor(Event::Tick),
         }
         self.watch_mode();
@@ -266,6 +280,8 @@ impl Heart {
             What::Start(round) => (round, RoundState::Started),
             What::Interrupt(round) => (round, RoundState::Interrupted),
             What::Finish(round) => {
+                // 这一轮正常到头了：被禁词拿掉的那几句告诉头脑没说出来（施工 LV-14）。
+                self.unsaid_merged(round, Vec::new());
                 let given = self
                     .speech
                     .as_ref()

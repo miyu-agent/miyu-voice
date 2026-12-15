@@ -174,7 +174,7 @@ fn the_methods_wait_for_the_engine_and_check_their_params() {
     let status = call(&core, "conversation.status", &json!({}), None);
     assert_eq!(
         status,
-        json!({"scene": null, "address": false, "people": [], "names": []})
+        json!({"scene": null, "address": false, "people": [], "names": [], "banned": 0})
     );
 }
 
@@ -295,6 +295,7 @@ fn a_write_from_the_opener_books_the_line_then_reaches_the_engine() {
         owner: "live:owner".to_string(),
         notify: None,
         from: Some("fake-live".to_string()),
+        banned: 3,
     });
     let refused = call(&rig.core, "conversation.write", &paid, Some("other"));
     assert_eq!(refused["error"]["data"]["reason"], "no_scene", "{refused}");
@@ -318,6 +319,11 @@ fn a_write_from_the_opener_books_the_line_then_reaches_the_engine() {
         call(&rig.core, "conversation.status", &json!({}), None)["scene"],
         "live:test"
     );
+    // 施工 LV-14：只交回禁词的个数。
+    assert_eq!(
+        call(&rig.core, "conversation.status", &json!({}), None)["banned"],
+        3
+    );
     assert_eq!(
         call(&rig.core, "conversation.write", &paid, Some("fake-live")),
         json!({})
@@ -339,4 +345,75 @@ fn a_write_from_the_opener_books_the_line_then_reaches_the_engine() {
     assert_eq!(started.len(), 1);
     assert_eq!(started[0].reason, Reason::Paid);
     assert_eq!(started[0].lines, ["T40"]);
+}
+
+/// 施工 LV-14：`banned` 照总线约定查（不是数组、多于 2000 个、一个词多于 64 个字、不是字符串的回 `bad_params`）；切成了交给
+/// 引擎（空的、只有空白的不算）；同一个包再开换成新的一份；不带的照旧能用（老的调用方），引擎拿到的是空的；关掉作废。
+#[test]
+fn banned_words_are_checked_and_handed_to_the_engine() {
+    let rig = rig();
+    let work = rig.work;
+    let desk = std::thread::spawn(move || {
+        while let Ok(next) = work.recv_timeout(Duration::from_secs(3)) {
+            if let Work::Scene { reply, .. } = next {
+                reply.try_send(Ok(())).unwrap();
+            }
+        }
+    });
+    let long = "字".repeat(65);
+    let many: Vec<String> = (0..2001).map(|n| format!("w{n}")).collect();
+    for banned in [
+        json!("坏词"),
+        json!(many),
+        json!([long]),
+        json!(["坏词", 3]),
+    ] {
+        let mut params = scene_params();
+        params["banned"] = banned;
+        let refused = call(&rig.core, "conversation.scene", &params, Some("fake-live"));
+        assert_eq!(
+            refused["error"]["data"]["reason"], "bad_params",
+            "{refused}"
+        );
+    }
+    let banned_words = |rig_entries: &Arc<Mutex<Vec<Entry>>>| -> Vec<usize> {
+        rig_entries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Banned { words } => Some(*words),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut params = scene_params();
+    params["banned"] = json!([" 坏词 ", "", "   ", "BadWord", "字".repeat(64)]);
+    assert_eq!(
+        call(&rig.core, "conversation.scene", &params, Some("fake-live"))["plugins"],
+        json!(["voice-trial"])
+    );
+    let mut again = scene_params();
+    again["banned"] = json!(["别的"]);
+    call(&rig.core, "conversation.scene", &again, Some("fake-live"));
+    call(
+        &rig.core,
+        "conversation.scene",
+        &scene_params(),
+        Some("fake-live"),
+    );
+    call(
+        &rig.core,
+        "conversation.scene",
+        &json!({"on": false}),
+        Some("fake-live"),
+    );
+    desk.join().unwrap();
+    for _ in 0..100 {
+        if banned_words(&rig.entries).len() == 4 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(banned_words(&rig.entries), [3, 1, 0, 0]);
 }

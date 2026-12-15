@@ -141,7 +141,7 @@ impl Service {
             Ok(clip) => {
                 self.journal.note(
                     "voice",
-                    json!({"round": sent.round, "ms": clip.duration, "text": sent.text}),
+                    json!({"round": sent.round, "ms": clip.duration, "chars": sent.text.chars().count()}),
                 );
                 handle.voice(sent.round, sent.text, clip);
             }
@@ -229,6 +229,11 @@ impl Service {
             .shared
             .sink
             .set(Box::new(move |thought| sink.brain(thought)));
+        let unban = handle.clone();
+        let _ = self
+            .shared
+            .unban
+            .set(Box::new(move || unban.banned(Vec::new())));
         let _ = self.handle.set(handle);
         *lock(&self.engine) = Some(engine);
         let (notifier, journal, pusher) = (

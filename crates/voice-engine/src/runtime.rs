@@ -197,6 +197,11 @@ impl Handle {
         self.shared.inbox.send(Msg::Voice { round, text, clip });
     }
 
+    /// 换一份念之前的禁词（施工 LV-14）：带了词表里的词的句子不念、不上字幕；空的就是不过滤。
+    pub fn banned(&self, words: Vec<String>) {
+        self.shared.inbox.send(Msg::Banned(words));
+    }
+
     /// 文字参与者来了一条（施工 LV-9）：心脏把它记进行号的本子（说话人是 `from`）、交给「对谁说」和场控。`id` 由调用者定，
     /// 不能和头脑 [`crate::Brain::record`] 交回的行号撞。
     pub fn write(&self, written: Written) {
