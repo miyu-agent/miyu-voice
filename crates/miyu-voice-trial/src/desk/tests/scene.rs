@@ -102,7 +102,10 @@ fn a_refused_subscription_does_not_switch_and_a_scene_takes_its_own_identities()
     );
     assert_eq!(
         params(&core, "session.respond"),
-        [json!({"session": "live-1", "to": [10], "tail": "阿青 just spoke to you."})]
+        // 施工 LV-12：主人（阿青）确定地对它说的那一行，带 `direct`。
+        [
+            json!({"session": "live-1", "to": [10], "tail": "阿青 just spoke to you.", "direct": true})
+        ]
     );
 }
 

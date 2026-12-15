@@ -161,6 +161,36 @@ impl Heart {
         }
     }
 
+    /// 声音已经有了的一句（施工 LV-12）：先把切句攒着的半句交出去，再排在流水线最后，不交给合成；不属于正在说、还没说完的
+    /// 那一轮的不播，记一笔，文字不空的告诉头脑没说出来。
+    pub(super) fn voiced(&mut self, round: u64, text: String, clip: Clip) {
+        let Some(speech) = self
+            .speech
+            .as_mut()
+            .filter(|speech| speech.round == round && !speech.ended)
+        else {
+            self.log.record(&Entry::Stale { what: Stale::Voice });
+            if !text.trim().is_empty() {
+                self.brain.unsaid(round, &[text]);
+            }
+            return;
+        };
+        let rest = speech.splitter.finish();
+        self.sentences(round, rest);
+        self.make_room();
+        let Some(speech) = self.speech.as_mut().filter(|speech| speech.round == round) else {
+            return;
+        };
+        self.next_sentence += 1;
+        speech.items.push_back(Item::Sentence(Pending {
+            id: self.next_sentence,
+            text: text.clone(),
+            said: text,
+            state: State::Ready(clip),
+        }));
+        self.release_speech();
+    }
+
     /// 头脑的别的事件排上流水线。
     fn mark(&mut self, event: Event) {
         self.make_room();

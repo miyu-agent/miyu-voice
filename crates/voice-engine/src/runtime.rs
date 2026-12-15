@@ -191,6 +191,12 @@ impl Handle {
         self.shared.inbox.send(Msg::Control(control));
     }
 
+    /// 声音已经有了的一句（施工 LV-12）：不再合成，排在这一轮已经交来的文字句子后面，其余和合成好的句子一样（场控决定什么时候
+    /// 播、压低、打断）。那一轮已经被打断、结束了的不播，记一笔，文字不空的告诉头脑没说出来。
+    pub fn voice(&self, round: u64, text: String, clip: Clip) {
+        self.shared.inbox.send(Msg::Voice { round, text, clip });
+    }
+
     /// 文字参与者来了一条（施工 LV-9）：心脏把它记进行号的本子（说话人是 `from`）、交给「对谁说」和场控。`id` 由调用者定，
     /// 不能和头脑 [`crate::Brain::record`] 交回的行号撞。
     pub fn write(&self, written: Written) {

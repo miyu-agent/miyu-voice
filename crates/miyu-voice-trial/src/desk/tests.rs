@@ -14,6 +14,7 @@ use voice_hear::Confidence;
 use super::{Desk, Shared, TalkBrain, Work};
 use crate::journal::Journal;
 
+mod direct;
 mod scene;
 
 /// 一个假核心和连着它的 `Core`：`venue.session` 先交 `s1`，`session.send` 交递增的序号（从 10 起）。

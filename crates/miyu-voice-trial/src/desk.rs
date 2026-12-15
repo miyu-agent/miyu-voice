@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use miyu_ext::{Core, CoreError, MethodError};
 use serde_json::{Value, json};
 use voice_engine::{Brain, Heard, LINES_MAX, Line, Thought};
-use voice_floor::Start;
+use voice_floor::{Start, To};
 use voice_hear::Confidence;
 
 use crate::journal::Journal;
@@ -228,6 +228,8 @@ struct Booked {
     seq: u64,
     name: String,
     words: Vec<String>,
+    /// 声音认出来的主人、把握「确定」、判断是「对 AI 说」（施工 LV-12：回它的轮可以担保 `direct`）。
+    direct: bool,
 }
 
 /// 照先后调核心的那一个。
@@ -320,6 +322,7 @@ impl Desk {
                 seq,
                 name: from,
                 words,
+                direct: false,
             }),
         }
     }
@@ -427,11 +430,15 @@ impl Desk {
         let Some(seq) = sent.ok().and_then(|answer| answer["events"][0].as_u64()) else {
             return;
         };
+        let direct = lock(&self.shared.owner).as_deref() == Some(line.speaker.as_str())
+            && line.confidence == Confidence::Sure
+            && line.to == To::Ai;
         self.book(Booked {
             id,
             seq,
             name,
             words: Vec::new(),
+            direct,
         });
     }
 

@@ -480,5 +480,9 @@ impl<S: Source> Source for Tapped<S> {
     }
 }
 
+mod length;
+
+pub use length::duration_ms;
+
 #[cfg(test)]
 mod tests;

@@ -9,6 +9,11 @@
 //! 并进来得晚的：模型那一步已经在出字（`message.assistant` 的 `seen` 比 `turn.joined` 的序号小），核心先把这一轮结束，
 //! 再另开一轮回并进来的那几行（`turn.started` 的 `trigger` 是 `turn.joined` 的序号；2026-12-15 在装好的 2026.12.1 上试出来的）。
 //! 这时不把前一轮的结束交给引擎，接着的那一轮算同一个 `round`，它结束时才交。
+//!
+//! 朗读工具交出的语音（施工 LV-12，2026-12-16 在装好的 2026.12.1 上看到的样子）：在 `tool.result` 的 `body.sent` 里，
+//! `{"blob", "media_type", "voice": true, "duration_ms"?, "name"?}`；要念的字只在前面 `message.assistant` 的 `tool_call` 块的
+//! `args`（JSON 字符串）里，照 `call_id` 对上。属于跟着的一轮的记下来（[`Turns::take_voices`]），由调用者取回 blob 交给引擎；
+//! 别的轮的、没有语音的不管。
 
 use std::collections::{HashMap, VecDeque};
 
@@ -23,6 +28,21 @@ const RUNNING_MAX: usize = 8;
 const JOINED_MAX: usize = 64;
 /// 一次模型响应里记几个块的种类。
 const BLOCKS_MAX: usize = 64;
+/// 一轮里记几次朗读工具的字（`call_id` → `text`）。
+const SAYS_MAX: usize = 16;
+/// 等着取回的语音最多几段。
+const VOICES_MAX: usize = 8;
+
+/// 朗读工具交出的一段语音（施工 LV-12）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sent {
+    /// 引擎的哪一轮。
+    pub round: u64,
+    /// 语音的 blob。
+    pub blob: String,
+    /// 那次调用的 `text` 参数；拿不到的是空的。
+    pub text: String,
+}
 
 /// 等哪一个 `turn.started`。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +72,8 @@ struct Running {
     blocks: HashMap<u64, String>,
     /// 并进这一轮的 `turn.joined` 的序号。
     joined: Vec<u64>,
+    /// 这一轮朗读工具的字：`call_id` 和 `text`（施工 LV-12）。
+    says: VecDeque<(String, String)>,
 }
 
 /// 跟着一个会话的轮。
@@ -62,6 +84,8 @@ pub struct Turns {
     running: VecDeque<Running>,
     /// `turn.joined` 的序号 → 引擎的哪一轮，等接着回它们的那一轮。
     joined: VecDeque<(u64, u64)>,
+    /// 朗读工具交出、还没取走的语音。
+    voices: VecDeque<Sent>,
 }
 
 impl Turns {
@@ -119,14 +143,20 @@ impl Turns {
                 if let Some(running) = self.running_mut(turn) {
                     running.seen = running.seen.max(body["seen"].as_u64().unwrap_or(0));
                     running.blocks.clear();
+                    remember_says(running, body);
                 }
                 Vec::new()
             }
-            (Some("tool.result"), Some(turn)) => self
-                .round_of(turn)
-                .map(|round| Thought::ToolReturned { round })
-                .into_iter()
-                .collect(),
+            (Some("tool.result"), Some(turn)) => {
+                let round = self.round_of(turn);
+                if let Some(round) = round {
+                    self.voice(turn, round, body);
+                }
+                round
+                    .map(|round| Thought::ToolReturned { round })
+                    .into_iter()
+                    .collect()
+            }
             (Some("turn.joined"), Some(turn)) => {
                 // 并进了正在跑的这一轮：为它登记的不用再等新的一轮。
                 let triggers: Vec<u64> = body["triggers"]
@@ -193,6 +223,7 @@ impl Turns {
             seen: 0,
             blocks: HashMap::new(),
             joined: Vec::new(),
+            says: VecDeque::new(),
         });
         while self.running.len() > RUNNING_MAX {
             self.running.pop_front();
@@ -250,6 +281,38 @@ impl Turns {
         }]
     }
 
+    /// 工具结果里有语音（`sent` 里 `voice: true` 的那一段）的，连同那次调用的字记下来。
+    fn voice(&mut self, turn: u64, round: u64, body: &Value) {
+        let Some(blob) = body["sent"]
+            .as_array()
+            .and_then(|sent| sent.iter().find(|item| item["voice"] == true))
+            .and_then(|item| item["blob"].as_str())
+        else {
+            return;
+        };
+        let call = body["call_id"].as_str().unwrap_or_default();
+        let text = self
+            .running
+            .iter()
+            .find(|running| running.turn == turn)
+            .and_then(|running| running.says.iter().find(|(id, _)| id == call))
+            .map(|(_, text)| text.clone())
+            .unwrap_or_default();
+        self.voices.push_back(Sent {
+            round,
+            blob: blob.to_string(),
+            text,
+        });
+        while self.voices.len() > VOICES_MAX {
+            self.voices.pop_front();
+        }
+    }
+
+    /// 取走朗读工具交出、还没取的语音（照先后）。
+    pub fn take_voices(&mut self) -> Vec<Sent> {
+        self.voices.drain(..).collect()
+    }
+
     fn running_mut(&mut self, turn: u64) -> Option<&mut Running> {
         self.running.iter_mut().find(|running| running.turn == turn)
     }
@@ -265,6 +328,25 @@ impl Turns {
     #[cfg(test)]
     fn held(&self) -> (usize, usize, usize) {
         (self.pending.len(), self.running.len(), self.joined.len())
+    }
+}
+
+/// 记下这次模型响应里朗读工具（`say`）的字：`tool_call` 块的 `args` 是 JSON 字符串，取它的 `text`。
+fn remember_says(running: &mut Running, body: &Value) {
+    for block in body["blocks"].as_array().into_iter().flatten() {
+        if block["type"] != "tool_call" || block["name"] != "say" {
+            continue;
+        }
+        let args: Value = block["args"]
+            .as_str()
+            .and_then(|args| serde_json::from_str(args).ok())
+            .unwrap_or(Value::Null);
+        let text = args["text"].as_str().unwrap_or_default().to_string();
+        let call = block["call_id"].as_str().unwrap_or_default().to_string();
+        running.says.push_back((call, text));
+        while running.says.len() > SAYS_MAX {
+            running.says.pop_front();
+        }
     }
 }
 

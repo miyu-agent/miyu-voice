@@ -17,7 +17,8 @@
 //! - `scene`：调 `conversation.scene`（`notify` 是 `fake-stage`），没就绪的每 500 毫秒重试，最多 `retry` 秒（默认 60）；
 //!   打开成功以后把回应里的 `plugins` 报进 `venue.plugins`。
 //! - `post`：往会话里记一条旁听的文字（`as` 是 `id`，`venue.ambient` 是真），再调 `conversation.write`。
-//! - `call`：调核心的任意方法（`method`、`params`，`save` 记下回应），`wait`：等别人调到自己的方法 `method`（`save` 记下参数）。
+//! - `call`：调核心的任意方法（`method`、`params`，`save` 记下回应），`wait`：等别人调到自己的方法 `method`（`save` 记下参数），
+//!   `method` 写成 `event:<种类>` 的等会话推来的那一种事件（`save` 记下推送的参数）。
 //!   参数里写成 `$名字.路径` 的字符串换成记下的值（例如 `$open.session`、`$w.events.0`）。这两种给探针用（验收第 1 条）。
 //! - `provide`：自己登记的方法和固定的回应；`tools`：登记的工具（`name`、`description`、`plugin`），调了就结束这一轮、什么都不回。
 //!
@@ -92,8 +93,20 @@ fn main() {
         });
     }
     let pushed = out.clone();
+    let events = Arc::clone(&inbox);
     ext.on("event", move |params, _| {
         append(&pushed, "pushed.jsonl", params);
+        // `wait` 也能等会话推来的某一种事件：`method` 写 `event:<种类>`（例如 `event:tool.result`，施工 LV-12）。
+        let kind = format!(
+            "event:{}",
+            params["event"]["kind"].as_str().unwrap_or_default()
+        );
+        events
+            .calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((kind, params.clone()));
+        events.arrived.notify_all();
         Value::Null
     });
     ext.ready(move |core| run(core, &script, &out, &inbox));

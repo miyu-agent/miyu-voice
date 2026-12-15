@@ -168,7 +168,7 @@ impl Heart {
         }
     }
 
-    /// 嘴说这一句开始播了：记一笔（施工 LV-9：字幕用，带念的文字和时长）。
+    /// 嘴说这一句开始播了：记一笔（施工 LV-9：字幕用，带文字和时长；施工 LV-12 起字幕用头脑写的原文，不是念的文字）。
     fn saying(&mut self, id: u64) {
         let Some(given) = self.given.iter().find(|given| given.id == id) else {
             return;
@@ -176,7 +176,7 @@ impl Heart {
         self.log.record(&Entry::Saying {
             round: given.round,
             id,
-            text: given.said.clone(),
+            text: given.text.clone(),
             duration: given.duration,
         });
         self.announced = Some(id);

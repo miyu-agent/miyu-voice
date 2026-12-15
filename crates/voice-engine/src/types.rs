@@ -257,6 +257,16 @@ pub enum Msg {
     Mouth(Spoken),
     /// 人的控制。
     Control(Control),
+    /// 声音已经有了的一句（施工 LV-12：模型调朗读工具交出的语音）：不再合成，排在这一轮已经交来的文字句子后面，其余和合成好的
+    /// 句子一样交给场控。`text` 是它的文字（字幕、没说出来的句子用），可以是空的。
+    Voice {
+        /// 哪一轮。
+        round: u64,
+        /// 文字。
+        text: String,
+        /// 声音和时长。
+        clip: Clip,
+    },
     /// 文字参与者来了一条（施工 LV-9）：`id` 是这一行的编号（调用者定，和头脑交回的行号不撞），`from` 是发的人。
     Written(Written),
     /// 到点了（[`crate::Heart::deadline`] 说的时刻）。

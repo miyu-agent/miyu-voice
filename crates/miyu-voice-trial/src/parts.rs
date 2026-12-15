@@ -76,6 +76,26 @@ impl Synthesizer for Tts {
     }
 }
 
+/// 取回会话里工具结果交出的一段语音（施工 LV-12：`blob.get` 带 `session`），用音箱放的同一个解码器量时长（读不出来的
+/// 就是放不出来的）。错误交回原因码和说明：`no_blob`（取不回）、`bad_audio`（解不了：只认 mp3、wav）、`empty_audio`。
+///
+/// # Errors
+///
+/// 见上。
+pub fn fetch_voice(core: &Core, session: &str, blob: &str) -> Result<Clip, (&'static str, String)> {
+    let bytes = blobs::get_in(core, blob, Some(session)).map_err(|why| ("no_blob", why))?;
+    let duration = voice_common::speaker::duration_ms(&bytes).map_err(|error| match error {
+        PlayError::BadAudio(why) | PlayError::NoSpeaker(why) => ("bad_audio", why),
+    })?;
+    if duration == 0 {
+        return Err(("empty_audio", "The audio is empty.".to_string()));
+    }
+    Ok(Clip {
+        audio: bytes,
+        duration,
+    })
+}
+
 /// 嘴：本机的音箱。
 pub struct SpeakerMouth(pub Speaker);
 
@@ -107,3 +127,6 @@ pub fn speakable(text: &str) -> Option<String> {
     let speech = voice_common::speakable::to_speech(text);
     (!speech.trim().is_empty()).then_some(speech)
 }
+
+#[cfg(test)]
+mod tests;

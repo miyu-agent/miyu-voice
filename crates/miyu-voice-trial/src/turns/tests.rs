@@ -5,6 +5,8 @@ use voice_engine::Thought;
 
 use super::Turns;
 
+mod voice;
+
 const S: &str = "s1";
 
 fn ev(kind: &str, seq: Option<u64>, turn: u64, body: Value) -> Value {

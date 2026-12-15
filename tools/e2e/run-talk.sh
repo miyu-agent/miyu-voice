@@ -3,13 +3,15 @@
 # 假的对话服务（fake_chat_talk.py，控制文件定每一轮怎么答）、假的合成服务（fake_tts_sine.py，回正弦波），把 voice-input、
 # say、voice-trial 三个包从目录装进去。试用包的「麦克风」是拼好的 wav（MIYU_TALK_TEST_MIC，talk_mic.py 拼），放出来的声音经
 # ALSA 的 file 插件写进管道，record_paced.py 照实时的速度读、每 10 毫秒量一次（同 gap.sh 的办法），talk_measure.py 找出一句句。
-#   run-talk.sh roundtrip|duck|blip|stop|unsure|scene|paid|readout
+#   run-talk.sh roundtrip|duck|blip|stop|unsure|scene|paid|readout|saytool|saytext
 # 后三个是施工 LV-9 的场景：假的直播包（tools/e2e/fake-live，程序是 target/<PROFILE>/examples/fake_live）也装进去，它造 live:test 的
 # 会话、经 conversation.scene 交给试用包、照脚本往会话里记文字并 conversation.write；试用包推来的字幕事件写进 $D/live/received.jsonl。
 #   scene：切到 live:test 以后 3 秒来一条普通的文字（施工 LV-11：切换不带「让它停」的 30 秒，看它多久开始一轮）；之后打开
 #   「对它说」，主播说一句、它回答；36 秒时假直播包关掉场景，主播再说一句（记在 talk:local）。
 #   paid：场景里来一条付费的文字（words 是 ["样本观众"]），第一轮的回答故意不说名字，看场控补一轮。
 #   readout：场景里来一条普通的文字，约 6 秒以后主播把同样的字念出来（录音里挑的一句，文字是它的识别结果）。
+#   saytool：场景里 3 秒来一条普通文字，假模型不写回答、只调朗读工具 say；10 秒再来一条（施工 LV-12：语音照常播、不算「它选择不说」，
+#   第二条不因为翻倍多等）。saytext：同上的第一条，假模型先写一句、再调 say，两句照先后播。
 # 要的环境变量：MIYU_VOICE_E2E（暂存目录，绝对路径）、MIYU_HOME（空的数据根）、TALK_AUDIO（一男一女的 16 kHz 单声道录音，
 # 男的是主播：LV-1 的素材，片段的时刻照它写死）、TALK_ASR（SenseVoice 模型目录）、TALK_VAD（silero_vad.onnx）、
 # TALK_SPK（wespeaker_zh_cnceleb_resnet34.onnx）。可选：MIYU_BIN（默认 PATH 里的 miyu）、PROFILE（debug）、CHAT_PORT、TTS_PORT。
@@ -24,8 +26,8 @@ M=${MIYU_BIN:-miyu}
 V=$(cd "$(dirname "$0")/../.." && pwd)
 P=${PROFILE:-debug}
 SC=${1:-}
-case "$SC" in roundtrip|duck|blip|stop|unsure|scene|paid|readout) ;; *) echo "usage: run-talk.sh roundtrip|duck|blip|stop|unsure|scene|paid|readout" >&2; exit 2;; esac
-LIVE=; case "$SC" in scene|paid|readout) LIVE=1 ;; esac
+case "$SC" in roundtrip|duck|blip|stop|unsure|scene|paid|readout|saytool|saytext) ;; *) echo "usage: run-talk.sh roundtrip|duck|blip|stop|unsure|scene|paid|readout|saytool|saytext" >&2; exit 2;; esac
+LIVE=; case "$SC" in scene|paid|readout|saytool|saytext) LIVE=1 ;; esac
 case "$S" in /*) ;; *) echo "MIYU_VOICE_E2E must be absolute" >&2; exit 2;; esac
 [ -z "$(ls -A "$MIYU_HOME" 2>/dev/null)" ] || { echo "MIYU_HOME is not empty: $MIYU_HOME" >&2; exit 2; }
 SRC=${TALK_AUDIO:?}; ASR=${TALK_ASR:?}; VAD=${TALK_VAD:?}; SPK=${TALK_SPK:?}
@@ -50,7 +52,7 @@ case $SC in
   roundtrip|stop|duck|blip) MIC=(silence:14 "$HOST" silence:40) ;;
   unsure) MIC=(silence:14 "$HOST2" silence:40) ;;
   scene) MIC=(silence:20 "$HOST" silence:22 "$HOST2" silence:30) ;;
-  paid) MIC=(silence:60) ;;
+  paid|saytool|saytext) MIC=(silence:60) ;;
   readout) MIC=(silence:20 "$HOST" silence:30) ;;
 esac
 # readout 里交进去的文字：上面 HOST 那一句在 LV-6 端到端里的识别结果（主播把这条文字念出来）。
@@ -76,6 +78,8 @@ case $SC in
   # 付费的那一轮故意不说名字；补的那一轮说。
   paid) FIRST='{"chunks": ["谢谢你的礼物！", "祝你今天玩得开心。"], "pause": 0.05}, {"chunks": ["谢谢样本观众！"], "pause": 0.05}' ;;
   readout) FIRST='{"tool": "stay_silent"}' ;;
+  saytool) FIRST='{"tool": "say", "args": {"text": "好的，我们今天就来体验一下。"}}, {"chunks": ["第二条也看到了。"], "pause": 0.05}' ;;
+  saytext) FIRST='{"chunks": ["先说一句话。"], "pause": 0.05, "tool": "say", "args": {"text": "再念一句话吧。"}}' ;;
 esac
 echo "[$FIRST, {\"silent\": true}, {\"silent\": true}, {\"silent\": true}, {\"silent\": true}]" > $D/plan.json
 
@@ -114,6 +118,8 @@ if [ -n "$LIVE" ]; then
   case $SC in
     scene) STEPS='{"after": 3000, "do": "post", "id": "live:u1002", "from": "样本观众", "text": "主播晚上好", "kind": "plain"}, {"at": 36000, "do": "scene", "on": false}' ;;
     paid) STEPS='{"at": 8000, "do": "post", "id": "live:u1001", "from": "样本观众", "text": "送出了一个礼物", "kind": "paid", "words": ["样本观众"]}' ;;
+    saytool) STEPS='{"at": 3000, "do": "post", "id": "live:u1001", "from": "样本观众", "text": "主播晚上好", "kind": "plain"}, {"at": 10000, "do": "post", "id": "live:u1002", "from": "样本观众", "text": "第二条", "kind": "plain"}' ;;
+    saytext) STEPS='{"at": 3000, "do": "post", "id": "live:u1001", "from": "样本观众", "text": "主播晚上好", "kind": "plain"}' ;;
     readout) STEPS='{"at": 14000, "do": "post", "id": "live:u1001", "from": "样本观众", "text": "'"$READ_TEXT"'", "kind": "plain"}' ;;
   esac
   cat > $D/live/script.json <<JSON
@@ -143,6 +149,7 @@ case $SC in
     sleep ${WAIT:-30} ;;
   scene) sleep ${WAIT:-54} ;;
   paid) sleep ${WAIT:-40} ;;
+  saytool|saytext) sleep ${WAIT:-25} ;;
   readout) sleep ${WAIT:-36} ;;
   *) sleep ${WAIT:-36} ;;
 esac
@@ -257,7 +264,7 @@ for l in open(sys.argv[1]):
     for e in d['params'].get('events', []): print(d['at'], json.dumps(e, ensure_ascii=False))
 " $D/live/received.jsonl 2>/dev/null
   echo "--- trial journal: judged lines and scene notes"
-  grep -a -E '"kind":"(scene|write|start)"|Judged' $MIYU_HOME/var/lib/voice-trial/talk.log 2>/dev/null | cut -c1-400
+  grep -a -E '"kind":"(scene|write|start|respond|voice)"|Judged' $MIYU_HOME/var/lib/voice-trial/talk.log 2>/dev/null | cut -c1-400
 fi
 echo "--- trial stderr"; tail -5 $MIYU_HOME/var/log/voice-trial/stderr 2>/dev/null
 echo "--- notifications or chimes in the core log: $(grep -c -i -E 'notice|chime' $D/core.log)"

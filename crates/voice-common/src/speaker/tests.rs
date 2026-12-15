@@ -172,3 +172,14 @@ fn position_follows_the_samples_taken_mono_and_stereo() {
     let _: Vec<f32> = out.by_ref().take(9_600).collect();
     assert_eq!(speaker.position(), Some(100));
 }
+
+/// 施工 LV-12：一段音频多长，用放的那个解码器数：wav 照实算；读不出来的（随便几个字节）报错。
+#[test]
+fn the_length_comes_from_the_same_decoder() {
+    let wav = crate::audio::write_wav(&vec![0.1; 16_000 * 3 / 2], 16_000);
+    assert_eq!(super::duration_ms(&wav).ok(), Some(1_500));
+    assert!(matches!(
+        super::duration_ms(b"not audio at all"),
+        Err(super::PlayError::BadAudio(_))
+    ));
+}

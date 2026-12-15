@@ -113,14 +113,45 @@ impl Service {
             Reply::blocks(Vec::new()).end_turn()
         });
         let shared = Arc::clone(&self.shared);
-        ext.on("event", move |params, _| {
+        let service = Arc::clone(self);
+        ext.on("event", move |params, core| {
             let session = params["session"].as_str().unwrap_or_default();
-            let thoughts = lock(&shared.turns).event(session, &params["event"]);
+            let (thoughts, voices) = {
+                let mut turns = lock(&shared.turns);
+                let thoughts = turns.event(session, &params["event"]);
+                (thoughts, turns.take_voices())
+            };
             for thought in thoughts {
                 shared.think(thought);
             }
+            // 朗读工具交出的语音（施工 LV-12）：就在这里取回、解好再交给引擎，所以排在这一轮后面的事件（结束）前头。
+            for sent in voices {
+                service.voice(core, session, sent);
+            }
             Value::Null
         });
+    }
+
+    /// 朗读工具交出的一段语音：取回、解好，作为那一轮的一句交给引擎；取不回、解不了的不播，记一笔原因码。
+    fn voice(&self, core: &Core, session: &str, sent: crate::turns::Sent) {
+        let Some(handle) = self.handle.get() else {
+            return;
+        };
+        match parts::fetch_voice(core, session, &sent.blob) {
+            Ok(clip) => {
+                self.journal.note(
+                    "voice",
+                    json!({"round": sent.round, "ms": clip.duration, "text": sent.text}),
+                );
+                handle.voice(sent.round, sent.text, clip);
+            }
+            Err((reason, detail)) => {
+                self.journal.note(
+                    "voice",
+                    json!({"round": sent.round, "code": reason, "why": detail}),
+                );
+            }
+        }
     }
 
     /// 起来以后：读配置、查测试的麦克风、下模型、开会话、起引擎、收音。起不来的说一声，留着不动（方法照常回）。

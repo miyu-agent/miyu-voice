@@ -47,9 +47,22 @@ pub fn put(core: &Core, bytes: &[u8], name: &str, media_type: &str) -> Result<St
 ///
 /// 核心拒了（读不到、不认识）；超过 20 MiB；回的不是 base64。
 pub fn get(core: &Core, blob: &str) -> Result<Vec<u8>, String> {
-    let size = core
-        .call("blob.get", json!({"blob": blob, "length": 0}))
-        .map_err(|error| error.to_string())?["size"]
+    get_in(core, blob, None)
+}
+
+/// 同 [`get`]，填了 `session` 的通过那个会话查找（施工 LV-12：会话里工具结果交出的语音，扩展要带上会话才读得到）。
+///
+/// # Errors
+///
+/// 同 [`get`]。
+pub fn get_in(core: &Core, blob: &str, session: Option<&str>) -> Result<Vec<u8>, String> {
+    let ask = |mut params: Value| {
+        if let Some(session) = session {
+            params["session"] = session.into();
+        }
+        core.call("blob.get", params)
+    };
+    let size = ask(json!({"blob": blob, "length": 0})).map_err(|error| error.to_string())?["size"]
         .as_u64()
         .unwrap_or(0);
     if size > LARGEST {
@@ -60,11 +73,7 @@ pub fn get(core: &Core, blob: &str) -> Result<Vec<u8>, String> {
     }
     let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
     while (bytes.len() as u64) < size {
-        let part: Value = core
-            .call(
-                "blob.get",
-                json!({"blob": blob, "offset": bytes.len(), "length": CHUNK}),
-            )
+        let part: Value = ask(json!({"blob": blob, "offset": bytes.len(), "length": CHUNK}))
             .map_err(|error| error.to_string())?;
         let data = STANDARD
             .decode(part["data"].as_str().unwrap_or_default())

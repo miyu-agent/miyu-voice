@@ -6,4 +6,5 @@ mod real;
 mod speak;
 pub(crate) mod stage;
 mod switch;
+mod voice;
 mod written;

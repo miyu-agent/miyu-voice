@@ -38,12 +38,19 @@ impl Desk {
             if let Some(tail) = tail {
                 params["tail"] = tail.into();
             }
+            if self.direct(&start.lines) {
+                params["direct"] = true.into();
+            }
             params
         };
         self.rounds.push_back((round, session));
         while self.rounds.len() > ROUNDS_MAX {
             self.rounds.pop_front();
         }
+        self.journal.note(
+            "respond",
+            json!({"round": round, "to": params["to"], "direct": params["direct"] == true}),
+        );
         if let Err(error) = self.call("session.respond", params) {
             lock(&self.shared.turns).forget(round);
             self.shared.think(Thought::Ended { round });
@@ -55,6 +62,17 @@ impl Desk {
                 }
             }
         }
+    }
+
+    /// 能不能向核心担保这几行是直接叫 AI 的（`session.respond` 的 `direct`，施工 LV-12）：每一行都还对得上，并且都是声音
+    /// 认出来的主人、把握「确定」、判断是「对 AI 说」；有文字参与者的行、对不上的行就不担保。
+    fn direct(&self, ids: &[String]) -> bool {
+        !ids.is_empty()
+            && ids.iter().all(|id| {
+                self.lines
+                    .iter()
+                    .any(|booked| booked.id == *id && booked.direct)
+            })
     }
 
     /// 这一轮是在哪个会话里开始的；没记着的算现在的会话。
@@ -78,10 +96,11 @@ impl Desk {
             return;
         }
         lock(&self.shared.turns).expect(round, seqs.clone(), false);
-        if self
-            .call("session.respond", json!({"session": session, "to": seqs}))
-            .is_err()
-        {
+        let mut params = json!({"session": session, "to": seqs});
+        if self.direct(ids) {
+            params["direct"] = true.into();
+        }
+        if self.call("session.respond", params).is_err() {
             lock(&self.shared.turns).forget(round);
         }
     }

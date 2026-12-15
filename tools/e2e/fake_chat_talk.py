@@ -3,6 +3,8 @@
 # 控制文件是一个 JSON 列表，每来一个请求取走最前面的一项（取完写回去）；列表空了或者没有这个文件，回 DEFAULT。一项可以写：
 #   {"chunks": ["好的，", "三点见。"], "delay": 0.0, "pause": 0.1}  流式回这几段字（delay 是开头等多久，pause 是段和段之间）
 #   {"tool": "stay_silent"}                                       叫这件工具（没有参数）；请求里没给这件工具的当成空回答
+#   {"tool": "say", "args": {"text": "…"}}                        叫这件工具，带这些参数（施工 LV-12）
+#   {"chunks": ["…"], "tool": "say", "args": {…}}                 先流式回这几段字，再叫工具（施工 LV-12）
 #   {"silent": true}                                              什么字都不回，直接结束
 # 最后一条消息是工具结果的请求不取控制文件，回空的（工具说了结束这一轮的，核心本来就不该再来问）；不带工具的请求是核心的旁务
 # （起标题），也不取控制文件。
@@ -65,8 +67,11 @@ class H(http.server.BaseHTTPRequestHandler):
         time.sleep(float(behavior.get("delay", 0)))
         tool = behavior.get("tool")
         if tool and tool in offered:
+            for piece in behavior.get("chunks", []):
+                sse(self, chunk({"content": piece}))
+                time.sleep(float(behavior.get("pause", 0.1)))
             call = {"index": 0, "id": f"call_{int(time.time() * 1000)}", "type": "function",
-                    "function": {"name": tool, "arguments": "{}"}}
+                    "function": {"name": tool, "arguments": json.dumps(behavior.get("args", {}), ensure_ascii=False)}}
             sse(self, chunk({"tool_calls": [call]}))
             sse(self, chunk({}, "tool_calls"))
         else:

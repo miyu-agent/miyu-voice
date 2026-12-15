@@ -176,6 +176,7 @@ impl Heart {
             Msg::Mouth(spoken) => self.spoken(spoken),
             Msg::Control(control) => self.control(control),
             Msg::Written(written) => self.written(written),
+            Msg::Voice { round, text, clip } => self.voiced(round, text, clip),
             Msg::Tick => self.feed_floor(Event::Tick),
         }
         self.watch_mode();
