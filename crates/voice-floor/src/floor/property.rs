@@ -325,6 +325,21 @@ fn check(record: &[(u64, Item)]) -> Vec<String> {
             }
             Item::Out(Action::Start(start)) => {
                 to_person.insert(start.round, start.reason == Reason::Addressed);
+                // 由文字引起的轮（含补上名字的）要等人声静够 1500 毫秒。
+                let by_text = matches!(
+                    start.reason,
+                    Reason::Paid | Reason::Named | Reason::Plain | Reason::Thanks
+                );
+                if by_text
+                    && let Some(end) = voice_end
+                    && at < end + 1_500
+                {
+                    problems.push(format!(
+                        "{at}: {:?} round only {} ms after a voice",
+                        start.reason,
+                        at - end
+                    ));
+                }
             }
             Item::Out(Action::Merge { round, .. }) => {
                 to_person.insert(*round, true);

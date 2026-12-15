@@ -3,7 +3,7 @@
 //! 安静了很久；它选择不说时间隔翻倍、说过话以后恢复、最多 5 分钟；正有一轮时并进去。
 
 use crate::floor::stage::{Stage, judged, paid, sentence, to_ai, written};
-use crate::{Action, Event, Kind, Mode, Reason, To, What, Why};
+use crate::{Action, Event, Floor, FloorConfig, Kind, Mode, Reason, To, What, Why};
 
 /// 一直推到下一次「开始一轮」。
 fn next_start(stage: &mut Stage) -> (u64, crate::Start) {
@@ -286,4 +286,135 @@ fn speaking_to_the_ai_during_a_round_merges_into_it() {
         (starts[1].1.reason, starts[1].1.lines.clone()),
         (Reason::Addressed, vec!["l3".to_string()])
     );
+}
+
+/// 甲在 0 到 1000 毫秒说了一句话（没有判断出对谁说），之后没有别的声音：交回舞台。人声结束在 1000，静够在 2500。
+fn spoke_once() -> Stage {
+    let mut stage = Stage::new(9).player().backend(200, 1_000, 1);
+    stage.at(0, Event::Onset);
+    stage.at(1_000, Event::Quiet);
+    stage
+}
+
+#[test]
+fn a_named_or_plain_text_waits_until_the_voice_has_been_quiet_for_1500_ms() {
+    for (kind, reason) in [(Kind::Named, Reason::Named), (Kind::Plain, Reason::Plain)] {
+        let mut stage = spoke_once();
+        stage.at(1_200, written("t1", kind));
+        stage.until(2_000);
+        assert!(stage.starts().is_empty(), "人声结束 1000 毫秒：不开始");
+        stage.until(2_499);
+        assert!(stage.starts().is_empty());
+        stage.until(2_500);
+        let starts = stage.starts();
+        assert_eq!(starts.len(), 1);
+        assert_eq!((starts[0].0, starts[0].1.reason), (2_500, reason));
+    }
+}
+
+#[test]
+fn a_voice_that_starts_again_before_the_settle_time_restarts_the_wait() {
+    let mut stage = spoke_once();
+    stage.at(1_200, written("n1", Kind::Named));
+    stage.until(1_999);
+    stage.at(2_000, Event::Onset);
+    stage.until(5_000);
+    assert!(stage.starts().is_empty(), "人在说话：不开始");
+    stage.at(5_000, Event::Quiet);
+    stage.until(6_499);
+    assert!(stage.starts().is_empty(), "这一段说完才算起，没静够");
+    stage.until(6_500);
+    let starts = stage.starts();
+    assert_eq!(starts.len(), 1);
+    assert_eq!((starts[0].0, starts[0].1.reason), (6_500, Reason::Named));
+}
+
+#[test]
+fn the_paid_20_second_cap_overrides_a_hot_chat_but_not_the_settle_time() {
+    // 一直聊到第 18 秒，付费的文字 1 秒来，聊得正热时等着；第 20 到 20.5 秒人又说了一句（没判断出对谁），
+    // 第 21 秒付费的 20 秒上限到了，但人声才结束 500 毫秒：不开始；静够了（第 22 秒）才开始，那时仍然聊得正热。
+    let mut stage = Stage::new(2).player().backend(200, 1_000, 1);
+    chat(&mut stage, 0, 18_000, 3_000);
+    stage.plan(1_000, paid("m1", &["阿青"]));
+    stage.plan(20_000, Event::Onset);
+    stage.plan(20_500, Event::Quiet);
+    stage.until(21_999);
+    assert!(
+        stage
+            .starts()
+            .iter()
+            .all(|(_, start)| start.reason != Reason::Paid),
+        "到了 20 秒也不能在人声刚结束 500 毫秒时开始"
+    );
+    stage.until(22_000);
+    let paid_start = stage
+        .starts()
+        .into_iter()
+        .find(|(_, start)| start.reason == Reason::Paid)
+        .expect("the paid text starts once the voice has settled");
+    assert_eq!(paid_start.0, 22_000);
+    assert!(paid_start.1.situation.hot);
+}
+
+#[test]
+fn text_rounds_start_at_once_when_there_never_was_a_voice() {
+    for kind in [Kind::Plain, Kind::Named, Kind::Paid { words: Vec::new() }] {
+        let reason = match kind {
+            Kind::Plain => Reason::Plain,
+            Kind::Named => Reason::Named,
+            Kind::Paid { .. } => Reason::Paid,
+        };
+        let mut stage = Stage::new(10).player().backend(200, 1_000, 1);
+        stage.at(100, written("t1", kind));
+        assert_eq!(reasons(&stage), [(100, reason)]);
+    }
+}
+
+#[test]
+fn speaking_to_the_ai_is_not_held_back_by_the_settle_time() {
+    let mut stage = Stage::new(11).player().backend(200, 1_000, 1);
+    stage.at(0, Event::Onset);
+    stage.at(1_000, Event::Quiet);
+    stage.at(1_100, to_ai("l1", 1_000));
+    assert_eq!(reasons(&stage), [(1_100, Reason::Addressed)]);
+}
+
+#[test]
+fn the_deadline_names_the_moment_the_voice_has_been_quiet_long_enough() {
+    // 只差「静够」这一个条件：点名的文字等着，没有聊得正热，没有一轮在跑。
+    let mut floor = Floor::new(FloorConfig::default(), 1);
+    floor.handle(0, Event::Onset);
+    floor.handle(500, written("n1", Kind::Named));
+    floor.handle(1_000, Event::Quiet);
+    assert_eq!(
+        floor.deadline(),
+        Some(1_000 + FloorConfig::default().settle)
+    );
+    assert_eq!(floor.deadline(), Some(2_500));
+    let actions = floor.handle(2_500, Event::Tick);
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, Action::Start(_)))
+    );
+}
+
+#[test]
+fn the_name_making_up_round_waits_for_the_voice_too() {
+    // 第一轮（付费）0 毫秒开始、两句播到 2200；第 2100 到 2500 毫秒人说了一句（只压低，没停）。
+    // 补上名字的那一轮要等到人声结束 1500 毫秒以后（4000），不是人声一结束就开始（2500）。
+    let mut stage =
+        Stage::new(12)
+            .player()
+            .backend(200, 1_000, 2)
+            .texts(&["谢谢老板", "破费了", "阿青", "嗯"]);
+    stage.at(0, paid("m1", &["阿青"]));
+    stage.at(2_100, Event::Onset);
+    stage.at(2_500, Event::Quiet);
+    stage.until(3_999);
+    assert_eq!(stage.starts().len(), 1);
+    stage.until(4_000);
+    let starts = stage.starts();
+    assert_eq!(starts.len(), 2);
+    assert_eq!((starts[1].0, starts[1].1.reason), (4_000, Reason::Thanks));
 }

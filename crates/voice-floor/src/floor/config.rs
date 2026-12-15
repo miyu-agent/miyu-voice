@@ -14,8 +14,11 @@ pub struct Span {
 pub struct FloorConfig {
     /// 「聊得正热」看最近多久：10 秒。
     pub hot: u64,
-    /// 付费的文字在聊得正热时最多等多久：20 秒。
+    /// 付费的文字在聊得正热时最多等多久：20 秒。这个上限只压过「聊得正热」，不压过 [`FloorConfig::settle`]。
     pub paid_wait: u64,
+    /// 由文字引起的轮（付费的、点名的、普通的，以及补上名字的）要开始，最近一次人声结束到现在至少过了多久：1.5 秒。
+    /// 从来没有过人声时这一条算满足。人对 AI 说话、不确定的语音、安静了很久不受它管。
+    pub settle: u64,
     /// 普通的文字要离 AI 上次说完多久：4 秒。
     pub plain_after: u64,
     /// 普通的文字一起回最近多久的：30 秒。
@@ -67,6 +70,7 @@ impl Default for FloorConfig {
         FloorConfig {
             hot: 10_000,
             paid_wait: 20_000,
+            settle: 1_500,
             plain_after: 4_000,
             plain_window: 30_000,
             plain_max: 20,

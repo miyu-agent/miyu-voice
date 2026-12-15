@@ -2,9 +2,12 @@
 //!
 //! 1. 有人用语音对 AI 说话：判断一到就开始；正有一轮在跑时交「并进这一轮」。那一轮的后端已经说完、只剩没播完的句子时，
 //!    等它播完立刻开始（不并进一个已经结束的轮）。
-//! 2. 付费的文字：下一个空档；聊得正热时等着，最多等 20 秒。
+//! 2. 付费的文字：下一个空档；聊得正热时等着，最多等 20 秒（这个上限不压过「人声静够」）。
 //! 3. 点名叫 AI 的文字：下一个空档；聊得正热时等着。
 //! 4. 普通的文字：空档、不在聊得正热、离 AI 上次说完已经过了 4 秒；最近 30 秒里的文字（最多 20 条）一起回。
+//!
+//! 第 2、3、4 种和「补上名字」的那一轮，除了各自的条件，还要最近一次人声结束到现在不少于 [`crate::FloorConfig::settle`]
+//! （1.5 秒；从来没有过人声的算满足），免得人说话中间一小段停顿就被当成空档。
 //! 5. 不确定是对谁说的语音：人声结束 2 秒以后仍然是空档；两次之间主动时至少 20 秒、保守时至少 60 秒。
 //! 6. 安静了很久：主动时 40 秒、保守时 90 秒没有任何人声、文字和 AI 的声音。
 //!
@@ -176,16 +179,22 @@ impl Floor {
         let hot_end = self.hot_end();
         let hush = self.hush_until.unwrap_or(0);
         let interval = slot(reason).map_or(0, |slot| self.interval(slot));
+        // 由文字引起的轮：最近一次人声结束以后要静够 `settle`；从来没有过人声的算静够。
+        let settled = self
+            .voice_end
+            .map_or(0, |end| end.saturating_add(config.settle));
         match reason {
-            Reason::Thanks => (!self.pending.owed.is_empty()).then_some(0),
+            Reason::Thanks => (!self.pending.owed.is_empty()).then_some(settled),
             Reason::Paid => {
                 let oldest = self.pending.paid.front()?.at;
-                Some(hot_end.min(oldest.saturating_add(config.paid_wait)))
+                let waited = hot_end.min(oldest.saturating_add(config.paid_wait));
+                Some(waited.max(settled))
             }
             Reason::Named => {
                 let newest = self.pending.named.iter().map(|(_, at)| *at).max()?;
                 let expires = newest.saturating_add(config.named_keep);
-                (expires >= now && hot_end <= expires).then_some(hot_end)
+                let at = hot_end.max(settled);
+                (expires >= now && at <= expires).then_some(at)
             }
             Reason::Plain => {
                 let newest = self.pending.plain.back()?.1;
@@ -195,7 +204,7 @@ impl Floor {
                     .flatten()
                     .max()
                     .map_or(0, |after| after.saturating_add(interval));
-                let at = hot_end.max(after).max(hush);
+                let at = hot_end.max(after).max(hush).max(settled);
                 (at <= newest.saturating_add(config.plain_window)).then_some(at)
             }
             Reason::Unsure => {
