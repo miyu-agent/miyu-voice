@@ -371,8 +371,8 @@ impl Stage {
 
     /// 一个人（登记的「阿青」，把握确定）从 `at` 说到 `at + 1000`，100 毫秒后认出 `text`。交回片段的编号。
     pub(crate) fn say(&mut self, at: u64, text: &str) -> u64 {
-        self.at(at, Msg::Onset);
-        self.at(at + 1000, Msg::Quiet);
+        self.at(at, Msg::Onset { at });
+        self.at(at + 1000, Msg::Quiet { at: at + 1000 });
         let piece = self.piece(
             at + 1000,
             (at, at + 1000),

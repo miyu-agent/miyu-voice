@@ -159,9 +159,13 @@ impl Heart {
     /// 交一条消息，交回要外面去做的事。`now` 是现在的毫秒数；比上一次还早的按上一次算。
     pub fn step(&mut self, now: u64, msg: Msg) -> Vec<Job> {
         self.now = self.now.max(now);
+        // 听的事件带人声真实的时刻（采样换算的，可能比现在略晚）：照原样交给场控，场控把晚于现在的当成现在（和这里交给它的
+        // 现在是同一个钟）。
         match msg {
-            Msg::Onset => self.feed_floor(Event::Onset),
-            Msg::Quiet => self.feed_floor(Event::Quiet),
+            Msg::Onset { at } => self.feed_floor(Event::Onset { at }),
+            Msg::Pause { at } => self.feed_floor(Event::Pause { at }),
+            Msg::Resume { at } => self.feed_floor(Event::Resume { at }),
+            Msg::Quiet { at } => self.feed_floor(Event::Quiet { at }),
             Msg::Piece(piece) => self.piece(piece),
             Msg::Transcribed { piece, result } => self.transcribed(piece, result),
             Msg::Brain(thought) => self.thought(thought),

@@ -14,8 +14,8 @@ fn ajing() -> Who {
 #[test]
 fn one_full_exchange_calls_everything_in_order() {
     let mut stage = Stage::new(named_config());
-    stage.at(0, Msg::Onset);
-    stage.at(1_500, Msg::Quiet);
+    stage.at(0, Msg::Onset { at: 0 });
+    stage.at(1_500, Msg::Quiet { at: 1_500 });
     let piece = stage.piece(1_510, (0, 1_500), Some(ajing()), Confidence::Sure);
     stage.heard(1_700, piece, "小满，今天天气怎么样？", true);
     let round = stage.round();
@@ -47,6 +47,7 @@ fn one_full_exchange_calls_everything_in_order() {
             end: 1_500,
             text: "小满，今天天气怎么样？".to_string(),
             to: To::Ai,
+            confidence: Confidence::Sure,
         }),
         Call::Start {
             round: 1,
@@ -199,8 +200,8 @@ fn speakers_are_written_by_name_number_or_the_unknown_mark() {
         stage.advance(3_000);
         assert_eq!(stage.plays().len(), 1);
         // AI 对阿青说完了（约 2600）；阿青 4000 接话，没叫名字。
-        stage.at(4_000, Msg::Onset);
-        stage.at(5_000, Msg::Quiet);
+        stage.at(4_000, Msg::Onset { at: 4_000 });
+        stage.at(5_000, Msg::Quiet { at: 5_000 });
         let piece = stage.piece(5_000, (4_000, 5_000), Some(ajing()), confidence);
         stage.heard(5_100, piece, "然后呢", true);
         stage.calls().into_iter().rev().find_map(|call| match call {
@@ -231,7 +232,7 @@ fn the_address_switch_reaches_the_floor() {
     assert_eq!(tail[1], Call::Stop);
     assert!(matches!(tail[2], Call::Interrupt { round: r, .. } if r == round));
     // 人说话中途关掉。
-    stage.at(3_000, Msg::Onset);
+    stage.at(3_000, Msg::Onset { at: 3_000 });
     stage.at(3_200, Msg::Control(Control::Address(false)));
     assert_eq!(stage.calls().last(), Some(&Call::EndUtterance));
 }

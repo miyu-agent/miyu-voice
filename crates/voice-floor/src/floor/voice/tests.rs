@@ -6,8 +6,8 @@ use crate::{Action, Event, Kind, Reached, Reason, State, What, Why};
 /// AI 在回甲的话：三句各 2 秒排着。交回舞台和第一句开播的时间。
 fn speaking(seed: u64) -> (Stage, u64) {
     let mut stage = Stage::new(seed).player();
-    stage.at(0, Event::Onset);
-    stage.at(1_000, Event::Quiet);
+    stage.at(0, Event::Onset { at: 0 });
+    stage.at(1_000, Event::Quiet { at: 1_000 });
     stage.at(1_100, to_ai("l1", 1_000));
     stage.at(1_150, sentence(1, 1, 2_000));
     stage.at(1_160, sentence(1, 2, 2_000));
@@ -25,8 +25,8 @@ fn stops(stage: &Stage) -> usize {
 fn a_voice_that_ends_after_300_ms_only_ducks_and_restores() {
     let (mut stage, first) = speaking(1);
     let onset = first + 500;
-    stage.at(onset, Event::Onset);
-    stage.at(onset + 300, Event::Quiet);
+    stage.at(onset, Event::Onset { at: onset });
+    stage.at(onset + 300, Event::Quiet { at: onset + 300 });
     stage.until(onset + 10_000);
     let around: Vec<Action> = stage
         .actions
@@ -48,29 +48,30 @@ fn a_voice_that_ends_after_300_ms_only_ducks_and_restores() {
 }
 
 #[test]
-fn a_voice_that_lasts_700_ms_stops_and_interrupts_with_where_it_got_to() {
+fn a_voice_that_lasts_800_ms_stops_and_interrupts_with_where_it_got_to() {
     let (mut stage, first) = speaking(1);
-    // 第 2 句在 first + 2000 开播，播了 500 毫秒时有人开口，700 毫秒时停下：第 2 句播了 1200 毫秒。
+    // 第 2 句在 first + 2000 开播，播了 500 毫秒时有人开口，800 毫秒（默认的 cut_after，2026-12-15 从 700 改的）时停下：
+    // 第 2 句播了 1300 毫秒。
     let onset = first + 2_500;
-    stage.at(onset, Event::Onset);
-    stage.until(onset + 699);
-    assert_eq!(stops(&stage), 0, "不到 700 毫秒不停");
-    stage.until(onset + 700);
+    stage.at(onset, Event::Onset { at: onset });
+    stage.until(onset + 799);
+    assert_eq!(stops(&stage), 0, "不到 800 毫秒不停");
+    stage.until(onset + 800);
     assert_eq!(stops(&stage), 1);
     let interrupts = stage.find(|action| matches!(action, Action::Interrupt { .. }));
     assert_eq!(interrupts.len(), 1);
-    assert_eq!(interrupts[0].0, onset + 700);
+    assert_eq!(interrupts[0].0, onset + 800);
     assert_eq!(
         interrupts[0].1,
         Action::Interrupt {
             round: 1,
             reached: Reached {
                 done: vec![1],
-                cut: Some((2, 1_200)),
+                cut: Some((2, 1_300)),
             },
         }
     );
-    stage.at(onset + 3_000, Event::Quiet);
+    stage.at(onset + 3_000, Event::Quiet { at: onset + 3_000 });
     stage.until(onset + 20_000);
     let ids: Vec<u64> = stage.plays().iter().map(|(_, id)| *id).collect();
     assert_eq!(ids, [1, 2], "排着的第 3 句丢掉");
@@ -80,10 +81,10 @@ fn a_voice_that_lasts_700_ms_stops_and_interrupts_with_where_it_got_to() {
 #[test]
 fn a_sentence_with_less_than_500_ms_left_is_let_finish() {
     let (mut stage, first) = speaking(1);
-    // 第 2 句在 first + 2000 开播；first + 2900 开口，700 毫秒以后这一句播了 1600 毫秒，只剩 400 毫秒。
+    // 第 2 句在 first + 2000 开播；first + 2900 开口，800 毫秒以后这一句播了 1700 毫秒，只剩 300 毫秒。
     let onset = first + 2_900;
-    stage.at(onset, Event::Onset);
-    stage.until(onset + 700);
+    stage.at(onset, Event::Onset { at: onset });
+    stage.until(onset + 800);
     assert_eq!(stops(&stage), 0, "剩下不到 500 毫秒不停");
     assert!(stage.noted(What::LetFinish(2)));
     let interrupts = stage.find(|action| matches!(action, Action::Interrupt { .. }));
@@ -105,7 +106,7 @@ fn a_sentence_with_less_than_500_ms_left_is_let_finish() {
             .any(|(at, event)| *event == Event::PlayEnded { id: 2 } && *at == first + 4_000),
         "第 2 句播完了"
     );
-    stage.at(onset + 3_000, Event::Quiet);
+    stage.at(onset + 3_000, Event::Quiet { at: onset + 3_000 });
     stage.until(onset + 20_000);
     let ids: Vec<u64> = stage.plays().iter().map(|(_, id)| *id).collect();
     assert_eq!(ids, [1, 2], "后面排着的照样丢掉");
@@ -116,9 +117,9 @@ fn while_preparing_a_voice_holds_the_sentences_and_more_than_8_seconds_expires_t
     // 判断到了、一轮开始了，甲又开口：句子留着，人声结束以后按间隔表播，不打断。
     let mut stage = Stage::new(5).player();
     stage.at(0, to_ai("l1", 0));
-    stage.at(100, Event::Onset);
+    stage.at(100, Event::Onset { at: 100 });
     stage.at(300, sentence(1, 1, 1_000));
-    stage.at(2_000, Event::Quiet);
+    stage.at(2_000, Event::Quiet { at: 2_000 });
     stage.until(10_000);
     assert!(
         stage
@@ -131,7 +132,7 @@ fn while_preparing_a_voice_holds_the_sentences_and_more_than_8_seconds_expires_t
     // 另一次：人声持续超过 8 秒，准备好的句子过期，交「没说出来」。
     let mut stage = Stage::new(5).player();
     stage.at(0, to_ai("l1", 0));
-    stage.at(100, Event::Onset);
+    stage.at(100, Event::Onset { at: 100 });
     stage.at(300, sentence(1, 1, 1_000));
     stage.until(8_099);
     assert!(
@@ -150,7 +151,7 @@ fn while_preparing_a_voice_holds_the_sentences_and_more_than_8_seconds_expires_t
             .iter()
             .any(|(_, note)| note.why == Why::LongVoice)
     );
-    stage.at(12_000, Event::Quiet);
+    stage.at(12_000, Event::Quiet { at: 12_000 });
     stage.until(20_000);
     assert!(stage.plays().is_empty());
 }
@@ -174,8 +175,8 @@ fn hush_stops_at_once_and_keeps_quiet_for_30_seconds_but_still_answers() {
     // 对它说话照常回。
     let mut other = speaking(2).0;
     other.at(hush, Event::Hush);
-    other.at(hush + 2_000, Event::Onset);
-    other.at(hush + 3_000, Event::Quiet);
+    other.at(hush + 2_000, Event::Onset { at: hush + 2_000 });
+    other.at(hush + 3_000, Event::Quiet { at: hush + 3_000 });
     other.at(hush + 3_100, to_ai("l2", hush + 3_000));
     let starts = other.starts();
     assert_eq!(starts.len(), 2);
@@ -202,13 +203,13 @@ fn turning_address_on_while_the_ai_speaks_stops_it_and_turning_it_off_mid_speech
         1
     );
     // 人说到一半关掉：交「就地结束这一句」；没人说话时关掉什么都不交。
-    stage.at(first + 1_000, Event::Onset);
+    stage.at(first + 1_000, Event::Onset { at: first + 1_000 });
     stage.at(first + 1_500, Event::Address { on: false });
     assert_eq!(
         stage.find(|action| *action == Action::EndUtterance),
         [(first + 1_500, Action::EndUtterance)]
     );
-    stage.at(first + 2_000, Event::Quiet);
+    stage.at(first + 2_000, Event::Quiet { at: first + 2_000 });
     stage.at(first + 2_500, Event::Address { on: false });
     assert_eq!(
         stage.find(|action| *action == Action::EndUtterance).len(),
@@ -219,3 +220,5 @@ fn turning_address_on_while_the_ai_speaks_stops_it_and_turning_it_off_mid_speech
     quiet.at(0, Event::Address { on: true });
     assert!(quiet.actions.is_empty());
 }
+
+mod pause;

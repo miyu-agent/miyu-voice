@@ -7,8 +7,8 @@ use crate::{Action, Event, Kind, Reason};
 /// 甲在 0～1000 毫秒对 AI 说了一句，判断在 1100 毫秒到；后端在 `arrive` 交来第一句。交回舞台和第一句开播的时间。
 fn reply(seed: u64, arrive: u64) -> (Stage, u64) {
     let mut stage = Stage::new(seed).player();
-    stage.at(0, Event::Onset);
-    stage.at(1_000, Event::Quiet);
+    stage.at(0, Event::Onset { at: 0 });
+    stage.at(1_000, Event::Quiet { at: 1_000 });
     stage.at(1_100, to_ai("l1", 1_000));
     stage.at(1_100, Event::RoundStarted { round: 1 });
     stage.at(arrive, sentence(1, 1, 1_500));
@@ -48,8 +48,8 @@ fn a_thousand_seeds_give_replies_inside_200_to_600_ms_and_not_all_the_same() {
 /// 后端马上交来新一轮的第一句；中间还来了旧那一轮的一句。交回舞台、甲第二次说完的时间。
 fn interrupted(seed: u64) -> (Stage, u64) {
     let mut stage = Stage::new(seed).player();
-    stage.at(0, Event::Onset);
-    stage.at(1_000, Event::Quiet);
+    stage.at(0, Event::Onset { at: 0 });
+    stage.at(1_000, Event::Quiet { at: 1_000 });
     stage.at(1_100, to_ai("l1", 1_000));
     stage.at(1_150, sentence(1, 1, 3_000));
     stage.at(1_160, sentence(1, 2, 3_000));
@@ -57,11 +57,11 @@ fn interrupted(seed: u64) -> (Stage, u64) {
     stage.until(4_000);
     let first = stage.plays()[0].0;
     let onset = first + 4_000;
-    stage.at(onset, Event::Onset);
+    stage.at(onset, Event::Onset { at: onset });
     stage.until(onset + 1_000);
     stage.at(onset + 1_005, sentence(1, 4, 1_000));
     let quiet = onset + 2_000;
-    stage.at(quiet, Event::Quiet);
+    stage.at(quiet, Event::Quiet { at: quiet });
     stage.at(quiet + 10, to_ai("l2", quiet));
     stage.at(quiet + 20, sentence(2, 5, 1_000));
     stage.until(quiet + 6_000);

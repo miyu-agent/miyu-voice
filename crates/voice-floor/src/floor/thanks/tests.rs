@@ -69,8 +69,8 @@ fn only_sentences_that_were_fully_played_count() {
         "嗯",
     ]);
     stage.at(0, paid("m1", &["阿青"]));
-    stage.at(1_200, Event::Onset);
-    stage.at(3_000, Event::Quiet);
+    stage.at(1_200, Event::Onset { at: 1_200 });
+    stage.at(3_000, Event::Quiet { at: 3_000 });
     stage.until(60_000);
     let reasons: Vec<Reason> = stage
         .starts()

@@ -1,5 +1,5 @@
 //! 听着的那一套：交进来的声音按 [`Config::hop`] 一块块交给人声检测；人声区间里逐窗认人、小片投票、换人的地方切开，
-//! 一段段交出单人片段。
+//! 一段段交出单人片段；人声停一下、又接着说的时候报停顿（`pause.rs`，施工 LV-6）。
 
 use std::collections::VecDeque;
 
@@ -23,6 +23,8 @@ pub struct Hearer<V, E> {
     talk: Option<Talk>,
     /// 上一个片段在哪里结束、是谁说的：太短的片段沿用它。
     previous: Option<(u64, Option<Who>)>,
+    /// 这个人声区间里停一下、接着说的记账。
+    pausing: pause::Pausing,
 }
 
 /// 一个人声区间（到了 [`Config::max_talk`] 强制切出去以后，后面那一截另起一个）。
@@ -61,6 +63,7 @@ impl<V: Vad, E: Embedder> Hearer<V, E> {
             preroll: VecDeque::new(),
             talk: None,
             previous: None,
+            pausing: pause::Pausing::default(),
         }
     }
 
@@ -163,20 +166,26 @@ impl<V: Vad, E: Embedder> Hearer<V, E> {
                 let start = self.position - as_u64(self.preroll.len());
                 let talk = Talk::new(start, self.preroll.drain(..).collect());
                 self.talk = Some(talk);
+                self.pausing = pause::Pausing::new(start, self.vad.voiced());
                 self.tick(events);
+                self.report_pause(events);
             }
             return;
         };
         talk.audio.extend_from_slice(block);
         if speaking {
             self.talk = Some(talk);
+            self.track_voiced(length);
             self.tick(events);
+            self.report_pause(events);
             return;
         }
         let lag = as_u64(self.vad.lag());
+        // 不早于这个区间里报过的最后一个事件（停顿的位置由另一个检测器估，可能比这里估的结尾晚一点）。
         let end = (self.position - length)
             .saturating_sub(lag)
-            .max(talk.piece_start);
+            .max(talk.piece_start)
+            .max(self.pausing.last());
         self.close(&mut talk, end, events);
         events.push(Event::Quiet { at: end });
         // 刚说完的尾巴留作下一个区间往回挪起点用。
@@ -237,6 +246,7 @@ impl Talk {
 }
 
 mod cut;
+mod pause;
 mod tail;
 
 #[cfg(test)]

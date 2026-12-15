@@ -115,15 +115,12 @@ impl Service {
     pub fn start(self: &Arc<Service>, core: &Core) {
         let settings = Settings::from_config(&core.config());
         *lock(&self.settings) = settings.clone();
-        let test = match std::env::var(capture::TEST_MIC) {
-            Ok(path) => match capture::read_test_wav(&path) {
-                Ok(samples) => Some(samples),
-                Err(why) => {
-                    eprintln!("miyu-voice-trial: {}: {why}", capture::TEST_MIC);
-                    std::process::exit(miyu_ext::EXIT_CONFIG);
-                }
-            },
-            Err(_) => None,
+        let test = match capture::TestMic::from_env() {
+            Ok(test) => test,
+            Err(why) => {
+                eprintln!("miyu-voice-trial: {why}");
+                std::process::exit(miyu_ext::EXIT_CONFIG);
+            }
         };
         if let Err(why) = self.start_engine(core, &settings) {
             eprintln!("miyu-voice-trial: {why}");

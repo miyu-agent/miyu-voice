@@ -7,6 +7,8 @@
 //!        [--asr <SenseVoice 模型目录>]    写了就把每个片段识别成文字
 //!        [--out <输出.jsonl>]            不写就写到标准输出
 //!        [--vad-silence <秒>]            人声检测静多久算说完，默认 0.6
+//!        [--pause <秒>|off]              第二个人声检测器静多久算停了一下，默认 0.2（施工 LV-6）；off 是不要它
+//!        [--time-vad]                    先单独量两个人声检测器处理整段声音各用多少秒
 //!        [--threads <n>]                 声纹提取、识别各用几个线程，默认 2
 //!        [--set <配置项>=<值>]...         改库的配置（试参数用）：sure、margin、maybe 是相似度，其余是秒
 //!        [--floor <输出.jsonl>]          另写一种输出：片段、文字、对谁说的判断连在一起，一行一条
@@ -14,11 +16,12 @@
 //! ```
 //!
 //! 结束时在标准错误上打印：声音总长、处理用时、每个片段从「这段话结束」到「事件发出」隔了多久（按声音的时间算，中位数
-//! 和最大值）、常驻内存的最高值。
+//! 和最大值）、常驻内存的最高值；施工 LV-6 的停顿表（`pauses.rs`）。
 
 mod args;
 mod backend;
 mod floor;
+mod pauses;
 mod wav;
 
 use std::io::Write;
@@ -31,6 +34,7 @@ use voice_hear::{Confidence, Event, Hearer, Piece, RATE, Roster};
 use args::{Options, parse};
 use backend::Asr;
 use floor::Floor;
+use pauses::Pauses;
 
 /// 一次喂多少个采样：20 毫秒。
 const CHUNK: usize = RATE / 50;
@@ -49,8 +53,11 @@ fn run() -> Result<(), String> {
     let bytes = std::fs::read(&options.wav).map_err(|error| format!("{}: {error}", options.wav))?;
     let audio = wav::read(&bytes)?;
     drop(bytes);
-    let mut vad =
-        Silero::new(&options.vad, options.vad_silence).map_err(|error| error.to_string())?;
+    if options.time_vad {
+        time_vad(&options, &audio)?;
+    }
+    let mut vad = Silero::with_pause(&options.vad, options.vad_silence, options.pause)
+        .map_err(|error| error.to_string())?;
     vad.record_segments(SEGMENTS_KEPT);
     let mut speaker =
         Speaker::new(&options.spk, options.threads).map_err(|error| error.to_string())?;
@@ -77,14 +84,21 @@ fn run() -> Result<(), String> {
         stats.hearing += began.elapsed();
         let now = hearer.position();
         for event in events {
+            stats.pauses.event(now, &event);
             let line = match event {
                 Event::Onset { at } => {
                     stats.marks.push((true, at));
-                    json!({"event": "onset", "at": seconds(at)})
+                    json!({"event": "onset", "at": seconds(at), "emitted": seconds(now)})
                 }
                 Event::Quiet { at } => {
                     stats.marks.push((false, at));
-                    json!({"event": "quiet", "at": seconds(at)})
+                    json!({"event": "quiet", "at": seconds(at), "emitted": seconds(now)})
+                }
+                Event::Pause { at } => {
+                    json!({"event": "pause", "at": seconds(at), "emitted": seconds(now)})
+                }
+                Event::Resume { at } => {
+                    json!({"event": "resume", "at": seconds(at), "emitted": seconds(now)})
                 }
                 Event::Piece(piece) => {
                     stats.pieces += 1;
@@ -119,6 +133,7 @@ struct Stats {
     recognizing: Duration,
     pieces: usize,
     tails: usize,
+    pauses: Pauses,
 }
 
 /// 打开输出：有路径写文件，没有写标准输出。
@@ -188,6 +203,33 @@ fn report(options: &Options, stats: &mut Stats, samples: usize, hearer: &Hearer<
     );
     eprintln!("tail cuts: {}", stats.tails);
     check_edges(&stats.marks, hearer.vad().segments());
+    let label = options
+        .pause
+        .map_or_else(|| "off".to_string(), |pause| format!("{pause} s"));
+    stats.pauses.report(&label, hearer.vad().pause_segments());
+}
+
+/// 两个人声检测器各自处理整段声音用多少秒：只有第一个的，和两个都有的（按 512 个采样一块交，同库里的交法）。
+fn time_vad(options: &Options, audio: &[f32]) -> Result<(), String> {
+    use voice_hear::Vad;
+    let mut took = Vec::new();
+    for pause in [None, options.pause] {
+        let mut vad = Silero::with_pause(&options.vad, options.vad_silence, pause)
+            .map_err(|error| error.to_string())?;
+        let began = Instant::now();
+        for block in audio.chunks(512) {
+            vad.accept(block);
+        }
+        took.push(began.elapsed().as_secs_f64());
+    }
+    eprintln!(
+        "voice activity only: one detector {:.2} s, with the second ({:?} s) {:.2} s, extra {:.2} s",
+        took[0],
+        options.pause,
+        took[1],
+        took[1] - took[0]
+    );
+    Ok(())
 }
 
 /// 核对库按 `lead`、`lag` 挪出来的区间起止和 sherpa-onnx 自己切的段对不对得上：每个开口、结束找最近的段头、段尾。

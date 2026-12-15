@@ -4,8 +4,13 @@
 //! 测试用的「麦克风」：设了 `MIYU_TALK_TEST_MIC=<wav>` 就不开真的麦克风、不碰麦克风锁，照真实的速度喂这个文件，放完以后
 //! 一直喂静音。文件必须是 16 kHz 单声道（照 wav 头查），不是的话报错退出，不悄悄地喂。
 //!
+//! 第二段（施工 LV-6，测压低和打断用）：再设 `MIYU_TALK_TEST_MIC_AFTER=<wav>` 和 `MIYU_TALK_TEST_MIC_CUE=<路径>`。喂声音的线程
+//! 每喂一块看一次这个路径，文件出现以后，从下一块起把第二段叠进喂的声音里（两段的采样相加，夹在 -1 到 1）喂一遍，只喂一次。
+//! 两个变量要一起设，只设一个的报错退出。不用信号，不加依赖。
+//!
 //! 登记声纹要从麦克风录的（`miyu talk enroll` 不写 `--wav`），收到的声音同时抄一份进 [`Tap`]。
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -18,6 +23,10 @@ use voice_hear::RATE;
 
 /// 测试用的麦克风文件。
 pub const TEST_MIC: &str = "MIYU_TALK_TEST_MIC";
+/// 测试用的第二段。
+pub const TEST_MIC_AFTER: &str = "MIYU_TALK_TEST_MIC_AFTER";
+/// 第二段的记号文件：出现以后叠进第二段。
+pub const TEST_MIC_CUE: &str = "MIYU_TALK_TEST_MIC_CUE";
 /// 一块多少个采样（16 kHz 下 32 毫秒）。
 pub const BLOCK: usize = 512;
 /// 拿不到麦克风时隔多久再试。
@@ -85,25 +94,131 @@ pub fn read_test_wav(path: &str) -> Result<Vec<f32>, String> {
         .map_err(|why| format!("{path}: {}", why.0))
 }
 
+/// 测试用的麦克风：喂的文件，和看到记号文件以后叠进去的第二段。
+pub struct TestMic {
+    main: Vec<f32>,
+    after: Option<(Vec<f32>, PathBuf)>,
+}
+
+impl TestMic {
+    /// 照环境变量建：没设 [`TEST_MIC`] 的交回 `None`（开真的麦克风）。
+    ///
+    /// # Errors
+    ///
+    /// 文件读不了、格式不对，第二段和记号文件只设了一个：为什么（带着变量名）。
+    pub fn from_env() -> Result<Option<TestMic>, String> {
+        let var = |name: &str| std::env::var(name).ok();
+        let Some(main) = var(TEST_MIC) else {
+            return Ok(None);
+        };
+        TestMic::open(
+            &main,
+            var(TEST_MIC_AFTER).as_deref(),
+            var(TEST_MIC_CUE).as_deref(),
+        )
+        .map(Some)
+    }
+
+    /// 读 `main`；`after` 和 `cue` 要么都有，要么都没有。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`TestMic::from_env`]。
+    pub fn open(main: &str, after: Option<&str>, cue: Option<&str>) -> Result<TestMic, String> {
+        let after = match (after, cue) {
+            (None, None) => None,
+            (Some(after), Some(cue)) => Some((
+                read_test_wav(after).map_err(|why| format!("{TEST_MIC_AFTER}: {why}"))?,
+                PathBuf::from(cue),
+            )),
+            _ => {
+                return Err(format!(
+                    "set both {TEST_MIC_AFTER} and {TEST_MIC_CUE}, or neither"
+                ));
+            }
+        };
+        let main = read_test_wav(main).map_err(|why| format!("{TEST_MIC}: {why}"))?;
+        Ok(TestMic { main, after })
+    }
+}
+
+/// 一块一块地出测试的声音：先是喂的文件，完了是静音；第二段从看到记号以后的下一块起叠进去，只叠一次。
+pub(crate) struct Feeder {
+    main: Vec<f32>,
+    at: usize,
+    after: Vec<f32>,
+    /// 第二段叠到哪里了；还没开始、已经叠完的是 `None`。
+    after_at: Option<usize>,
+    /// 还在等的记号文件；看到了（或者没有第二段）是 `None`。
+    cue: Option<PathBuf>,
+}
+
+impl Feeder {
+    pub(crate) fn new(mic: TestMic) -> Feeder {
+        let (after, cue) = mic
+            .after
+            .map_or((Vec::new(), None), |(after, cue)| (after, Some(cue)));
+        Feeder {
+            main: mic.main,
+            at: 0,
+            after,
+            after_at: None,
+            cue,
+        }
+    }
+
+    /// 下一块（[`BLOCK`] 个采样）。
+    pub(crate) fn next_block(&mut self) -> Vec<f32> {
+        let mut block = vec![0.0; BLOCK];
+        if let Some(main) = self.main.get(self.at..) {
+            for (slot, sample) in block.iter_mut().zip(main) {
+                *slot = *sample;
+            }
+        }
+        self.at = self.at.saturating_add(BLOCK);
+        if let Some(from) = self.after_at {
+            let rest = self.after.get(from..).unwrap_or_default();
+            for (slot, sample) in block.iter_mut().zip(rest) {
+                *slot = (*slot + *sample).clamp(-1.0, 1.0);
+            }
+            let next = from.saturating_add(BLOCK);
+            self.after_at = (next < self.after.len()).then_some(next);
+        }
+        block
+    }
+
+    /// 还在等的记号文件。
+    pub(crate) fn cue(&self) -> Option<&Path> {
+        self.cue.as_deref()
+    }
+
+    /// 记号文件出现了：从下一块起叠进第二段（只一次）。
+    pub(crate) fn cued(&mut self) {
+        if self.cue.take().is_some() && !self.after.is_empty() {
+            self.after_at = Some(0);
+        }
+    }
+}
+
 /// 一直收到 `quit`：设了测试的麦克风的喂那个文件，没设的开真的麦克风（`device` 是设备名，空的用默认的）。
-pub fn run(test: Option<Vec<f32>>, device: &str, handle: &Handle, tap: &Tap, quit: &AtomicBool) {
+pub fn run(test: Option<TestMic>, device: &str, handle: &Handle, tap: &Tap, quit: &AtomicBool) {
     match test {
-        Some(samples) => play_file(&samples, handle, tap, quit),
+        Some(mic) => play_file(Feeder::new(mic), handle, tap, quit),
         None => hold_and_listen(device, handle, tap, quit),
     }
 }
 
-/// 照真实的速度喂：每 32 毫秒一块（照开始的时刻排，不积累误差），放完以后一直喂静音。
-fn play_file(samples: &[f32], handle: &Handle, tap: &Tap, quit: &AtomicBool) {
+/// 照真实的速度喂：每 32 毫秒一块（照开始的时刻排，不积累误差），放完以后一直喂静音；每喂一块看一次记号文件。
+fn play_file(mut feeder: Feeder, handle: &Handle, tap: &Tap, quit: &AtomicBool) {
     let began = Instant::now();
     let mut sent = 0usize;
-    let mut blocks = samples.chunks(BLOCK);
     while !quit.load(Ordering::SeqCst) {
-        let block = blocks
-            .next()
-            .map_or_else(|| vec![0.0; BLOCK], <[f32]>::to_vec);
+        let block = feeder.next_block();
         sent += 1;
         deliver(handle, tap, block);
+        if feeder.cue().is_some_and(Path::exists) {
+            feeder.cued();
+        }
         let due = began + Duration::from_millis(u64::try_from(sent * 32).unwrap_or(u64::MAX));
         if let Some(wait) = due.checked_duration_since(Instant::now()) {
             std::thread::sleep(wait);

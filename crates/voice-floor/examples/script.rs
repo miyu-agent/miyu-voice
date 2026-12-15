@@ -8,8 +8,8 @@
 //!                                           隔 300 毫秒出下一句，一轮 count 句（带 --auto 时播放也自动扮演）
 //! ```
 //!
-//! 剧本一行一条：`{"at": 毫秒, "event": 名字, ...}`；空行和 `//` 开头的行跳过。事件的名字和字段：
-//! `onset`、`quiet`、`judged`（`line`、`to`: ai / unsure / other / post、`end`，可以写 `speaker`）、
+//! 剧本一行一条：`{"at": 毫秒, "event": 名字, ...}`；空行和 `//` 开头的行跳过。`at` 是事件到场控的时刻。事件的名字和字段：
+//! `onset`、`pause`、`resume`、`quiet`（`real`：人声真实的时刻，施工 LV-6；不写就等于 `at`）、`judged`（`line`、`to`: ai / unsure / other / post、`end`，可以写 `speaker`）、
 //! `written`（`id`、`kind`: plain / named / paid、`words`，可以写 `from`、`text`）、`mode`（`mode`: active / cautious）、
 //! `round_started`、`tool_started`、`tool_returned`、`round_ended`（`round`）、`sentence`（`round`、`id`、`text`、
 //! `duration`）、`play_started`、`play_ended`（`id`）、`play_stopped`（`id`、`played`）、`address`（`on`）、`hush`。
@@ -125,6 +125,14 @@ fn uint(value: &Value, name: &str) -> Result<u64, String> {
         .ok_or(format!("\"{name}\" is not a number"))
 }
 
+/// 听的事件带的人声真实的时刻：`real`，不写就等于到的时刻 `at`。
+fn real(value: &Value) -> Result<u64, String> {
+    match value.get("real") {
+        Some(_) => uint(value, "real"),
+        None => uint(value, "at"),
+    }
+}
+
 fn string(value: &Value, name: &str, default: &str) -> String {
     value
         .get(name)
@@ -139,8 +147,10 @@ fn event(value: &Value) -> Result<Event, String> {
         .as_str()
         .ok_or("\"event\" is not a string")?;
     Ok(match name {
-        "onset" => Event::Onset,
-        "quiet" => Event::Quiet,
+        "onset" => Event::Onset { at: real(value)? },
+        "pause" => Event::Pause { at: real(value)? },
+        "resume" => Event::Resume { at: real(value)? },
+        "quiet" => Event::Quiet { at: real(value)? },
         "judged" => Event::Judged(Judged {
             speaker: string(value, "speaker", "甲"),
             to: match string(value, "to", "unsure").as_str() {

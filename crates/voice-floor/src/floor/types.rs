@@ -2,13 +2,30 @@
 
 use crate::To;
 
-/// 交给 [`crate::Floor::handle`] 的事件。时间不在事件里，由 `handle` 的参数交进来。
+/// 交给 [`crate::Floor::handle`] 的事件。事件到的时间由 `handle` 的参数交进来；听的四种另带人声真实的时刻 `at`（毫秒，
+/// 和 `handle` 的时间同一个钟，扣掉了检测的滞后，施工 LV-6），比 `handle` 的时间还晚的当成那个时间。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// 听：有人开口了。
-    Onset,
+    Onset {
+        /// 人声真实开口的时刻。
+        at: u64,
+    },
+    /// 听：人声停了一下（这个人声区间还没有结束）。
+    Pause {
+        /// 人声真正停下的时刻。
+        at: u64,
+    },
+    /// 听：停了一下以后又接着说了。
+    Resume {
+        /// 人声真正接上的时刻。
+        at: u64,
+    },
     /// 听：人声结束了。
-    Quiet,
+    Quiet {
+        /// 人声真实结束的时刻。
+        at: u64,
+    },
     /// 听：一句话判断完了（LV-2 的「对谁说」）。
     Judged(Judged),
     /// 文字参与者来了一条。
@@ -268,8 +285,8 @@ pub struct Note {
     pub what: What,
     /// 为什么。
     pub why: Why,
-    /// 等了多久（毫秒）：播一句是离「上一个声音结束」多久，开始一轮是这件事从来了到开始等了多久，停下、打断是人声
-    /// 持续了多久，其余是 0。
+    /// 等了多久（毫秒）：播一句是离「上一个声音结束」多久，开始一轮是这件事从来了到开始等了多久，人声引起的停下、打断是
+    /// 这一次人声区间里攒了多少毫秒的人声，恢复音量是人声从开口到结束多久，其余是 0。
     pub waited: u64,
 }
 
@@ -319,7 +336,7 @@ pub enum Why {
     Row(Row),
     /// 有人开口了。
     Onset,
-    /// 人声持续到了 700 毫秒。
+    /// 这一次人声区间里攒够了 `cut_after`（默认 800 毫秒）的人声。
     Persisted,
     /// 人声结束了。
     VoiceEnded,
@@ -367,6 +384,14 @@ pub enum Odd {
     DoubleOnset,
     /// 没有开口就来了人声结束。
     QuietWithoutOnset,
+    /// 没有开口就来了停顿。
+    PauseWithoutOnset,
+    /// 没有开口就来了接着说。
+    ResumeWithoutOnset,
+    /// 已经停着，又来了一个停顿。
+    DoublePause,
+    /// 没有停着就来了接着说。
+    ResumeWithoutPause,
     /// 不属于正在跑的那一轮（已经结束的、没开始过的）。
     NotThisRound,
     /// 同一轮里同一个编号的句子来了两次。

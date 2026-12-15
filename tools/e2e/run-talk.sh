@@ -7,7 +7,10 @@
 # 要的环境变量：MIYU_VOICE_E2E（暂存目录，绝对路径）、MIYU_HOME（空的数据根）、TALK_AUDIO（一男一女的 16 kHz 单声道录音，
 # 男的是主播：LV-1 的素材，片段的时刻照它写死）、TALK_ASR（SenseVoice 模型目录）、TALK_VAD（silero_vad.onnx）、
 # TALK_SPK（wespeaker_zh_cnceleb_resnet34.onnx）。可选：MIYU_BIN（默认 PATH 里的 miyu）、PROFILE（debug）、CHAT_PORT、TTS_PORT。
-# 「压低和打断」「短促的一声」的人声是拼进麦克风文件里的（AI 开口以后大约 9 秒），不是收到信号才喂（见施工单第五节）。
+# 「压低和打断」「短促的一声」的人声是第二段麦克风（施工 LV-6：MIYU_TALK_TEST_MIC_AFTER 加 MIYU_TALK_TEST_MIC_CUE）：AI 的第二句
+# 开始合成以后等 3 秒，脚本写下记号文件、记下这一刻（和录音同一个钟），试用包从下一块起把这一段叠进去。结尾印从记号到音量
+# 压低、到声音停下（或者恢复）各隔多久；第二段文件开头的静音另外印出来（量的基准是记号文件出现的那一刻）。合成是一下子
+# 都发出去的，所以「第二句开始合成以后 3 秒」落在第一句里；CUE_DELAY=<秒> 换一个等的时间。
 set -u
 S=${MIYU_VOICE_E2E:?set MIYU_VOICE_E2E to an absolute scratch folder}
 : "${MIYU_HOME:?set MIYU_HOME to an empty data root}"
@@ -37,12 +40,16 @@ done
 # 麦克风：前面 14 秒安静（装包、登记、打开开关的工夫），再是主播的一句，后面照场景接。
 HOST="$SRC@99.11-102.26"; HOST2="$SRC@141.67-144.212"; GUEST="$SRC@71.078-74.078"; BLIP="$SRC@46.5-46.9"
 case $SC in
-  roundtrip|stop) MIC=(silence:14 "$HOST" silence:40) ;;
-  duck) MIC=(silence:14 "$HOST" silence:9 "$GUEST" silence:30) ;;
-  blip) MIC=(silence:14 "$HOST" silence:9 "$BLIP" silence:30) ;;
+  roundtrip|stop|duck|blip) MIC=(silence:14 "$HOST" silence:40) ;;
   unsure) MIC=(silence:14 "$HOST2" silence:40) ;;
 esac
 python3 -I $V/tools/e2e/talk_mic.py $D/mic.wav "${MIC[@]}" > $D/mic.json || exit 1
+AFTER=
+case $SC in duck) AFTER=$GUEST ;; blip) AFTER=$BLIP ;; esac
+if [ -n "$AFTER" ]; then
+  python3 -I $V/tools/e2e/talk_mic.py $D/after.wav "$AFTER" > /dev/null || exit 1
+  export MIYU_TALK_TEST_MIC_AFTER=$D/after.wav MIYU_TALK_TEST_MIC_CUE=$D/cue
+fi
 python3 -I $V/tools/e2e/talk_mic.py $D/enroll.wav "$SRC@21.798-24.98" "$SRC@25.67-29.428" "$SRC@38.118-40.66" > /dev/null || exit 1
 
 # 每一轮怎么答：第一轮照场景，后面的都不出声（安静了很久、不确定的那几种轮不在这次要看的里面）。
@@ -87,10 +94,15 @@ say "status:"; $M talk status 2>&1 | sed -n '1,4p'
 
 case $SC in
   stop)
-    for _ in $(seq 300); do [ "$(grep -c . $D/tts.log 2>/dev/null)" -ge 2 ] && break; sleep 0.1; done
+    for _ in $(seq 300); do [ "$(cat $D/tts.log 2>/dev/null | grep -c .)" -ge 2 ] && break; sleep 0.1; done
     # 第一句合成好以后再等 4 秒（播着第二、三句），叫它停。
     sleep 4; STOP_AT=$(date +%s.%N); say "stop: $($M talk stop 2>&1) (asked at $STOP_AT)"; echo "$STOP_AT" > $D/stop_at
     sleep 8 ;;
+  duck|blip)
+    # 第二句开始合成（假的合成服务收到第二个请求）以后等 5 秒（CUE_DELAY 可以改；12-15 从 3 秒改成 5 秒，记号落在一句中间），写下记号文件。
+    for _ in $(seq 600); do [ "$(cat $D/tts.log 2>/dev/null | grep -c .)" -ge 2 ] && break; sleep 0.1; done
+    sleep ${CUE_DELAY:-5}; CUE_AT=$(date +%s.%N); : > $D/cue; echo "$CUE_AT" > $D/cue_at; say "cue written at $CUE_AT"
+    sleep ${WAIT:-30} ;;
   *) sleep ${WAIT:-36} ;;
 esac
 say "the mic was fed from no later than $T0; mic layout (seconds from the start of feeding):"; cat $D/mic.json
@@ -152,6 +164,36 @@ try:
     print(f"miyu talk stop asked at {stop:.3f}; the last sound ended at {last['end']:.3f}: {round((last['end'] - stop) * 1000)} ms later")
 except OSError:
     pass
+try:
+    cue = float(open(d + "/cue_at").read())
+except OSError:
+    cue = None
+if cue is not None:
+    # 第二段文件开头静多久：头一个均方根过 0.01 的 10 毫秒（和 talk_measure.py 不是同一种声音，只作参考）。
+    import wave, struct
+    with wave.open(d + "/after.wav", "rb") as w:
+        raw = w.readframes(w.getnframes())
+    values = struct.unpack(f"<{len(raw) // 2}h", raw)
+    lead = None
+    for i in range(0, len(values) - 160, 160):
+        frame = values[i:i + 160]
+        if (sum(v * v for v in frame) / 160) ** 0.5 / 32768 > 0.01:
+            lead = i / 16
+            break
+    print(f"cue written at {cue:.3f}; the second part starts with {lead} ms of quiet (fed from the block after the cue, blocks are 32 ms)")
+    ducked = [s for s in said if s.get("duck") and s["duck"]["at"] >= cue]
+    if ducked:
+        s = ducked[0]
+        duck = s["duck"]
+        print(f"cue -> duck: {round((duck['at'] - cue) * 1000)} ms (ratio {duck['ratio']})")
+        if "stopped_after_ms" in duck:
+            print(f"cue -> stop: {round((duck['at'] - cue) * 1000) + duck['stopped_after_ms']} ms (the sentence stopped {duck['stopped_after_ms']} ms after the duck)")
+        if "back_after_ms" in duck:
+            print(f"cue -> volume back: {round((duck['at'] - cue) * 1000) + duck['back_after_ms']} ms; that sentence ended at {s['end']:.3f}")
+        later = [x for x in said if x["start"] > s["end"]]
+        print(f"sentences after the ducked one: {len(later)}")
+    else:
+        print("no duck after the cue")
 EOF
 echo "--- trial stderr"; tail -5 $MIYU_HOME/var/log/voice-trial/stderr 2>/dev/null
 echo "--- notifications or chimes in the core log: $(grep -c -i -E 'notice|chime' $D/core.log)"

@@ -66,3 +66,5 @@ fn methods_say_so_when_the_engine_is_not_running() {
         "{refused}"
     );
 }
+
+mod defaults;

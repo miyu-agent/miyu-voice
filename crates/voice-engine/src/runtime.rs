@@ -318,7 +318,8 @@ fn next<T>(queue: &Bounded<T>) -> Got<T> {
     }
 }
 
-/// 耳朵：收声音交给 `Hearer`，把听到的换成心脏的消息。采样位置 0 对应头一块声音到的时候往前推这一块的时长。
+/// 耳朵：收声音交给 `Hearer`，把听到的换成心脏的消息。采样位置 0 对应头一块声音到的时候往前推这一块的时长；片段的起止和
+/// 开口、停顿、接着说、结束的时刻都照这个起点换成毫秒（施工 LV-6）。
 fn ear<V: Vad, E: Embedder>(shared: &Shared, mut hearer: Hearer<V, E>) {
     let mut origin = None;
     while let Got::Item(block) = next(&shared.audio) {
@@ -344,13 +345,20 @@ fn ear<V: Vad, E: Embedder>(shared: &Shared, mut hearer: Hearer<V, E>) {
         }
         let origin = origin.unwrap_or(0);
         for event in events {
-            let msg = match event {
-                voice_hear::Event::Onset { .. } => Msg::Onset,
-                voice_hear::Event::Quiet { .. } => Msg::Quiet,
-                voice_hear::Event::Piece(piece) => Msg::Piece(Piece::from_hear(piece, origin)),
-            };
-            shared.inbox.send(msg);
+            shared.inbox.send(heard(event, origin));
         }
+    }
+}
+
+/// 听到的一件事换成心脏的消息：采样位置换成毫秒，`origin` 是采样位置 0 对应的毫秒数（和心脏的钟同一个起点）。
+fn heard(event: voice_hear::Event, origin: u64) -> Msg {
+    let ms = |at: u64| origin.saturating_add(samples_to_ms(at));
+    match event {
+        voice_hear::Event::Onset { at } => Msg::Onset { at: ms(at) },
+        voice_hear::Event::Pause { at } => Msg::Pause { at: ms(at) },
+        voice_hear::Event::Resume { at } => Msg::Resume { at: ms(at) },
+        voice_hear::Event::Quiet { at } => Msg::Quiet { at: ms(at) },
+        voice_hear::Event::Piece(piece) => Msg::Piece(Piece::from_hear(piece, origin)),
     }
 }
 

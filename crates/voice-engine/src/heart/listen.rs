@@ -14,7 +14,7 @@ pub(super) struct Waiting {
     start: u64,
     end: u64,
     speaker: String,
-    confident: bool,
+    confidence: Confidence,
     result: Option<Result<Transcript, String>>,
 }
 
@@ -28,7 +28,7 @@ impl Heart {
             start: piece.start,
             end: piece.end,
             speaker: label(piece.speaker.as_ref()),
-            confident: piece.confidence == Confidence::Sure,
+            confidence: piece.confidence,
             result: None,
         };
         let dropped = push_capped(&mut self.pieces, waiting, self.config.pieces_max);
@@ -92,7 +92,7 @@ impl Heart {
             .whom
             .feed(Input::Utterance(Utterance {
                 speaker: waiting.speaker.clone(),
-                confident: waiting.confident,
+                confident: waiting.confidence == Confidence::Sure,
                 start: waiting.start,
                 end: waiting.end,
                 text: Some(text.clone()),
@@ -109,6 +109,7 @@ impl Heart {
             end: waiting.end,
             text,
             to: verdict.to.clone(),
+            confidence: waiting.confidence,
         });
         push_capped(
             &mut self.lines,

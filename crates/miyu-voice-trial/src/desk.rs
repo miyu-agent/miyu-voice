@@ -3,7 +3,8 @@
 //!
 //! 会话：平台 `talk`，场所 `talk:local`，群，沙盒关掉，不显示图片（`venue.session`）。新造的会话记一次「回答是念出来的」
 //! （[`crate::words::INTRO`]）。听到的每一句记成旁听（`session.send` 带 `as`、`venue.msg`、`ambient: true`），身份是
-//! `talk:owner`（主人）或者 `talk:<花名册里的写法>`。开始一轮、并进调 `session.respond`；打断调 `session.interrupt`
+//! `talk:owner`（主人）或者 `talk:<花名册里的写法>`；说话人的写法（`venue.name`）照建会话时那一句说明：认人的把握是「可能」的，
+//! 名字后面加 `?`（施工 LV-6），身份不加。开始一轮、并进调 `session.respond`；打断调 `session.interrupt`
 //! （排着的留着）再记「听到了哪里」；没说出来的句子记一笔。会话被删了（`session_not_found`）重开一个、这一句重发一次，
 //! 照语音助手（施工 VO-54）。
 
@@ -15,6 +16,7 @@ use miyu_ext::{Core, CoreError};
 use serde_json::{Value, json};
 use voice_engine::{Brain, Heard, LINES_MAX, Line, Thought};
 use voice_floor::Start;
+use voice_hear::Confidence;
 
 use crate::journal::Journal;
 use crate::turns::Turns;
@@ -299,10 +301,11 @@ impl Desk {
     fn record(&mut self, id: String, line: &Line) {
         self.sent += 1;
         let external = self.identity(&line.speaker);
+        let name = written(line);
         let msg = format!("{}-{}", self.stamp, self.sent);
         let params = |session: &str| {
             json!({"session": session, "text": line.text, "as": {"external": external},
-                   "venue": {"msg": msg, "ambient": true, "name": line.speaker}})
+                   "venue": {"msg": msg, "ambient": true, "name": name}})
         };
         let Some(session) = self.session() else {
             return;
@@ -318,7 +321,7 @@ impl Desk {
         let Some(seq) = sent.ok().and_then(|answer| answer["events"][0].as_u64()) else {
             return;
         };
-        self.lines.push_back((id, seq, line.speaker.clone()));
+        self.lines.push_back((id, seq, name));
         while self.lines.len() > LINES_MAX {
             self.lines.pop_front();
         }
@@ -408,6 +411,15 @@ impl Desk {
                 json!({"session": session, "facts": [{"kind": "voice", "text": text}]}),
             );
         }
+    }
+}
+
+/// 这一行的说话人在会话里怎么写：认人的把握是「可能」的，名字后面加 `?`（例如 `阿明?`）；认不出的照旧是 `?`。
+fn written(line: &Line) -> String {
+    if line.confidence == Confidence::Likely && !line.speaker.ends_with('?') {
+        format!("{}?", line.speaker)
+    } else {
+        line.speaker.clone()
     }
 }
 

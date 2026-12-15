@@ -314,4 +314,5 @@ fn jobs_go_to_their_queues() {
     );
 }
 
+mod ear;
 mod enroll;

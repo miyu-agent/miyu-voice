@@ -28,8 +28,8 @@ fn reasons(stage: &Stage) -> Vec<(u64, Reason)> {
 fn chat(stage: &mut Stage, from: u64, to: u64, every: u64) {
     let mut at = from;
     while at < to {
-        stage.plan(at, Event::Onset);
-        stage.plan(at + 500, Event::Quiet);
+        stage.plan(at, Event::Onset { at });
+        stage.plan(at + 500, Event::Quiet { at: at + 500 });
         stage.plan(at + 550, to_ai(&format!("l{at}"), at + 500));
         at += every;
     }
@@ -38,8 +38,8 @@ fn chat(stage: &mut Stage, from: u64, to: u64, every: u64) {
 #[test]
 fn paid_text_does_not_interrupt_and_goes_before_plain_text() {
     let mut stage = Stage::new(1).player().backend(300, 1_000, 2);
-    stage.at(0, Event::Onset);
-    stage.at(500, Event::Quiet);
+    stage.at(0, Event::Onset { at: 0 });
+    stage.at(500, Event::Quiet { at: 500 });
     stage.at(550, to_ai("l1", 500));
     stage.at(1_500, written("p1", Kind::Plain));
     stage.at(1_600, paid("m1", &["阿青"]));
@@ -154,11 +154,11 @@ fn unsure_speech_gets_one_chance_after_two_seconds_and_not_again_within_20_or_60
     let run = |mode: Mode, second: u64| {
         let mut stage = Stage::new(5).player().backend(200, 1_000, 1);
         stage.at(0, Event::Mode(mode));
-        stage.at(0, Event::Onset);
-        stage.at(1_000, Event::Quiet);
+        stage.at(0, Event::Onset { at: 0 });
+        stage.at(1_000, Event::Quiet { at: 1_000 });
         stage.at(1_100, judged("u1", To::Unsure, 1_000));
-        stage.at(second, Event::Onset);
-        stage.at(second + 1_000, Event::Quiet);
+        stage.at(second, Event::Onset { at: second });
+        stage.at(second + 1_000, Event::Quiet { at: second + 1_000 });
         stage.at(second + 1_100, judged("u2", To::Unsure, second + 1_000));
         stage.until(second + 30_000);
         reasons(&stage)
@@ -183,11 +183,11 @@ fn unsure_speech_gets_one_chance_after_two_seconds_and_not_again_within_20_or_60
     );
     // 2 秒之内又有人开口：不算空档，等这句话结束 2 秒以后（判断是别的，就不给）。
     let mut stage = Stage::new(5);
-    stage.at(0, Event::Onset);
-    stage.at(1_000, Event::Quiet);
+    stage.at(0, Event::Onset { at: 0 });
+    stage.at(1_000, Event::Quiet { at: 1_000 });
     stage.at(1_100, judged("u1", To::Unsure, 1_000));
-    stage.at(2_500, Event::Onset);
-    stage.at(3_500, Event::Quiet);
+    stage.at(2_500, Event::Onset { at: 2_500 });
+    stage.at(3_500, Event::Quiet { at: 3_500 });
     stage.at(3_600, judged("o1", To::Other, 3_500));
     stage.until(20_000);
     assert!(stage.starts().is_empty());
@@ -196,16 +196,16 @@ fn unsure_speech_gets_one_chance_after_two_seconds_and_not_again_within_20_or_60
 #[test]
 fn a_long_silence_starts_a_round_after_40_or_90_seconds() {
     let mut stage = Stage::new(6);
-    stage.at(0, Event::Onset);
-    stage.at(1_000, Event::Quiet);
+    stage.at(0, Event::Onset { at: 0 });
+    stage.at(1_000, Event::Quiet { at: 1_000 });
     stage.until(40_999);
     assert!(stage.starts().is_empty());
     stage.until(41_000);
     assert_eq!(reasons(&stage), [(41_000, Reason::Silence)]);
     let mut stage = Stage::new(6);
     stage.at(0, Event::Mode(Mode::Cautious));
-    stage.at(0, Event::Onset);
-    stage.at(1_000, Event::Quiet);
+    stage.at(0, Event::Onset { at: 0 });
+    stage.at(1_000, Event::Quiet { at: 1_000 });
     stage.at(30_000, written("p1", Kind::Plain));
     stage.at(30_000, Event::RoundEnded { round: 1 });
     stage.until(200_000);
@@ -221,8 +221,8 @@ fn a_long_silence_starts_a_round_after_40_or_90_seconds() {
 fn choosing_not_to_speak_doubles_the_interval_up_to_five_minutes_and_speaking_resets_it() {
     // 安静了很久开始的一轮都一句话不出：40 → 80 → 160 → 300（封顶）→ 300 秒。
     let mut stage = Stage::new(7);
-    stage.at(0, Event::Onset);
-    stage.at(1_000, Event::Quiet);
+    stage.at(0, Event::Onset { at: 0 });
+    stage.at(1_000, Event::Quiet { at: 1_000 });
     let mut ends = Vec::new();
     for round in 1..=5 {
         let (at, start) = next_start(&mut stage);
@@ -260,8 +260,8 @@ fn speaking_to_the_ai_during_a_round_merges_into_it() {
     let mut stage = Stage::new(8).player();
     stage.at(0, to_ai("l1", 0));
     stage.at(100, sentence(1, 1, 5_000));
-    stage.at(1_000, Event::Onset);
-    stage.at(1_300, Event::Quiet);
+    stage.at(1_000, Event::Onset { at: 1_000 });
+    stage.at(1_300, Event::Quiet { at: 1_300 });
     stage.at(1_400, to_ai("l2", 1_300));
     assert_eq!(
         stage.find(|action| matches!(action, Action::Merge { .. })),
@@ -291,8 +291,8 @@ fn speaking_to_the_ai_during_a_round_merges_into_it() {
 /// 甲在 0 到 1000 毫秒说了一句话（没有判断出对谁说），之后没有别的声音：交回舞台。人声结束在 1000，静够在 2500。
 fn spoke_once() -> Stage {
     let mut stage = Stage::new(9).player().backend(200, 1_000, 1);
-    stage.at(0, Event::Onset);
-    stage.at(1_000, Event::Quiet);
+    stage.at(0, Event::Onset { at: 0 });
+    stage.at(1_000, Event::Quiet { at: 1_000 });
     stage
 }
 
@@ -317,10 +317,10 @@ fn a_voice_that_starts_again_before_the_settle_time_restarts_the_wait() {
     let mut stage = spoke_once();
     stage.at(1_200, written("n1", Kind::Named));
     stage.until(1_999);
-    stage.at(2_000, Event::Onset);
+    stage.at(2_000, Event::Onset { at: 2_000 });
     stage.until(5_000);
     assert!(stage.starts().is_empty(), "人在说话：不开始");
-    stage.at(5_000, Event::Quiet);
+    stage.at(5_000, Event::Quiet { at: 5_000 });
     stage.until(6_499);
     assert!(stage.starts().is_empty(), "这一段说完才算起，没静够");
     stage.until(6_500);
@@ -336,8 +336,8 @@ fn the_paid_20_second_cap_overrides_a_hot_chat_but_not_the_settle_time() {
     let mut stage = Stage::new(2).player().backend(200, 1_000, 1);
     chat(&mut stage, 0, 18_000, 3_000);
     stage.plan(1_000, paid("m1", &["阿青"]));
-    stage.plan(20_000, Event::Onset);
-    stage.plan(20_500, Event::Quiet);
+    stage.plan(20_000, Event::Onset { at: 20_000 });
+    stage.plan(20_500, Event::Quiet { at: 20_500 });
     stage.until(21_999);
     assert!(
         stage
@@ -373,8 +373,8 @@ fn text_rounds_start_at_once_when_there_never_was_a_voice() {
 #[test]
 fn speaking_to_the_ai_is_not_held_back_by_the_settle_time() {
     let mut stage = Stage::new(11).player().backend(200, 1_000, 1);
-    stage.at(0, Event::Onset);
-    stage.at(1_000, Event::Quiet);
+    stage.at(0, Event::Onset { at: 0 });
+    stage.at(1_000, Event::Quiet { at: 1_000 });
     stage.at(1_100, to_ai("l1", 1_000));
     assert_eq!(reasons(&stage), [(1_100, Reason::Addressed)]);
 }
@@ -383,9 +383,9 @@ fn speaking_to_the_ai_is_not_held_back_by_the_settle_time() {
 fn the_deadline_names_the_moment_the_voice_has_been_quiet_long_enough() {
     // 只差「静够」这一个条件：点名的文字等着，没有聊得正热，没有一轮在跑。
     let mut floor = Floor::new(FloorConfig::default(), 1);
-    floor.handle(0, Event::Onset);
+    floor.handle(0, Event::Onset { at: 0 });
     floor.handle(500, written("n1", Kind::Named));
-    floor.handle(1_000, Event::Quiet);
+    floor.handle(1_000, Event::Quiet { at: 1_000 });
     assert_eq!(
         floor.deadline(),
         Some(1_000 + FloorConfig::default().settle)
@@ -409,8 +409,8 @@ fn the_name_making_up_round_waits_for_the_voice_too() {
             .backend(200, 1_000, 2)
             .texts(&["谢谢老板", "破费了", "阿青", "嗯"]);
     stage.at(0, paid("m1", &["阿青"]));
-    stage.at(2_100, Event::Onset);
-    stage.at(2_500, Event::Quiet);
+    stage.at(2_100, Event::Onset { at: 2_100 });
+    stage.at(2_500, Event::Quiet { at: 2_500 });
     stage.until(3_999);
     assert_eq!(stage.starts().len(), 1);
     stage.until(4_000);

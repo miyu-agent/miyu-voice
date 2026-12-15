@@ -1,0 +1,12 @@
+// AI 在说的时候进来「嗯」（200 毫秒）、停 300 毫秒、再接着连续说（施工 LV-6）：停着的时候不算，在攒够 800 毫秒（默认的
+// cut_after）人声的那一刻（开口后 1100 毫秒）打断；说完以后回这个人。
+// 跑法：script hum.jsonl --auto 300,2500,2 --text（后端一轮出两句、每句 2.5 秒，播放自动扮演）
+// real 是人声真实的时刻，at 是消息到场控的时刻：开口晚 300、停顿晚 200、接着说晚 300、结束晚 600 毫秒。
+{"at": 300, "event": "onset", "real": 0}
+{"at": 2400, "event": "quiet", "real": 1800}
+{"at": 2500, "event": "judged", "speaker": "甲", "to": "ai", "line": "甲-1", "end": 1800}
+{"at": 3800, "event": "onset", "real": 3500}
+{"at": 3900, "event": "pause", "real": 3700}
+{"at": 4300, "event": "resume", "real": 4000}
+{"at": 6600, "event": "quiet", "real": 6000}
+{"at": 6700, "event": "judged", "speaker": "甲", "to": "ai", "line": "甲-2", "end": 6000}

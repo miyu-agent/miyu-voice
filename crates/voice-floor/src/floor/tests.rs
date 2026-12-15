@@ -10,11 +10,11 @@ use crate::{
 /// 一份把几种事情都用上的剧本，交回所有动作。
 fn script(seed: u64) -> Vec<(u64, Action)> {
     let mut stage = Stage::new(seed).player().backend(300, 1_500, 3);
-    stage.at(0, Event::Onset);
-    stage.at(800, Event::Quiet);
+    stage.at(0, Event::Onset { at: 0 });
+    stage.at(800, Event::Quiet { at: 800 });
     stage.at(900, to_ai("l1", 800));
-    stage.at(2_000, Event::Onset);
-    stage.at(3_500, Event::Quiet);
+    stage.at(2_000, Event::Onset { at: 2_000 });
+    stage.at(3_500, Event::Quiet { at: 3_500 });
     stage.at(3_600, to_ai("l2", 3_500));
     stage.at(4_000, written("p1", Kind::Plain));
     stage.at(4_500, paid("m1", &["阿青"]));
@@ -81,7 +81,7 @@ fn every_start_and_every_stop_is_noted_with_a_reason() {
 fn ten_thousand_posts_and_sentences_stay_within_the_limits() {
     let mut floor = Floor::new(FloorConfig::default(), 1);
     // 一直有人在说：什么都开始不了，全都留着。
-    floor.handle(0, Event::Onset);
+    floor.handle(0, Event::Onset { at: 0 });
     for index in 0..10_000_u64 {
         let id = format!("{index}");
         floor.handle(1, written(&id, Kind::Plain));
@@ -147,16 +147,16 @@ fn the_deadline_is_always_later_than_now_and_nothing_due_is_left_behind() {
     // 什么都不做（到了时候的事都在这一次处理完了）。
     let mut floor = Floor::new(FloorConfig::default(), 3);
     let mut script: Vec<(u64, Event)> = vec![
-        (0, Event::Onset),
-        (900, Event::Quiet),
+        (0, Event::Onset { at: 0 }),
+        (900, Event::Quiet { at: 900 }),
         (1_000, to_ai("l1", 900)),
         (1_100, sentence(1, 1, 1_500)),
         (1_150, sentence(1, 2, 1_500)),
         // 这一轮后端一直不报结束：超时的那一刻要连着做三件事（超时、收尾、开始等着的付费文字那一轮）。
         (1_300, written("p1", Kind::Plain)),
         (1_400, paid("m1", &["阿青"])),
-        (2_000, Event::Onset),
-        (2_500, Event::Quiet),
+        (2_000, Event::Onset { at: 2_000 }),
+        (2_500, Event::Quiet { at: 2_500 }),
     ];
     script.sort_by_key(|(at, _)| *at);
     let mut events = script.into_iter().peekable();
@@ -188,9 +188,9 @@ fn the_deadline_is_always_later_than_now_and_nothing_due_is_left_behind() {
 fn the_five_states_show_up_in_order() {
     let mut stage = Stage::new(4).player();
     assert_eq!(stage.floor.state(), State::Quiet);
-    stage.at(0, Event::Onset);
+    stage.at(0, Event::Onset { at: 0 });
     assert_eq!(stage.floor.state(), State::Human);
-    stage.at(1_000, Event::Quiet);
+    stage.at(1_000, Event::Quiet { at: 1_000 });
     stage.at(1_100, to_ai("l1", 1_000));
     assert_eq!(stage.floor.state(), State::Preparing);
     stage.at(1_200, sentence(1, 1, 1_000));

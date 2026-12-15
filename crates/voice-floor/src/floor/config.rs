@@ -45,7 +45,8 @@ pub struct FloorConfig {
     pub long_round: u64,
     /// 上一轮说得长时：2000 到 4000 毫秒。
     pub after_long: Span,
-    /// 人声从开口算起持续到多久就停下、打断：700 毫秒。
+    /// 这一次人声区间里攒够多少毫秒的人声就停下、打断（停着的时候不算）：800 毫秒（2026-12-15 定，施工 LV-6；LV-3 到 LV-6
+    /// 第一轮是 700 毫秒，容不下 Silero 拖长了约 0.18 秒的半秒左右的一声）。
     pub cut_after: u64,
     /// 正在播的这一句剩下不到多久就让它播完：500 毫秒。
     pub nearly_done: u64,
@@ -90,7 +91,7 @@ impl Default for FloorConfig {
                 min: 2_000,
                 max: 4_000,
             },
-            cut_after: 700,
+            cut_after: 800,
             nearly_done: 500,
             hold_voice: 8_000,
             expire: 8_000,

@@ -80,6 +80,8 @@ pub struct Line {
     pub text: String,
     /// 对谁说的。
     pub to: To,
+    /// 认人的把握程度（施工 LV-6）：「可能」的，头脑写说话人时可以标出来。
+    pub confidence: Confidence,
 }
 
 /// 听到了哪里：打断一轮时交给头脑。
@@ -203,15 +205,32 @@ pub enum Control {
     Hush,
 }
 
-/// 交给 [`crate::Heart::step`] 的消息。时间不在消息里，由 `step` 的参数交进来。
+/// 交给 [`crate::Heart::step`] 的消息。消息到的时间由 `step` 的参数交进来；听的四种另带人声真实的时刻 `at`（毫秒，和
+/// `step` 的时间同一个钟、同一个起点，施工 LV-6），比 `step` 的时间还晚的当成那个时间。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
     /// 听：有人开口了。
-    Onset,
+    Onset {
+        /// 人声真实开口的时刻。
+        at: u64,
+    },
     /// 听：一个单人片段。
     Piece(Piece),
+    /// 听：人声停了一下。
+    Pause {
+        /// 人声真正停下的时刻。
+        at: u64,
+    },
+    /// 听：停了一下以后又接着说了。
+    Resume {
+        /// 人声真正接上的时刻。
+        at: u64,
+    },
     /// 听：这个人声区间结束了。
-    Quiet,
+    Quiet {
+        /// 人声真实结束的时刻。
+        at: u64,
+    },
     /// 认出来的字：`piece` 是 [`crate::Job::Recognize`] 里的编号。
     Transcribed {
         /// 哪一段。

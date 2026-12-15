@@ -1,7 +1,8 @@
 //! 持续监听的「听」（施工 LV-1、LV-2）：把 16 kHz 单声道的声音切成一段段单人的片段，认出每段是谁说的。
 //!
 //! 输入是 `f32` 帧，一次交多少都可以，来源由调用者决定（麦克风、文件）；库本身不打开任何设备。输出是一串 [`Event`]：
-//! 有人开口（[`Event::Onset`]）、一个单人片段（[`Event::Piece`]）、这个人声区间结束（[`Event::Quiet`]）。
+//! 有人开口（[`Event::Onset`]）、一个单人片段（[`Event::Piece`]）、人声停了一下和又接着说（[`Event::Pause`]、
+//! [`Event::Resume`]，施工 LV-6）、这个人声区间结束（[`Event::Quiet`]）。
 //!
 //! 做法：人声检测（[`Vad`]）只用来判断「现在有没有人在说话」；人声区间里每 0.5 秒取最近 1.5 秒的声音提取一次声纹
 //! （[`Embedder`]），和花名册（[`Roster`]）里的每个人比余弦相似度；区间按 0.5 秒分成小片，每个小片由盖住它的那几个窗
@@ -49,6 +50,19 @@ pub trait Vad {
     /// 头一次报「不说了」时，真正说完的地方比刚交的那一块的开头还早多少个采样。
     fn lag(&self) -> usize {
         0
+    }
+    /// 交完刚才那一块以后，这一刻是不是有人声（施工 LV-6）。和 [`Vad::speaking`] 的区别是只要静了很短的一会儿（真后端是
+    /// 0.1 秒）就报「没有」：库据此报 [`Event::Pause`]、[`Event::Resume`]。默认交回 [`Vad::speaking`]（不报停顿）。
+    fn voiced(&self) -> bool {
+        self.speaking()
+    }
+    /// [`Vad::voiced`] 头一次报「没有」时，人声真正停下的地方比刚交的那一块的开头早多少个采样。默认交回 [`Vad::lag`]。
+    fn pause_lag(&self) -> usize {
+        self.lag()
+    }
+    /// [`Vad::voiced`] 重新报「有」时，人声真正接上的地方比刚交的那一块的开头早多少个采样。默认交回 [`Vad::lead`]。
+    fn resume_lead(&self) -> usize {
+        self.lead()
     }
 }
 
@@ -111,6 +125,11 @@ impl fmt::Debug for Piece {
 }
 
 /// 听到了什么。
+///
+/// 一个人声区间里事件的先后（施工 LV-6）：[`Event::Onset`]，然后 [`Event::Pause`]、[`Event::Resume`] 交替出现零次或者多次，
+/// 可以停在 [`Event::Pause`] 上，最后是 [`Event::Quiet`]；[`Event::Piece`] 夹在中间任何地方。不到 [`Config::onset`] 就结束的
+/// 区间没有 [`Event::Onset`]，也没有停顿，只有片段和 [`Event::Quiet`]。同一个区间里每个事件的 `at` 不小于上一个事件的
+/// `at`，不大于报它时的位置（[`Hearer::position`]）。区间到了 [`Config::max_talk`] 被强制切开时不另报开口，接着算同一个区间。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// 有人开口了：人声连续 [`Config::onset`]。一个人声区间只报一次。`at` 是区间开始的采样位置。
@@ -120,6 +139,16 @@ pub enum Event {
     },
     /// 一个单人片段。
     Piece(Piece),
+    /// 人声停了一下（[`Vad::voiced`] 报「没有」，区间还没有结束）。只在报过 [`Event::Onset`] 的区间里报。
+    Pause {
+        /// 扣掉滞后以后，人声真正停下的采样位置。
+        at: u64,
+    },
+    /// 停了一下以后人声又接着说了。只跟在 [`Event::Pause`] 后面。
+    Resume {
+        /// 扣掉滞后以后，人声真正接上的采样位置。
+        at: u64,
+    },
     /// 这个人声区间结束了。`at` 是区间结束的采样位置。
     Quiet {
         /// 区间结束的采样位置。

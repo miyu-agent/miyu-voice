@@ -1,42 +1,43 @@
 // 人在对观众说话（判断都是「不确定」或者「对文字参与者」），其间文字参与者来了 15 条普通的、1 条付费的。
 // 跑法：script audience.jsonl --auto 800,2500,2 --text
-{"at": 0, "event": "onset"}
+// 开口、结束的 real 是人声真实的时刻，at 是消息到场控的时刻：开口晚 300、结束晚 600 毫秒（试用包里人声检测的滞后），判断跟着晚 600（施工 LV-6）。
+{"at": 300, "event": "onset", "real": 0}
 {"at": 2000, "event": "written", "id": "w1", "from": "观众一", "text": "晚上好", "kind": "plain"}
 {"at": 4000, "event": "written", "id": "w2", "from": "观众二", "text": "这是什么游戏", "kind": "plain"}
 {"at": 5500, "event": "written", "id": "w3", "from": "观众三", "text": "来了来了", "kind": "plain"}
-{"at": 6000, "event": "quiet"}
-{"at": 6300, "event": "judged", "speaker": "甲", "to": "unsure", "line": "甲-1", "end": 6000}
-{"at": 7000, "event": "onset"}
+{"at": 6600, "event": "quiet", "real": 6000}
+{"at": 6900, "event": "judged", "speaker": "甲", "to": "unsure", "line": "甲-1", "end": 6000}
+{"at": 7300, "event": "onset", "real": 7000}
 {"at": 9000, "event": "written", "id": "w4", "from": "观众四", "text": "画质好清楚", "kind": "plain"}
 {"at": 11000, "event": "written", "id": "w5", "from": "观众一", "text": "这是什么游戏", "kind": "plain"}
-{"at": 12000, "event": "quiet"}
-{"at": 12300, "event": "judged", "speaker": "甲", "to": "post", "post": "w2", "from": "观众二", "line": "甲-2", "end": 12000}
-{"at": 12800, "event": "onset"}
+{"at": 12600, "event": "quiet", "real": 12000}
+{"at": 12900, "event": "judged", "speaker": "甲", "to": "post", "post": "w2", "from": "观众二", "line": "甲-2", "end": 12000}
+{"at": 13100, "event": "onset", "real": 12800}
 {"at": 15000, "event": "written", "id": "w6", "from": "观众五", "text": "哈哈哈", "kind": "plain"}
 {"at": 18000, "event": "written", "id": "w7", "from": "观众二", "text": "多少钱", "kind": "plain"}
-{"at": 20000, "event": "quiet"}
-{"at": 20300, "event": "judged", "speaker": "甲", "to": "unsure", "line": "甲-3", "end": 20000}
-{"at": 21000, "event": "onset"}
+{"at": 20600, "event": "quiet", "real": 20000}
+{"at": 20900, "event": "judged", "speaker": "甲", "to": "unsure", "line": "甲-3", "end": 20000}
+{"at": 21300, "event": "onset", "real": 21000}
 {"at": 23000, "event": "written", "id": "w8", "from": "观众六", "text": "声音好听", "kind": "plain"}
 {"at": 24000, "event": "written", "id": "w9", "from": "观众三", "text": "第一次来", "kind": "plain"}
-{"at": 26000, "event": "quiet"}
-{"at": 26300, "event": "judged", "speaker": "甲", "to": "post", "post": "w7", "from": "观众二", "line": "甲-4", "end": 26000}
+{"at": 26600, "event": "quiet", "real": 26000}
+{"at": 26900, "event": "judged", "speaker": "甲", "to": "post", "post": "w7", "from": "观众二", "line": "甲-4", "end": 26000}
 {"at": 27000, "event": "written", "id": "m1", "from": "阿青", "text": "支持一下", "kind": "paid", "words": ["阿青"]}
-{"at": 29000, "event": "onset"}
+{"at": 29300, "event": "onset", "real": 29000}
 {"at": 31000, "event": "written", "id": "w10", "from": "观众七", "text": "前排", "kind": "plain"}
 {"at": 33000, "event": "written", "id": "w11", "from": "观众一", "text": "下一关呢", "kind": "plain"}
-{"at": 35000, "event": "quiet"}
-{"at": 35300, "event": "judged", "speaker": "甲", "to": "unsure", "line": "甲-5", "end": 35000}
-{"at": 36000, "event": "onset"}
+{"at": 35600, "event": "quiet", "real": 35000}
+{"at": 35900, "event": "judged", "speaker": "甲", "to": "unsure", "line": "甲-5", "end": 35000}
+{"at": 36300, "event": "onset", "real": 36000}
 {"at": 40000, "event": "written", "id": "w12", "from": "观众八", "text": "好难啊", "kind": "plain"}
-{"at": 44000, "event": "quiet"}
-{"at": 44300, "event": "judged", "speaker": "甲", "to": "post", "post": "w11", "from": "观众一", "line": "甲-6", "end": 44000}
-{"at": 45000, "event": "onset"}
+{"at": 44600, "event": "quiet", "real": 44000}
+{"at": 44900, "event": "judged", "speaker": "甲", "to": "post", "post": "w11", "from": "观众一", "line": "甲-6", "end": 44000}
+{"at": 45300, "event": "onset", "real": 45000}
 {"at": 47000, "event": "written", "id": "w13", "from": "观众四", "text": "加油", "kind": "plain"}
-{"at": 50000, "event": "quiet"}
-{"at": 50300, "event": "judged", "speaker": "甲", "to": "unsure", "line": "甲-7", "end": 50000}
+{"at": 50600, "event": "quiet", "real": 50000}
+{"at": 50900, "event": "judged", "speaker": "甲", "to": "unsure", "line": "甲-7", "end": 50000}
 {"at": 55000, "event": "written", "id": "w14", "from": "观众五", "text": "人去哪了", "kind": "plain"}
 {"at": 60000, "event": "written", "id": "w15", "from": "观众六", "text": "还在吗", "kind": "plain"}
-{"at": 70000, "event": "onset"}
-{"at": 76000, "event": "quiet"}
-{"at": 76300, "event": "judged", "speaker": "甲", "to": "unsure", "line": "甲-8", "end": 76000}
+{"at": 70300, "event": "onset", "real": 70000}
+{"at": 76600, "event": "quiet", "real": 76000}
+{"at": 76900, "event": "judged", "speaker": "甲", "to": "unsure", "line": "甲-8", "end": 76000}

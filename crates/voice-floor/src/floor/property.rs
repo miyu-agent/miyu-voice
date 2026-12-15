@@ -6,13 +6,19 @@
 //! - 有人在说话、或者上一句还在播时不交「播这一句」。
 //! - 每一轮都会收尾（结束或者被打断），不会卡住：离和它有关的最后一个事件不超过 80 秒。
 //! - `deadline()` 总是晚于现在。
+//! - 每一次因为人声打断（停下、让它播完）的时候，这一次人声区间里攒的人声不少于 800 毫秒（施工 LV-6，默认的
+//!   `cut_after`）。
+//!
+//! 听的事件照真的样子来（施工 LV-6）：开口、停顿、接着说、结束都比人声真实的时刻晚到一会儿，带着真实的时刻；人声中间
+//! 随机停几下；偶尔带的时刻比到的时刻还晚一点（采样换算的误差，场控要夹住）。
+
+mod check;
 
 use std::collections::BTreeMap;
 
 use super::rng::Rng;
-use crate::{
-    Action, Event, Floor, FloorConfig, Judged, Kind, Mode, Reason, Sentence, To, What, Written,
-};
+use crate::{Action, Event, Floor, FloorConfig, Judged, Kind, Mode, Sentence, To, Written};
+use check::{check, check_rounds};
 
 /// 排着的事件的位置：时间和先后。
 type Key = (u64, u64);
@@ -83,9 +89,8 @@ impl World {
                         continue;
                     }
                     let length = self.range(100, 12_000);
-                    self.schedule(at, Event::Onset);
-                    self.schedule(at + length, Event::Quiet);
-                    voice_free = at + length + 1;
+                    let quiet = self.voice(at, at + length);
+                    voice_free = quiet + 1;
                     line += 1;
                     let to = match self.range(0, 9) {
                         0..=3 => To::Ai,
@@ -103,7 +108,7 @@ impl World {
                         line: format!("l{line}"),
                         end: at + length,
                     });
-                    self.schedule(at + length + delay, judged);
+                    self.schedule(quiet + delay, judged);
                 }
                 45..=79 => {
                     let kind = match self.range(0, 9) {
@@ -140,7 +145,14 @@ impl World {
                     // 不合常理的后端、播放事件。
                     let round = self.range(0, 6);
                     let id = self.range(0, 30);
-                    let event = match self.range(0, 6) {
+                    let event = match self.range(0, 8) {
+                        // 不合常理的停顿、接着说（没有开口、停着又停、没停又接着说都可能）。
+                        7 => Event::Pause {
+                            at: at.saturating_sub(self.range(0, 500)),
+                        },
+                        8 => Event::Resume {
+                            at: at.saturating_sub(self.range(0, 500)),
+                        },
                         0 => Event::RoundStarted { round },
                         // 编号和后端真出的句子不重（检查时按编号找它属于哪一轮）。
                         1 => Event::Sentence(Sentence {
@@ -161,13 +173,44 @@ impl World {
         }
     }
 
+    /// 一段人声，真实的起止是 `start`、`end`：开口晚到 0～400 毫秒，中间随机停几下（停顿晚到 150～300、接着说晚到
+    /// 250～400），结束晚到 0～800；偶尔开口带的时刻比到的时刻晚一点。交回结束到的时刻。
+    fn voice(&mut self, start: u64, end: u64) -> u64 {
+        let told = start + self.range(0, 400);
+        let onset = if self.chance(5) {
+            told + self.range(1, 30)
+        } else {
+            start
+        };
+        self.schedule(told, Event::Onset { at: onset });
+        let mut arrived = told;
+        let mut from = start;
+        while self.chance(40) {
+            let stop = from + self.range(100, 3_000);
+            let back = stop + self.range(100, 1_500);
+            if back + 100 >= end {
+                break;
+            }
+            let paused = (stop + self.range(150, 300)).max(arrived);
+            let resumed = (back + self.range(250, 400)).max(paused);
+            self.schedule(paused, Event::Pause { at: stop });
+            self.schedule(resumed, Event::Resume { at: back });
+            (arrived, from) = (resumed, back);
+        }
+        let quiet = (end + self.range(0, 800)).max(arrived);
+        self.schedule(quiet, Event::Quiet { at: end });
+        quiet
+    }
+
     /// 推到 `until`。
     fn run(&mut self, until: u64) {
         loop {
             let next_event = self.scheduled.keys().next().map(|(at, _)| *at);
             let next_tick = self.floor.deadline();
+            // 同一刻到点的先交「到点了」：场控本来就先处理到了时候的事、再处理事件（`handle` 里先推一步），这样记录里的先后
+            // 和场控做的先后一致，检查才不会把「到点播的一句」算到同一刻来的开口后面（施工 LV-6 量出来的，seed 30）。
             let (at, event) = match (next_event, next_tick) {
-                (Some(event), tick) if event <= until && tick.is_none_or(|tick| event <= tick) => {
+                (Some(event), tick) if event <= until && tick.is_none_or(|tick| event < tick) => {
                     let Some(((at, _), event)) = self.scheduled.pop_first() else {
                         break;
                     };
@@ -285,184 +328,6 @@ impl World {
         }
         self.round_keys.insert(round, keys);
     }
-}
-
-/// 按事件和动作的记录核对间隔表和不插话；交回违反的地方。
-fn check(record: &[(u64, Item)]) -> Vec<String> {
-    let mut problems = Vec::new();
-    let mut voice = false;
-    let mut voice_end: Option<u64> = None;
-    let mut sentence_round: BTreeMap<u64, u64> = BTreeMap::new();
-    let mut to_person: BTreeMap<u64, bool> = BTreeMap::new();
-    let mut spoken: BTreeMap<u64, u64> = BTreeMap::new();
-    // 正在播：编号、轮、开始的时间。
-    let mut playing: Option<(u64, u64, u64)> = None;
-    // AI 上一个声音结束：时间、轮。
-    let mut ai_end: Option<(u64, u64)> = None;
-    for (at, item) in record {
-        let at = *at;
-        match item {
-            Item::In(Event::Onset) => voice = true,
-            Item::In(Event::Quiet) => {
-                voice = false;
-                voice_end = Some(at);
-            }
-            Item::In(Event::Sentence(sentence)) => {
-                sentence_round.entry(sentence.id).or_insert(sentence.round);
-            }
-            Item::In(Event::PlayStarted { id }) => {
-                if let Some(current) = playing.as_mut()
-                    && current.0 == *id
-                    && current.2 <= at
-                {
-                    current.2 = at;
-                }
-            }
-            Item::In(Event::PlayEnded { id } | Event::PlayStopped { id, .. }) => {
-                if playing.is_some_and(|(current, _, _)| current == *id) {
-                    end_playing(&mut playing, at, &mut ai_end, &mut spoken);
-                }
-            }
-            Item::Out(Action::Start(start)) => {
-                to_person.insert(start.round, start.reason == Reason::Addressed);
-                // 由文字引起的轮（含补上名字的）要等人声静够 1500 毫秒。
-                let by_text = matches!(
-                    start.reason,
-                    Reason::Paid | Reason::Named | Reason::Plain | Reason::Thanks
-                );
-                if by_text
-                    && let Some(end) = voice_end
-                    && at < end + 1_500
-                {
-                    problems.push(format!(
-                        "{at}: {:?} round only {} ms after a voice",
-                        start.reason,
-                        at - end
-                    ));
-                }
-            }
-            Item::Out(Action::Merge { round, .. }) => {
-                to_person.insert(*round, true);
-            }
-            Item::Out(Action::Stop) => end_playing(&mut playing, at, &mut ai_end, &mut spoken),
-            Item::Out(Action::Log(note))
-                if note.why == crate::Why::Odd(crate::Odd::PlayTimeout) =>
-            {
-                end_playing(&mut playing, at, &mut ai_end, &mut spoken);
-            }
-            Item::Out(Action::Play { id }) => {
-                let round = sentence_round.get(id).copied().unwrap_or(u64::MAX);
-                if voice {
-                    problems.push(format!("{at}: played {id} while someone was speaking"));
-                }
-                if playing.is_some() {
-                    problems.push(format!("{at}: played {id} while another was playing"));
-                }
-                let same = ai_end.is_some_and(|(_, previous)| previous == round);
-                if !same {
-                    let replying = to_person.get(&round).copied().unwrap_or(false);
-                    let ai_at = ai_end.map(|(end, _)| end);
-                    match voice_end {
-                        Some(end) if replying && ai_at.is_none_or(|ai| end >= ai) => {
-                            if at < end + 200 {
-                                problems
-                                    .push(format!("{at}: {id} only {} ms after a voice", at - end));
-                            }
-                        }
-                        _ => {
-                            let from = voice_end.max(ai_at);
-                            let long = ai_end.is_some_and(|(_, previous)| {
-                                spoken.get(&previous).copied().unwrap_or(0) >= 15_000
-                            });
-                            let need = if long { 2_000 } else { 1_000 };
-                            if let Some(from) = from
-                                && at < from + need
-                            {
-                                problems.push(format!(
-                                    "{at}: {id} only {} ms after the last sound (need {need})",
-                                    at - from
-                                ));
-                            }
-                        }
-                    }
-                }
-                playing = Some((*id, round, at));
-            }
-            _ => {}
-        }
-    }
-    problems
-}
-
-/// 正在播的那一句到头了：记下这一轮说了多久、AI 的声音什么时候结束。
-fn end_playing(
-    playing: &mut Option<(u64, u64, u64)>,
-    at: u64,
-    ai_end: &mut Option<(u64, u64)>,
-    spoken: &mut BTreeMap<u64, u64>,
-) {
-    if let Some((_, round, started)) = playing.take() {
-        *spoken.entry(round).or_insert(0) += at.saturating_sub(started);
-        *ai_end = Some((at, round));
-    }
-}
-
-/// 每一轮都收尾了，并且离和它有关的最后一个事件不超过 80 秒；只看 `before` 以前开始的。
-fn check_rounds(record: &[(u64, Item)], before: u64) -> Vec<String> {
-    let mut problems = Vec::new();
-    let mut sentence_round: BTreeMap<u64, u64> = BTreeMap::new();
-    let mut last: BTreeMap<u64, u64> = BTreeMap::new();
-    let mut closed: BTreeMap<u64, u64> = BTreeMap::new();
-    for (at, item) in record {
-        let touch = match item {
-            Item::Out(Action::Start(start)) => Some(start.round),
-            Item::In(Event::Sentence(sentence)) => {
-                sentence_round.entry(sentence.id).or_insert(sentence.round);
-                Some(sentence.round)
-            }
-            Item::In(
-                Event::RoundStarted { round }
-                | Event::ToolStarted { round }
-                | Event::ToolReturned { round }
-                | Event::RoundEnded { round },
-            ) => Some(*round),
-            Item::In(
-                Event::PlayStarted { id } | Event::PlayEnded { id } | Event::PlayStopped { id, .. },
-            )
-            | Item::Out(Action::Play { id }) => sentence_round.get(id).copied(),
-            Item::Out(Action::Interrupt { round, .. }) => {
-                closed.entry(*round).or_insert(*at);
-                None
-            }
-            Item::Out(Action::Log(note)) => {
-                if let What::Finish(round) = note.what {
-                    closed.entry(round).or_insert(*at);
-                }
-                None
-            }
-            _ => None,
-        };
-        if let Some(round) = touch
-            && last.contains_key(&round) | matches!(item, Item::Out(Action::Start(_)))
-            && !closed.contains_key(&round)
-        {
-            last.insert(round, *at);
-        }
-    }
-    for (round, at) in &last {
-        match closed.get(round) {
-            Some(end) if end - at <= 80_000 => {}
-            Some(end) => problems.push(format!(
-                "round {round} closed {} ms after its last event",
-                end - at
-            )),
-            None if *at < before => {
-                problems.push(format!("round {round} never closed (last event at {at})"));
-            }
-            None => {}
-        }
-    }
-    problems
 }
 
 #[test]

@@ -1,5 +1,7 @@
-//! 压低和打断：人声开口、结束，700 毫秒停下，剩下不到 500 毫秒让它播完，准备时人声超过 8 秒句子过期，「让它停」，
-//! 「对它说」的开和关。
+//! 压低和打断：人声开口、停一下、接着说、结束；这一次人声区间里攒够 `cut_after`（默认 800 毫秒）的人声就停下（停着的时候不算，施工 LV-6），
+//! 剩下不到 500 毫秒让它播完，准备时人声超过 8 秒句子过期，「让它停」，「对它说」的开和关。
+//!
+//! 听的事件带人声真实的时刻（调用者已经把晚于现在的夹到现在）：攒的人声和人声结束的时刻都照它算，不照事件到的时刻。
 
 use super::{Floor, Voice, note};
 use crate::{Action, Previous, Reached, What, Why};
@@ -7,7 +9,7 @@ use crate::{Action, Previous, Reached, What, Why};
 /// 为什么打断这一轮。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Cause {
-    /// 人声持续到了 700 毫秒：带着持续了多久。
+    /// 这一次人声区间里攒够了 `cut_after` 的人声：带着攒了多少。
     Voice(u64),
     /// 「让它停」。
     Hush,
@@ -16,14 +18,17 @@ pub(super) enum Cause {
 }
 
 impl Floor {
-    /// 有人开口了：AI 正在播就压低音量，不停。
-    pub(super) fn onset(&mut self, now: u64, out: &mut Vec<Action>) {
+    /// 有人开口了（`at` 是真实开口的时刻）：AI 正在播就压低音量，不停。
+    pub(super) fn onset(&mut self, at: u64, out: &mut Vec<Action>) {
         if self.voice.is_some() {
             note(out, What::Ignore, Why::Odd(crate::Odd::DoubleOnset), 0);
             return;
         }
         self.voice = Some(Voice {
-            onset: now,
+            onset: at,
+            heard: 0,
+            since: Some(at),
+            last: at,
             decided: false,
             held: false,
         });
@@ -34,9 +39,57 @@ impl Floor {
         }
     }
 
-    /// 人声结束了：压低着的恢复音量。没有开口就来的结束也记下人声结束的时间（宁可多等一会儿）。
-    pub(super) fn quiet(&mut self, now: u64, out: &mut Vec<Action>) {
-        self.voice_end = Some(now);
+    /// 人声停了一下：这一截攒进去，停着的时候不到点。音量不恢复。
+    pub(super) fn pause(&mut self, at: u64, out: &mut Vec<Action>) {
+        let Some(voice) = self.voice.as_mut() else {
+            note(
+                out,
+                What::Ignore,
+                Why::Odd(crate::Odd::PauseWithoutOnset),
+                0,
+            );
+            return;
+        };
+        let Some(since) = voice.since else {
+            note(out, What::Ignore, Why::Odd(crate::Odd::DoublePause), 0);
+            return;
+        };
+        let at = at.max(voice.last);
+        voice.heard = voice.heard.saturating_add(at.saturating_sub(since));
+        voice.since = None;
+        voice.last = at;
+    }
+
+    /// 停了一下以后又接着说了：从 `at` 起算新的一截。
+    pub(super) fn resume(&mut self, at: u64, out: &mut Vec<Action>) {
+        let Some(voice) = self.voice.as_mut() else {
+            note(
+                out,
+                What::Ignore,
+                Why::Odd(crate::Odd::ResumeWithoutOnset),
+                0,
+            );
+            return;
+        };
+        if voice.since.is_some() {
+            note(
+                out,
+                What::Ignore,
+                Why::Odd(crate::Odd::ResumeWithoutPause),
+                0,
+            );
+            return;
+        }
+        let at = at.max(voice.last);
+        voice.since = Some(at);
+        voice.last = at;
+    }
+
+    /// 人声结束了（`at` 是真实结束的时刻）：压低着的恢复音量。人声结束的时刻记 `at`（不早于这个区间里收到过的时刻，也不早于
+    /// 上一次记的），各种间隔从它算。没有开口就来的结束也记下（宁可多等一会儿）。
+    pub(super) fn quiet(&mut self, at: u64, out: &mut Vec<Action>) {
+        let end = self.voice.map_or(at, |voice| at.max(voice.last));
+        self.voice_end = Some(self.voice_end.map_or(end, |before| before.max(end)));
         let Some(voice) = self.voice.take() else {
             note(
                 out,
@@ -53,7 +106,7 @@ impl Floor {
                 out,
                 What::Unduck,
                 Why::VoiceEnded,
-                now.saturating_sub(voice.onset),
+                end.saturating_sub(voice.onset),
             );
         }
     }
@@ -68,19 +121,20 @@ impl Floor {
             .is_some_and(|round| round.played > 0 && !round.working)
     }
 
-    /// 人声到了 700 毫秒、8 秒的时候各看一次。
+    /// 攒够 `cut_after` 人声的时候（停着的时候不到点）、开口 8 秒的时候各看一次。
     pub(super) fn watch_voice(&mut self, now: u64, out: &mut Vec<Action>) -> bool {
         let Some(voice) = self.voice else {
             return false;
         };
         let lasted = now.saturating_sub(voice.onset);
-        if !voice.decided && lasted >= self.config.cut_after {
+        let heard = voice.heard(now);
+        if !voice.decided && voice.since.is_some() && heard >= self.config.cut_after {
             self.voice = Some(Voice {
                 decided: true,
                 ..voice
             });
             if self.ai_speaking() {
-                self.cut_off(now, Cause::Voice(lasted), out);
+                self.cut_off(now, Cause::Voice(heard), out);
             }
             return true;
         }
@@ -103,11 +157,17 @@ impl Floor {
         false
     }
 
-    /// 人声的 700 毫秒、8 秒什么时候到（到了会有事做的才算）。
+    /// 攒够 `cut_after` 人声、开口 8 秒什么时候到（到了会有事做的才算）。攒够的时刻是「这一截的开始，加上还差多少」；停着的时候
+    /// 不到点。
     pub(super) fn voice_due(&self) -> Option<u64> {
         let voice = self.voice?;
-        let cut = (!voice.decided && self.ai_speaking())
-            .then(|| voice.onset.saturating_add(self.config.cut_after));
+        let cut = voice
+            .since
+            .filter(|_| !voice.decided && self.ai_speaking())
+            .map(|since| {
+                let left = self.config.cut_after.saturating_sub(voice.heard);
+                since.saturating_add(left)
+            });
         let hold = (!voice.held
             && self
                 .round

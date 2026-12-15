@@ -1,4 +1,4 @@
-//! 说这一头：一个字一个字来和整段来切出来的句子相同；没有可念的不合成；压低、恢复、700 毫秒打断和听到了哪里；
+//! 说这一头：一个字一个字来和整段来切出来的句子相同；没有可念的不合成；压低、恢复、800 毫秒打断和听到了哪里；
 //! 打断以后晚到的结果不出声；合成失败；头脑先说结束、句子后合成完也照先后播。
 
 use super::stage::{Call, Stage, named_config};
@@ -93,10 +93,10 @@ fn a_sentence_with_nothing_to_say_is_not_synthesized() {
     assert!(unsaid(&stage).is_empty());
 }
 
-/// 第四节第 2 条第 4 项：播第一句时有人开口又停：嘴收到的音量先是 0.25 再是 1.0。第二句播着时有人开口持续到 700 毫秒：
+/// 第四节第 2 条第 4 项：播第一句时有人开口又停：嘴收到的音量先是 0.25 再是 1.0。第二句播着时有人开口持续到 800 毫秒（默认的 `cut_after`）：
 /// 先问嘴播到哪里、再停，头脑收到打断：第一句完整，第二句按嘴说的播了一半（1000 / 2000），文字按字符取到一半。
 #[test]
-fn ducking_restoring_and_a_cut_at_700_ms_tell_the_brain_what_was_heard() {
+fn ducking_restoring_and_a_cut_at_800_ms_tell_the_brain_what_was_heard() {
     let mut stage = Stage::new(named_config());
     let round = begin(&mut stage);
     text(
@@ -110,8 +110,8 @@ fn ducking_restoring_and_a_cut_at_700_ms_tell_the_brain_what_was_heard() {
     stage.synth(1_300, Ok(2_000));
     stage.advance(1_700);
     let first = stage.plays()[0].0;
-    stage.at(first + 200, Msg::Onset);
-    stage.at(first + 500, Msg::Quiet);
+    stage.at(first + 200, Msg::Onset { at: first + 200 });
+    stage.at(first + 500, Msg::Quiet { at: first + 500 });
     let volumes = |stage: &Stage| {
         stage
             .calls()
@@ -125,10 +125,10 @@ fn ducking_restoring_and_a_cut_at_700_ms_tell_the_brain_what_was_heard() {
     assert_eq!(volumes(&stage), [0.25, 1.0]);
     stage.advance(first + 1_000);
     assert_eq!(stage.plays()[1], (first + 1_000, 2));
-    // 第二句播了 500 毫秒时有人开口；嘴说播到 1000 毫秒（场控自己按时间算是 1200）。
+    // 第二句播了 500 毫秒时有人开口；嘴说播到 1000 毫秒（场控自己按时间算是 1300）。
     *stage.position.lock().unwrap() = Some(1_000);
-    stage.at(first + 1_500, Msg::Onset);
-    stage.advance(first + 2_200);
+    stage.at(first + 1_500, Msg::Onset { at: first + 1_500 });
+    stage.advance(first + 2_300);
     let calls = stage.calls();
     let tail = &calls[calls.len() - 4..];
     assert_eq!(
@@ -147,10 +147,10 @@ fn ducking_restoring_and_a_cut_at_700_ms_tell_the_brain_what_was_heard() {
         ]
     );
     let stop_at = stage.timed()[calls.len() - 2].0;
-    assert_eq!(stop_at, first + 2_200);
+    assert_eq!(stop_at, first + 2_300);
     // 停下以后嘴晚报的「被停了」「播完了」都不交给场控，也不会再播。
     stage.at(first + 2_300, Msg::Mouth(Spoken::Ended { id: 2 }));
-    stage.at(first + 3_000, Msg::Quiet);
+    stage.at(first + 3_000, Msg::Quiet { at: first + 3_000 });
     stage.advance(first + 20_000);
     assert_eq!(stage.plays().len(), 2);
     assert!(stage.logged(|e| *e == Entry::Stale { what: Stale::Mouth }) >= 1);
@@ -314,7 +314,7 @@ fn sentences_synthesized_after_the_round_ended_still_play_in_order() {
 fn sentences_the_floor_drops_are_reported_unsaid() {
     let mut stage = Stage::new(named_config());
     let round = begin(&mut stage);
-    stage.at(1_150, Msg::Onset);
+    stage.at(1_150, Msg::Onset { at: 1_150 });
     text(&mut stage, 1_200, round, "第一句。第二句。");
     stage.think(1_250, Thought::Ended { round });
     stage.synth_all(1_300, 500);

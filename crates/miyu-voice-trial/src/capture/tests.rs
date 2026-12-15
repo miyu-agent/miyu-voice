@@ -44,3 +44,46 @@ fn only_16_khz_mono_is_fed() {
     assert!(check_format(b"not a wav at all").is_err());
     assert!(check_format(&header(1, 16_000)[..30]).is_err());
 }
+
+/// 施工 LV-6：看到记号以后，从下一块起把第二段叠进喂的声音里，只叠一次；放完的地方是静音。
+#[test]
+fn the_second_part_is_mixed_in_from_the_block_after_the_cue_and_only_once() {
+    use super::{BLOCK, Feeder, TestMic};
+    let mic = TestMic {
+        main: vec![0.1; BLOCK * 3],
+        after: Some((vec![0.2; BLOCK + 10], "cue".into())),
+    };
+    let mut feeder = Feeder::new(mic);
+    let level = |block: &[f32]| {
+        assert_eq!(block.len(), BLOCK);
+        (block[0], block[BLOCK - 1])
+    };
+    assert_eq!(level(&feeder.next_block()), (0.1, 0.1));
+    assert!(feeder.cue().is_some());
+    feeder.cued();
+    assert!(
+        feeder.cue().is_none(),
+        "the cue is looked at until it is seen"
+    );
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
+    let (head, tail) = level(&feeder.next_block());
+    assert!(close(head, 0.3) && close(tail, 0.3), "{head} {tail}");
+    // 第二段剩下的 10 个采样叠在喂的文件的最后一块上。
+    let block = feeder.next_block();
+    assert!(close(block[0], 0.3) && close(block[9], 0.3) && close(block[10], 0.1));
+    // 都完了是静音；再看到记号也不再叠。
+    assert_eq!(level(&feeder.next_block()), (0.0, 0.0));
+    feeder.cued();
+    assert_eq!(level(&feeder.next_block()), (0.0, 0.0));
+}
+
+/// 第二段和记号文件只设了一个：报错，不悄悄地喂。
+#[test]
+fn the_second_part_needs_both_variables() {
+    for (after, cue) in [(Some("a.wav"), None), (None, Some("cue"))] {
+        let error = super::TestMic::open("missing.wav", after, cue)
+            .err()
+            .unwrap();
+        assert!(error.contains("set both"), "{error}");
+    }
+}

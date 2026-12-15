@@ -9,6 +9,7 @@ use miyu_ext::{Core, Extension, FakeCore};
 use serde_json::{Map, Value, json};
 use voice_engine::{Brain, Heard, Line, Thought};
 use voice_floor::{Mode, Previous, Reason, Situation, Start, To};
+use voice_hear::Confidence;
 
 use super::{Desk, Shared, TalkBrain, Work};
 use crate::journal::Journal;
@@ -82,6 +83,7 @@ fn line(speaker: &str, text: &str) -> Line {
         end: 1000,
         text: text.to_string(),
         to: To::Ai,
+        confidence: Confidence::Sure,
     }
 }
 
@@ -286,4 +288,59 @@ fn a_full_queue_drops_instead_of_blocking() {
             .iter()
             .any(|entry| entry.contains("dropped"))
     );
+}
+
+/// 施工 LV-6：认人的把握是「可能」的，会话里名字后面加 `?`，身份不加；确定的、认不出的照旧。
+#[test]
+fn a_likely_speaker_is_written_with_a_question_mark_but_keeps_the_identity() {
+    let (core, client, _) = rig();
+    let (mut desk, _, _) = desk(&client);
+    desk.handle(Work::Open);
+    let likely = |speaker: &str, text: &str| Line {
+        confidence: Confidence::Likely,
+        ..line(speaker, text)
+    };
+    for (id, line) in [
+        ("L1", likely("阿青", "三点开会。")),
+        ("L2", likely("#2", "我也去。")),
+        ("L3", line("阿青", "好的。")),
+        (
+            "L4",
+            Line {
+                confidence: Confidence::Unsure,
+                ..line("?", "嗯。")
+            },
+        ),
+    ] {
+        desk.handle(Work::Record {
+            id: id.to_string(),
+            line,
+        });
+    }
+    desk.handle(Work::Start(start(1, Reason::Addressed, &["L1"])));
+    let got = calls(&core);
+    let sent: Vec<(Value, Value)> = got
+        .iter()
+        .filter(|(method, _)| method == "session.send")
+        .map(|(_, params)| {
+            (
+                params["venue"]["name"].clone(),
+                params["as"]["external"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            (json!("阿青?"), json!("talk:owner")),
+            (json!("#2?"), json!("talk:#2")),
+            (json!("阿青"), json!("talk:owner")),
+            (json!("?"), json!("talk:?")),
+        ]
+    );
+    let respond = got
+        .iter()
+        .find(|(method, _)| method == "session.respond")
+        .map(|(_, params)| params["tail"].clone());
+    assert_eq!(respond, Some(json!("阿青? just spoke to you.")));
 }

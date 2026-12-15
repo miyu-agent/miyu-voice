@@ -17,6 +17,10 @@ pub struct Options {
     pub floor: Option<String>,
     /// AI 的名字（可以写多个，可以不写）：按识别出来的文字兜底找有没有叫到。
     pub names: Vec<String>,
+    /// 第二个人声检测器静多久算停了一下（秒）；`None` 是不要第二个检测器。
+    pub pause: Option<f32>,
+    /// 先单独量两个人声检测器各要多少处理时间。
+    pub time_vad: bool,
 }
 
 pub fn parse(args: Vec<String>) -> Result<Options, String> {
@@ -33,6 +37,8 @@ pub fn parse(args: Vec<String>) -> Result<Options, String> {
         sets: Vec::new(),
         floor: None,
         names: Vec::new(),
+        pause: Some(voice_hear::sherpa::PAUSE),
+        time_vad: false,
     };
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -45,6 +51,15 @@ pub fn parse(args: Vec<String>) -> Result<Options, String> {
             "--floor" => options.floor = Some(value()?),
             "--name" => options.names.push(value()?),
             "--vad-silence" => options.vad_silence = number(&value()?)?,
+            "--pause" => {
+                let value = value()?;
+                options.pause = if value == "off" {
+                    None
+                } else {
+                    Some(number(&value)?)
+                };
+            }
+            "--time-vad" => options.time_vad = true,
             "--threads" => {
                 options.threads = value()?.parse().map_err(|_| "bad --threads".to_string())?;
             }

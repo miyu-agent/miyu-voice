@@ -27,7 +27,7 @@ fn while_working_people_can_talk_and_the_answer_waits_for_a_gap() {
     stage.until(2_200);
     assert_eq!(stage.floor.state(), State::Working);
     // 做事时有人说话：不压低、不打断；对 AI 说的话并进这一轮。
-    stage.at(3_000, Event::Onset);
+    stage.at(3_000, Event::Onset { at: 3_000 });
     stage.until(5_000);
     stage.at(5_000, Event::ToolReturned { round: 1 });
     stage.at(5_100, sentence(1, 3, 1_000));
@@ -41,7 +41,7 @@ fn while_working_people_can_talk_and_the_answer_waits_for_a_gap() {
             .is_empty()
     );
     assert_eq!(ids(&stage), [1, 2], "工具回来以后的句子不在人声中播");
-    stage.at(6_000, Event::Quiet);
+    stage.at(6_000, Event::Quiet { at: 6_000 });
     stage.at(6_050, to_ai("l2", 6_000));
     assert_eq!(
         stage.find(|action| matches!(action, Action::Merge { .. })),
@@ -65,7 +65,7 @@ fn a_sentence_that_cannot_find_a_gap_for_8_seconds_expires() {
     stage.at(0, to_ai("l1", 0));
     stage.at(100, sentence(1, 1, 1_000));
     stage.at(300, Event::ToolStarted { round: 1 });
-    stage.at(2_000, Event::Onset);
+    stage.at(2_000, Event::Onset { at: 2_000 });
     stage.at(3_000, Event::ToolReturned { round: 1 });
     stage.at(3_100, sentence(1, 2, 1_000));
     stage.until(11_099);
@@ -79,7 +79,7 @@ fn a_sentence_that_cannot_find_a_gap_for_8_seconds_expires() {
         stage.find(|action| matches!(action, Action::Unsaid { .. })),
         [(11_100, Action::Unsaid { ids: vec![2] })]
     );
-    stage.at(15_000, Event::Quiet);
+    stage.at(15_000, Event::Quiet { at: 15_000 });
     stage.until(20_000);
     assert_eq!(ids(&stage), [1]);
 }
@@ -198,8 +198,8 @@ fn a_player_that_never_reports_the_end_is_taken_as_done() {
 #[test]
 fn time_going_backwards_is_noted_and_treated_as_the_last_time() {
     let mut stage = Stage::new(8);
-    stage.at(5_000, Event::Onset);
-    let actions = stage.floor.handle(4_000, Event::Quiet);
+    stage.at(5_000, Event::Onset { at: 5_000 });
+    let actions = stage.floor.handle(4_000, Event::Quiet { at: 4_000 });
     assert!(
         actions.iter().any(
             |action| matches!(action, Action::Log(note) if note.why == Why::Odd(Odd::ClockBack))

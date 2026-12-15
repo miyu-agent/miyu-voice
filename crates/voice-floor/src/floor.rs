@@ -67,7 +67,7 @@ pub struct Floor {
     mode: Mode,
     /// 正在说的人声；没有人在说是 `None`。
     voice: Option<Voice>,
-    /// 人声上一次结束的时间。
+    /// 人声上一次结束的时刻（人声真实的，施工 LV-6）。
     voice_end: Option<u64>,
     /// 压低着音量没有。
     ducked: bool,
@@ -99,14 +99,29 @@ pub struct Floor {
     unsure_start: Option<u64>,
 }
 
-/// 正在说的人声。
+/// 正在说的人声（一个人声区间，开口到结束）。时刻都是人声真实的（施工 LV-6）。
 #[derive(Debug, Clone, Copy)]
 struct Voice {
+    /// 开口的时刻。
     onset: u64,
-    /// 700 毫秒的时候看过要不要停没有。
+    /// 停下以前的那几截一共攒了多少毫秒的人声。
+    heard: u64,
+    /// 眼下这一截从什么时刻开始；停着的时候是 `None`。
+    since: Option<u64>,
+    /// 这个区间里收到的最晚的时刻：之后的停顿、接着说、结束不早于它。
+    last: u64,
+    /// 攒够 `cut_after` 的时候看过要不要停没有。
     decided: bool,
     /// 8 秒的时候看过准备好的句子要不要过期没有。
     held: bool,
+}
+
+impl Voice {
+    /// 到 `now` 为止攒了多少毫秒的人声。
+    fn heard(&self, now: u64) -> u64 {
+        self.heard
+            .saturating_add(self.since.map_or(0, |since| now.saturating_sub(since)))
+    }
 }
 
 /// 正在播的那一句。
@@ -278,8 +293,10 @@ impl Floor {
 
     fn apply(&mut self, now: u64, event: Event, out: &mut Vec<Action>) {
         match event {
-            Event::Onset => self.onset(now, out),
-            Event::Quiet => self.quiet(now, out),
+            Event::Onset { at } => self.onset(at.min(now), out),
+            Event::Pause { at } => self.pause(at.min(now), out),
+            Event::Resume { at } => self.resume(at.min(now), out),
+            Event::Quiet { at } => self.quiet(at.min(now), out),
             Event::Judged(judged) => self.judged(now, &judged, out),
             Event::Written(written) => self.written(now, written, out),
             Event::Mode(mode) => self.mode = mode,
@@ -297,7 +314,7 @@ impl Floor {
         }
     }
 
-    /// 到了时候的事按先后推下去，直到没有变化：播放超时、人声的 700 毫秒和 8 秒、一轮超时、句子过期、一轮收尾、播下一句、
+    /// 到了时候的事按先后推下去，直到没有变化：播放超时、人声攒够 `cut_after` 和开口 8 秒、一轮超时、句子过期、一轮收尾、播下一句、
     /// 开始下一轮。
     fn pump(&mut self, now: u64, out: &mut Vec<Action>) {
         for _ in 0..PUMP_MAX {
