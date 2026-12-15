@@ -1,6 +1,7 @@
 # 试用包（施工 LV-5）：不发布，只在语音助手换上新的对话引擎（crates/voice-engine）以前用来试它。不进任何打包、发版、许可证
 # 清单的列表（.github/workflows/release.yml 一个个点名打包，不遍历 package/，这个包不在里面）。
 # 它是 talk 平台的桥：一个群场所 talk:local，听到的每一句记成旁听，由对话引擎决定什么时候回、回的话从本机的音箱念出来。
+# 施工 LV-9 起也接 live 平台：别的包（直播包）可以经总线把一个 live 的场所会话交给它，并把文字消息交进来。
 # 通过总线调用 stt、tts，不依赖那两个包的包名；依赖它们，所以装它会把两个都装上。
 
 [package]
@@ -26,14 +27,20 @@ about = { en = "Talk with the AI by voice (trial)", zh = "用声音和 AI 对话
 args = ["serve"]
 start = "always"
 # audio.record：一直收音；audio.play：念回答；packages.call：调 stt、tts；act_for_external：在 talk 场所里替听到的人说话；
-# events.read：订阅会话；sessions.drive：开始一轮、打断；tools：AI 这一轮不说的工具 stay_silent（只在 talk 场所里给）。
+# events.read：订阅会话；sessions.drive：开始一轮、打断；tools：AI 这一轮不说的工具 stay_silent（只在打开了场所插件 voice-trial 的场所里给）。
 # 不要 notify：不发系统通知。
 capabilities = ["audio.record", "audio.play", "packages.call", "act_for_external", "events.read", "sessions.drive", "tools"]
 
-# 场所会话的平台：talk:local 一个群场所。owner：花名册里的主人说的话用这个身份。
+# 场所会话的平台：talk 是自己的群场所 talk:local；live 是和直播包共用的平台（施工 LV-9）：直播包造 live 的场所会话，经总线
+# conversation.scene 交给这里，两边往同一个会话里记。owner：花名册里的主人在 talk:local 里说的话用这个身份；场景里用直播包给的身份。
 [connection]
-platform = "talk"
+platform = ["talk", "live"]
 owner = "talk:owner"
+
+# 总线上的 conversation（施工 LV-9）：scene 把引擎切到别的包给的会话上，write 交来一条文字，status 给直播包的面板。
+[export]
+provides = ["conversation"]
+methods = ["conversation.scene", "conversation.write", "conversation.status"]
 
 [depends]
 packages = ["voice-input", "say"]

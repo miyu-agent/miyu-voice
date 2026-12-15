@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use voice_floor::To;
+use voice_floor::{To, Written};
 use voice_hear::{Confidence, RATE, Who};
 
 /// 认不出是谁的说话人写成这个记号。登记的人用名字，自动归出来的人用 `#编号`。
@@ -253,6 +253,8 @@ pub enum Msg {
     Mouth(Spoken),
     /// 人的控制。
     Control(Control),
+    /// 文字参与者来了一条（施工 LV-9）：`id` 是这一行的编号（调用者定，和头脑交回的行号不撞），`from` 是发的人。
+    Written(Written),
     /// 到点了（[`crate::Heart::deadline`] 说的时刻）。
     Tick,
 }

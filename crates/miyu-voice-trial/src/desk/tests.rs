@@ -14,6 +14,8 @@ use voice_hear::Confidence;
 use super::{Desk, Shared, TalkBrain, Work};
 use crate::journal::Journal;
 
+mod scene;
+
 /// 一个假核心和连着它的 `Core`：`venue.session` 先交 `s1`，`session.send` 交递增的序号（从 10 起）。
 fn rig() -> (FakeCore, Core, Arc<AtomicU64>) {
     let mut ext = Extension::new("t", "0");
@@ -249,6 +251,7 @@ fn interruptions_notes_and_refusals() {
         },
     });
     desk.handle(Work::Unsaid {
+        round: 2,
         texts: vec!["第三句。".to_string()],
     });
     desk.handle(Work::Record {

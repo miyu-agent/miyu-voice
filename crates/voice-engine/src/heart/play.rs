@@ -62,6 +62,7 @@ impl Heart {
         self.mouth.stop();
         self.stops += 1;
         if let Some(id) = self.playing.take() {
+            self.said(id, false);
             push_capped(&mut self.stopped, id, STOPPED_MAX);
             self.cut_at = Some((id, position));
             if let Some(given) = self.given.iter_mut().find(|given| given.id == id) {
@@ -144,14 +145,19 @@ impl Heart {
             return;
         }
         match spoken {
-            Spoken::Started { .. } => self.feed_floor(Event::PlayStarted { id }),
+            Spoken::Started { .. } => {
+                self.saying(id);
+                self.feed_floor(Event::PlayStarted { id });
+            }
             Spoken::Ended { .. } => {
+                self.said(id, true);
                 self.playing = None;
                 self.finished(id);
                 self.feed_floor(Event::PlayEnded { id });
             }
             Spoken::Stopped { .. } | Spoken::Failed { .. } => {
                 // 不是场控叫停的：这一句没播完，告诉头脑没说出来。
+                self.said(id, false);
                 self.playing = None;
                 if let Spoken::Failed { error, .. } = spoken {
                     self.log.record(&Entry::PlayFailed { id, error });
@@ -160,6 +166,38 @@ impl Heart {
                 self.feed_floor(Event::PlayStopped { id, played: 0 });
             }
         }
+    }
+
+    /// 嘴说这一句开始播了：记一笔（施工 LV-9：字幕用，带念的文字和时长）。
+    fn saying(&mut self, id: u64) {
+        let Some(given) = self.given.iter().find(|given| given.id == id) else {
+            return;
+        };
+        self.log.record(&Entry::Saying {
+            round: given.round,
+            id,
+            text: given.said.clone(),
+            duration: given.duration,
+        });
+        self.announced = Some(id);
+    }
+
+    /// 记过「开始播了」的那一句播完了（`finished`）或者停了、出错了：记一笔。没记过开始的不记。
+    fn said(&mut self, id: u64, finished: bool) {
+        if self.announced != Some(id) {
+            return;
+        }
+        self.announced = None;
+        let round = self
+            .given
+            .iter()
+            .find(|given| given.id == id)
+            .map_or(0, |given| given.round);
+        self.log.record(&Entry::Said {
+            round,
+            id,
+            finished,
+        });
     }
 
     /// 一句完整播完了：告诉「对谁说」AI 刚对谁说完（以问句结尾的接话时限长一些）。

@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::{Value, json};
 use voice_engine::{Entry, Log};
 
+use crate::notify::Notifier;
+
 /// 一个记录文件最大多少字节：1 MiB。
 pub const FILE_MAX: u64 = 1024 * 1024;
 /// 内存里留最近几条。
@@ -106,13 +108,17 @@ impl Journal {
     }
 }
 
-/// 交给引擎的记录。
-pub struct EngineLog(pub Arc<Journal>);
+/// 交给引擎的记录：记进记录，字幕用的那几种另交给推事件的队列（施工 LV-9）。
+pub struct EngineLog(pub Arc<Journal>, pub Arc<Notifier>);
 
 impl Log for EngineLog {
     fn record(&mut self, entry: &Entry) {
         self.0
             .note("engine", json!({"entry": format!("{entry:?}")}));
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis());
+        self.1.entry(entry, u64::try_from(at).unwrap_or(u64::MAX));
     }
 }
 

@@ -3,7 +3,12 @@
 # 假的对话服务（fake_chat_talk.py，控制文件定每一轮怎么答）、假的合成服务（fake_tts_sine.py，回正弦波），把 voice-input、
 # say、voice-trial 三个包从目录装进去。试用包的「麦克风」是拼好的 wav（MIYU_TALK_TEST_MIC，talk_mic.py 拼），放出来的声音经
 # ALSA 的 file 插件写进管道，record_paced.py 照实时的速度读、每 10 毫秒量一次（同 gap.sh 的办法），talk_measure.py 找出一句句。
-#   run-talk.sh roundtrip|duck|blip|stop|unsure
+#   run-talk.sh roundtrip|duck|blip|stop|unsure|scene|paid|readout
+# 后三个是施工 LV-9 的场景：假的直播包（tools/e2e/fake-live，程序是 target/<PROFILE>/examples/fake_live）也装进去，它造 live:test 的
+# 会话、经 conversation.scene 交给试用包、照脚本往会话里记文字并 conversation.write；试用包推来的字幕事件写进 $D/live/received.jsonl。
+#   scene：切到 live:test 以后打开「对它说」，主播说一句、它回答；36 秒时假直播包关掉场景，主播再说一句（记在 talk:local）。
+#   paid：场景里来一条付费的文字（words 是 ["样本观众"]），第一轮的回答故意不说名字，看场控补一轮。
+#   readout：场景里来一条普通的文字，约 6 秒以后主播把同样的字念出来（录音里挑的一句，文字是它的识别结果）。
 # 要的环境变量：MIYU_VOICE_E2E（暂存目录，绝对路径）、MIYU_HOME（空的数据根）、TALK_AUDIO（一男一女的 16 kHz 单声道录音，
 # 男的是主播：LV-1 的素材，片段的时刻照它写死）、TALK_ASR（SenseVoice 模型目录）、TALK_VAD（silero_vad.onnx）、
 # TALK_SPK（wespeaker_zh_cnceleb_resnet34.onnx）。可选：MIYU_BIN（默认 PATH 里的 miyu）、PROFILE（debug）、CHAT_PORT、TTS_PORT。
@@ -18,7 +23,8 @@ M=${MIYU_BIN:-miyu}
 V=$(cd "$(dirname "$0")/../.." && pwd)
 P=${PROFILE:-debug}
 SC=${1:-}
-case "$SC" in roundtrip|duck|blip|stop|unsure) ;; *) echo "usage: run-talk.sh roundtrip|duck|blip|stop|unsure" >&2; exit 2;; esac
+case "$SC" in roundtrip|duck|blip|stop|unsure|scene|paid|readout) ;; *) echo "usage: run-talk.sh roundtrip|duck|blip|stop|unsure|scene|paid|readout" >&2; exit 2;; esac
+LIVE=; case "$SC" in scene|paid|readout) LIVE=1 ;; esac
 case "$S" in /*) ;; *) echo "MIYU_VOICE_E2E must be absolute" >&2; exit 2;; esac
 [ -z "$(ls -A "$MIYU_HOME" 2>/dev/null)" ] || { echo "MIYU_HOME is not empty: $MIYU_HOME" >&2; exit 2; }
 SRC=${TALK_AUDIO:?}; ASR=${TALK_ASR:?}; VAD=${TALK_VAD:?}; SPK=${TALK_SPK:?}
@@ -42,7 +48,12 @@ HOST="$SRC@99.11-102.26"; HOST2="$SRC@141.67-144.212"; GUEST="$SRC@71.078-74.078
 case $SC in
   roundtrip|stop|duck|blip) MIC=(silence:14 "$HOST" silence:40) ;;
   unsure) MIC=(silence:14 "$HOST2" silence:40) ;;
+  scene) MIC=(silence:20 "$HOST" silence:22 "$HOST2" silence:30) ;;
+  paid) MIC=(silence:60) ;;
+  readout) MIC=(silence:20 "$HOST" silence:30) ;;
 esac
+# readout 里交进去的文字：上面 HOST 那一句在 LV-6 端到端里的识别结果（主播把这条文字念出来）。
+READ_TEXT='那今天这期视频主要是请你来体验一下linux系统。'
 python3 -I $V/tools/e2e/talk_mic.py $D/mic.wav "${MIC[@]}" > $D/mic.json || exit 1
 AFTER=
 case $SC in duck) AFTER=$GUEST ;; blip) AFTER=$BLIP ;; esac
@@ -59,12 +70,18 @@ case $SC in
   roundtrip) FIRST='{"chunks": ["好的，我们今天就来体验一下。", "先装系统，再看看日常用的软件。", "有问题随时问我。"], "pause": 0.05}' ;;
   duck|blip|stop) FIRST='{"chunks": '"$LONG"', "pause": 0.05}' ;;
   unsure) FIRST='{"silent": true}' ;;
+  scene) FIRST='{"chunks": ["好的，我们今天就来体验一下。", "先装系统，再看看日常用的软件。", "有问题随时问我。"], "pause": 0.05}' ;;
+  # 付费的那一轮故意不说名字；补的那一轮说。
+  paid) FIRST='{"chunks": ["谢谢你的礼物！", "祝你今天玩得开心。"], "pause": 0.05}, {"chunks": ["谢谢样本观众！"], "pause": 0.05}' ;;
+  readout) FIRST='{"tool": "stay_silent"}' ;;
 esac
 echo "[$FIRST, {\"silent\": true}, {\"silent\": true}, {\"silent\": true}, {\"silent\": true}]" > $D/plan.json
 
 # 先经 plug 转成 16 位整数再写：file 插件写 wav 头时不分整数和浮点（32 位浮点的头里也写成 PCM），量不准音量。
 printf 'pcm.!default {\n    type plug\n    slave { pcm "rec"; format S16_LE }\n}\npcm.rec {\n    type file\n    slave.pcm { type null }\n    file "%s"\n    format wav\n}\n' $D/out.fifo > $D/alsa.conf
 export ALSA_CONFIG_PATH=$D/alsa.conf MIYU_TALK_TEST_MIC=$D/mic.wav
+# 假直播包起来以后才读脚本（装它的时候已经写好），环境变量要在核心起来以前设好（扩展照核心的环境起）。
+[ -n "$LIVE" ] && { mkdir -p $D/live; export FAKE_LIVE_SCRIPT=$D/live/script.json; }
 python3 -I $V/tools/e2e/record_paced.py $D/out.fifo $D > $D/record.log 2>&1 & PIDS+=($!)
 python3 -I $V/tools/e2e/fake_chat_talk.py $CHAT $D/chat.log $D/plan.json & PIDS+=($!)
 python3 -I $V/tools/e2e/fake_tts_sine.py $TTS $D/tts.log & PIDS+=($!)
@@ -89,7 +106,26 @@ $M pkg install --yes $D/pkg/voice-trial 2>&1 | tail -1
 for _ in $(seq 100); do $M talk status 2>/dev/null | grep -q "running: true" && break; sleep 0.2; done
 T0=$(date +%s.%N)
 say "enroll: $($M talk enroll 阿明 --wav $D/enroll.wav 2>&1)"
-[ $SC = unsure ] || say "talk: $($M talk on 2>&1)"
+if [ -n "$LIVE" ]; then
+  # 假直播包的脚本：时刻从 T0（喂麦克风的起点不晚于它）算。
+  Z=$(python3 -I -c "import sys; print(int(float(sys.argv[1]) * 1000))" $T0)
+  case $SC in
+    scene) STEPS='{"at": 36000, "do": "scene", "on": false}' ;;
+    paid) STEPS='{"at": 8000, "do": "post", "id": "live:u1001", "from": "样本观众", "text": "送出了一个礼物", "kind": "paid", "words": ["样本观众"]}' ;;
+    readout) STEPS='{"at": 14000, "do": "post", "id": "live:u1001", "from": "样本观众", "text": "'"$READ_TEXT"'", "kind": "plain"}' ;;
+  esac
+  cat > $D/live/script.json <<JSON
+{"out": "$D/live", "zero": $Z, "venue": "live:test", "provide": {"fake-stage.event": {}},
+ "steps": [{"at": 0, "do": "open", "save": "open"}, {"at": 0, "do": "scene", "on": true, "owner": "live:owner"}, $STEPS]}
+JSON
+  mkdir -p $D/pkg/fake-live/bin; cp $V/tools/e2e/fake-live/package.toml $D/pkg/fake-live/; cp $V/target/$P/examples/fake_live $D/pkg/fake-live/bin/fake-live
+  $M pkg install --yes $D/pkg/fake-live 2>&1 | tail -1
+  for _ in $(seq 150); do grep -q '"names"' $D/live/calls.jsonl 2>/dev/null && break; sleep 0.2; done
+  say "scene: $(grep '"method":"bus.call"' $D/live/calls.jsonl | head -1 | cut -c1-300)"
+fi
+# scene：「对它说」开着 15 秒没人说话会自己关掉（LV-2），主播在 20 秒处开口，所以等到 T0 加 10 秒再打开。
+[ $SC = scene ] && sleep "$(python3 -I -c "import sys, time; print(max(0.0, float(sys.argv[1]) + 10 - time.time()))" $T0)"
+case $SC in unsure|paid|readout) ;; *) say "talk: $($M talk on 2>&1)" ;; esac
 say "status:"; $M talk status 2>&1 | sed -n '1,4p'
 
 case $SC in
@@ -103,6 +139,9 @@ case $SC in
     for _ in $(seq 600); do [ "$(cat $D/tts.log 2>/dev/null | grep -c .)" -ge 2 ] && break; sleep 0.1; done
     sleep ${CUE_DELAY:-5}; CUE_AT=$(date +%s.%N); : > $D/cue; echo "$CUE_AT" > $D/cue_at; say "cue written at $CUE_AT"
     sleep ${WAIT:-30} ;;
+  scene) sleep ${WAIT:-54} ;;
+  paid) sleep ${WAIT:-40} ;;
+  readout) sleep ${WAIT:-36} ;;
   *) sleep ${WAIT:-36} ;;
 esac
 say "the mic was fed from no later than $T0; mic layout (seconds from the start of feeding):"; cat $D/mic.json
@@ -111,11 +150,14 @@ echo "--- session (venue messages, turns, notes, tools)"
 python3 -I - $MIYU_HOME <<'EOF'
 import glob, json, sys, datetime
 for f in sorted(glob.glob(sys.argv[1] + "/root/sessions/*/0*.jsonl")):
+    print("== session", f.split("/sessions/")[1].split("/")[0])
     for line in open(f):
         e = json.loads(line)
         k, b = e["kind"], e.get("body", {})
         at = datetime.datetime.fromisoformat(e["at"].replace("Z", "+00:00")).timestamp()
-        if k == "message.user":
+        if k == "session.created":
+            print(f"{at:.3f} seq={e['seq']} session.created venue={b.get('venue')}")
+        elif k == "message.user":
             text = "".join(x.get("text", "") for x in b.get("blocks", []))
             print(f"{at:.3f} seq={e['seq']} message.user by={json.dumps(e['by'], ensure_ascii=False)} venue={json.dumps(b.get('venue'), ensure_ascii=False)} text={text}")
         elif k in ("turn.started", "turn.joined"):
@@ -195,5 +237,23 @@ if cue is not None:
     else:
         print("no duck after the cue")
 EOF
+if [ -n "$LIVE" ]; then
+  echo "--- fake live: calls (method, result or error)"
+  python3 -I -c "
+import json,sys
+for l in open(sys.argv[1]):
+    d=json.loads(l)
+    if 'method' in d: print(d['at'], d['method'], json.dumps(d['params'], ensure_ascii=False)[:160], '->', json.dumps(d.get('result', d.get('error')), ensure_ascii=False)[:160])
+" $D/live/calls.jsonl
+  echo "--- fake live: events pushed by the trial (fake-stage.event)"
+  python3 -I -c "
+import json,sys
+for l in open(sys.argv[1]):
+    d=json.loads(l)
+    for e in d['params'].get('events', []): print(d['at'], json.dumps(e, ensure_ascii=False))
+" $D/live/received.jsonl 2>/dev/null
+  echo "--- trial journal: judged lines and scene notes"
+  grep -a -E '"kind":"(scene|write|start)"|Judged' $MIYU_HOME/var/lib/voice-trial/talk.log 2>/dev/null | cut -c1-400
+fi
 echo "--- trial stderr"; tail -5 $MIYU_HOME/var/log/voice-trial/stderr 2>/dev/null
 echo "--- notifications or chimes in the core log: $(grep -c -i -E 'notice|chime' $D/core.log)"

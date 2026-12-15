@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use voice_floor::Written;
 use voice_hear::{Embedder, Hearer, Vad};
 
 use crate::types::samples_to_ms;
@@ -188,6 +189,12 @@ impl Handle {
     /// 交人的控制。
     pub fn control(&self, control: Control) {
         self.shared.inbox.send(Msg::Control(control));
+    }
+
+    /// 文字参与者来了一条（施工 LV-9）：心脏把它记进行号的本子（说话人是 `from`）、交给「对谁说」和场控。`id` 由调用者定，
+    /// 不能和头脑 [`crate::Brain::record`] 交回的行号撞。
+    pub fn write(&self, written: Written) {
+        self.shared.inbox.send(Msg::Written(written));
     }
 
     /// 往耳朵的花名册里登记一个人（施工 LV-5：试用包的 `miyu talk enroll`）：`voice` 是声纹向量，同名的换成新的

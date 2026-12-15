@@ -1,6 +1,6 @@
 //! 听这一头：片段排队认字；认完的照片段的先后（不照认完的先后）交给「对谁说」、头脑、场控；人的控制。
 
-use voice_floor::{Event, Input, Judged, Source, To, Utterance, Verdict};
+use voice_floor::{Event, Input, Judged, Post, Source, To, Utterance, Verdict, Written};
 use voice_hear::Confidence;
 
 use super::{Heart, Job, push_capped};
@@ -103,6 +103,7 @@ impl Heart {
                 to: To::Unsure,
                 basis: voice_floor::Basis::Nothing,
             });
+        let said = text.clone();
         let line = self.brain.record(&Line {
             speaker: waiting.speaker.clone(),
             start: waiting.start,
@@ -119,6 +120,7 @@ impl Heart {
         self.log.record(&Entry::Judged {
             line: line.clone(),
             speaker: waiting.speaker.clone(),
+            text: said,
             verdict: verdict.clone(),
         });
         // 这一句可能是最近 5 分钟里的第二个人声：先让场控知道是主动还是保守，再交判断（开始一轮时的当前情况要对）。
@@ -129,6 +131,22 @@ impl Heart {
             line,
             end: waiting.end,
         }));
+    }
+
+    /// 文字参与者来了一条（施工 LV-9）：记进行号的本子（说话人是发的人），交给「对谁说」（判断念没念这一条），再交给场控。
+    pub(super) fn written(&mut self, written: Written) {
+        push_capped(
+            &mut self.lines,
+            (written.id.clone(), written.from.clone()),
+            LINES_MAX,
+        );
+        self.whom.feed(Input::Post(Post {
+            from: written.from.clone(),
+            text: written.text.clone(),
+            at: self.now,
+            id: written.id.clone(),
+        }));
+        self.feed_floor(Event::Written(written));
     }
 
     /// 台本里这一行是谁说的。

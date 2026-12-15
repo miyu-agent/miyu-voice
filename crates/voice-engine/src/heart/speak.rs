@@ -26,6 +26,8 @@ pub(super) struct Speech {
     ended: bool,
     /// 这一轮在回应谁（第 1 种开始的，回的那一行的说话人）：播完一句时告诉「对谁说」AI 刚对这个人说完。
     pub(super) to: Option<String>,
+    /// 这一轮交给场控了几句（施工 LV-9：结束时一句都没交的记成「它选择不说」）。
+    pub(super) given: u64,
 }
 
 /// 流水线上的一件。
@@ -78,6 +80,7 @@ impl Heart {
             muted: false,
             ended: false,
             to,
+            given: 0,
         });
         self.brain.start(start);
     }
@@ -281,6 +284,9 @@ impl Heart {
                     said,
                     state: State::Ready(clip),
                 })) => {
+                    if let Some(speech) = self.speech.as_mut() {
+                        speech.given += 1;
+                    }
                     let duration = clip.duration;
                     let given = Given {
                         id,

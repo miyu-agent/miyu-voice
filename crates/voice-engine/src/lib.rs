@@ -28,7 +28,7 @@ pub use config::{
     AUDIO_MAX, EngineConfig, GIVEN_MAX, INBOX_MAX, LINES_MAX, PLAY_MAX, SPEECH_MAX, SPLIT_MAX,
     STOPPED_MAX,
 };
-pub use entry::{Entry, Lost, Stale};
+pub use entry::{Entry, Lost, RoundState, Stale};
 pub use heart::{Heart, HeartHeld, Job};
 pub use runtime::{Engine, Handle, Parts};
 pub use split::Splitter;

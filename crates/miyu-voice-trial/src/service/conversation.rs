@@ -1,0 +1,212 @@
+//! 总线上的 `conversation`（施工 LV-9 第二节）：`scene` 把引擎切到别的包给的会话上（或者切回来），`write` 交来一条文字，
+//! `status` 给直播包的面板。参数照约定检查，不对的回 `bad_params`。
+//!
+//! `scene` 的切换由调核心的那一头（`desk`）照先后做，这里等它做完（最多 [`SCENE_WAIT`]）；切成了再动引擎：「让它停」打断正在
+//! 跑的一轮、丢掉排着的句子，「对它说」关掉。`write` 先把行号和序号交给调核心的那一头，再交给引擎，所以引擎因为它开始一轮时，
+//! 那一头一定已经对上了。
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::sync_channel;
+use std::time::Duration;
+
+use miyu_ext::{Extension, Method, MethodError};
+use serde_json::{Value, json};
+use voice_engine::Control;
+use voice_floor::{Kind, Written};
+
+use super::{Service, lock};
+use crate::desk::{PLUGIN, SceneRequest, Work};
+
+/// 总线上的三个方法（清单 `[export] methods`）。
+pub const METHODS: [&str; 3] = [
+    "conversation.scene",
+    "conversation.write",
+    "conversation.status",
+];
+/// 场景里只接这个平台的场所。
+pub const PLATFORM: &str = "live";
+/// 等调核心的那一头切完场景最多多久（总线默认等 30 秒）。
+pub const SCENE_WAIT: Duration = Duration::from_secs(20);
+/// 场所编号、身份最多多少字节（同核心的场所编号）。
+const ID_BYTES: usize = 128;
+
+fn bad(why: &str) -> MethodError {
+    MethodError::new("bad_params", why)
+}
+
+/// `<平台>:<非空>`、不超过 128 字节、不带控制字符。
+fn live_id(value: &Value, field: &str) -> Result<String, MethodError> {
+    let text = value
+        .as_str()
+        .filter(|text| text.len() <= ID_BYTES && !text.chars().any(char::is_control))
+        .and_then(|text| {
+            text.strip_prefix("live:")
+                .filter(|rest| !rest.is_empty())
+                .map(|_| text)
+        })
+        .ok_or_else(|| bad(&format!("{field} must be {PLATFORM}:<something>.")))?;
+    Ok(text.to_string())
+}
+
+/// `conversation.write` 的种类：`plain`、`named`、`paid`（带 `words`）。
+fn kind(params: &Value) -> Result<Kind, MethodError> {
+    match params["kind"].as_str() {
+        Some("plain") => Ok(Kind::Plain),
+        Some("named") => Ok(Kind::Named),
+        Some("paid") => {
+            let words = match &params["words"] {
+                Value::Null => Vec::new(),
+                Value::Array(words) => words
+                    .iter()
+                    .map(|word| word.as_str().map(str::to_string))
+                    .collect::<Option<Vec<String>>>()
+                    .ok_or_else(|| bad("words must be strings."))?,
+                _ => return Err(bad("words must be a list.")),
+            };
+            Ok(Kind::Paid { words })
+        }
+        _ => Err(bad("kind must be plain, named or paid.")),
+    }
+}
+
+impl Service {
+    /// 登记三个方法（引擎起来以后才 `enable_methods`）。
+    pub(super) fn register_conversation(self: &Arc<Service>, ext: &mut Extension) {
+        let service = Arc::clone(self);
+        ext.method_with(Method::new(METHODS[0]).later(), move |params, from, _| {
+            service.scene(params, from)
+        });
+        let service = Arc::clone(self);
+        ext.method_with(Method::new(METHODS[1]).later(), move |params, from, _| {
+            service.write(params, from)
+        });
+        let service = Arc::clone(self);
+        ext.method_with(Method::new(METHODS[2]).later(), move |_, _, _| {
+            Ok(service.conversation_status())
+        });
+    }
+
+    /// `conversation.scene`。
+    fn scene(&self, params: &Value, from: Option<&str>) -> Result<Value, MethodError> {
+        let on = params["on"]
+            .as_bool()
+            .ok_or_else(|| bad("on must be true or false."))?;
+        let mut request = SceneRequest {
+            on,
+            venue: String::new(),
+            session: String::new(),
+            owner: String::new(),
+            notify: None,
+            from: from.map(str::to_string),
+        };
+        if on {
+            request.venue = live_id(&params["venue"], "venue")?;
+            request.owner = live_id(&params["owner"], "owner")?;
+            request.session = params["session"]
+                .as_str()
+                .filter(|session| !session.is_empty())
+                .ok_or_else(|| bad("session must be a session id."))?
+                .to_string();
+            request.notify = match &params["notify"] {
+                Value::Null => None,
+                Value::String(name) if !name.is_empty() => Some(name.clone()),
+                _ => return Err(bad("notify must be a bus name.")),
+            };
+        }
+        let work = self
+            .work
+            .get()
+            .ok_or_else(|| MethodError::new("not_ready", "The voice engine is not running."))?;
+        self.handle()?;
+        let (reply, answer) = sync_channel(1);
+        work.try_send(Work::Scene { request, reply })
+            .map_err(|_| MethodError::new("busy", "Too much is queued; try again."))?;
+        answer
+            .recv_timeout(SCENE_WAIT)
+            .map_err(|_| MethodError::new("timeout", "Switching took too long."))??;
+        // 切成了：正在跑的一轮打断、排着的句子丢掉（「让它停」），「对它说」关掉。
+        self.control(Control::Hush)?;
+        self.control(Control::Address(false))?;
+        self.address.store(false, Ordering::SeqCst);
+        self.journal.note(
+            "scene",
+            json!({"on": on, "from": from, "venue": params["venue"]}),
+        );
+        if on {
+            Ok(json!({"plugins": [PLUGIN], "names": lock(&self.settings).names}))
+        } else {
+            Ok(json!({}))
+        }
+    }
+
+    /// `conversation.write`。
+    fn write(&self, params: &Value, from: Option<&str>) -> Result<Value, MethodError> {
+        let opened = lock(&self.shared.scene)
+            .as_ref()
+            .is_some_and(|scene| scene.from.as_deref() == from);
+        if !opened {
+            return Err(MethodError::new(
+                "no_scene",
+                "There is no scene opened by this package.",
+            ));
+        }
+        let seq = params["seq"]
+            .as_u64()
+            .ok_or_else(|| bad("seq must be the message's sequence number."))?;
+        let sender = params["from"]
+            .as_str()
+            .ok_or_else(|| bad("from must be a name."))?
+            .to_string();
+        let text = params["text"]
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(|| bad("text must not be empty."))?
+            .to_string();
+        let kind = kind(params)?;
+        let words = match &kind {
+            Kind::Paid { words } => words.clone(),
+            _ => Vec::new(),
+        };
+        let handle = self.handle()?.clone();
+        let id = format!("T{seq}");
+        if let Some(work) = self.work.get() {
+            let text = Work::Text {
+                id: id.clone(),
+                seq,
+                from: sender.clone(),
+                words,
+            };
+            if work.try_send(text).is_err() {
+                self.journal.note("write", json!({"dropped": seq}));
+            }
+        }
+        self.journal.note(
+            "write",
+            json!({"seq": seq, "from": sender, "kind": params["kind"]}),
+        );
+        handle.write(Written {
+            id,
+            from: sender,
+            text,
+            kind,
+        });
+        Ok(json!({}))
+    }
+
+    /// `conversation.status`：现在的场景、「对它说」开没开、花名册、AI 的叫法。
+    fn conversation_status(&self) -> Value {
+        let owner = lock(&self.shared.owner).clone();
+        let people: Vec<Value> = lock(&self.people)
+            .list()
+            .iter()
+            .map(|(name, _)| json!({"name": name, "owner": owner.as_deref() == Some(name)}))
+            .collect();
+        json!({
+            "scene": lock(&self.shared.scene).as_ref().map(|scene| scene.venue.clone()),
+            "address": self.address.load(Ordering::SeqCst),
+            "people": people,
+            "names": lock(&self.settings).names,
+        })
+    }
+}

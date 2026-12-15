@@ -6,10 +6,13 @@
 //! 引擎看到这一轮一句话都没有出，就算「它选择不说」。
 //!
 //! 不发系统通知（不调 `notice.post`），不放提示音（不用 `voice_common::chime`）。
+//!
+//! 总线上的 `conversation`（施工 LV-9，`conversation.rs`）：`scene`、`write`、`status`，引擎起来以后才登记（`bus.list` 的
+//! `ready` 照它）。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::sync_channel;
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -24,6 +27,7 @@ use crate::capture::{self, TAP_MAX, Tap};
 use crate::desk::{Desk, PLUGIN, QUEUE_MAX, Shared, TalkBrain, Work};
 use crate::journal::{EngineLog, Journal};
 use crate::models::Models;
+use crate::notify::Notifier;
 use crate::parts::{self, SpeakerMouth, Stt, Tts};
 use crate::people::People;
 use crate::settings::Settings;
@@ -49,6 +53,10 @@ pub struct Service {
     quit: Arc<AtomicBool>,
     engine: Mutex<Option<Engine>>,
     handle: OnceLock<Handle>,
+    /// 往调核心的那一头排事（施工 LV-9：场景、文字的行）。
+    work: OnceLock<SyncSender<Work>>,
+    /// 给场景的调用方推字幕用的事件。
+    notifier: Arc<Notifier>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -60,17 +68,20 @@ impl Service {
     #[must_use]
     pub fn new(cache: PathBuf, state: Option<&Path>) -> Arc<Service> {
         let journal = Arc::new(Journal::new(state));
+        let shared = Arc::new(Shared::default());
         Arc::new(Service {
             people: Mutex::new(People::load(state)),
             cache,
             settings: Mutex::new(Settings::default()),
-            shared: Arc::new(Shared::default()),
+            notifier: Arc::new(Notifier::new(Arc::clone(&shared))),
+            shared,
             journal,
             tap: Arc::default(),
             address: AtomicBool::new(false),
             quit: Arc::new(AtomicBool::new(false)),
             engine: Mutex::new(None),
             handle: OnceLock::new(),
+            work: OnceLock::new(),
         })
     }
 
@@ -95,6 +106,7 @@ impl Service {
         ext.method_with(Method::new("microphones"), |_, _, core| {
             Ok(voice_common::mic::choices(&core.language()))
         });
+        self.register_conversation(ext);
         let journal = Arc::clone(&self.journal);
         ext.tool(stay_silent(), move |_, call| {
             journal.note("stay_silent", json!({"session": call.session()}));
@@ -143,6 +155,7 @@ impl Service {
         *lock(&self.shared.owner) = people.owner(&settings.owner_voice);
         let (work, queue) = sync_channel(QUEUE_MAX);
         let _ = work.try_send(Work::Open);
+        let _ = self.work.set(work.clone());
         let desk = Desk::new(
             core.clone(),
             Arc::clone(&self.shared),
@@ -168,7 +181,10 @@ impl Service {
                 shared: Arc::clone(&self.shared),
             }),
             mouth: Arc::new(SpeakerMouth(Speaker::default())),
-            log: Box::new(EngineLog(Arc::clone(&self.journal))),
+            log: Box::new(EngineLog(
+                Arc::clone(&self.journal),
+                Arc::clone(&self.notifier),
+            )),
             speakable: Box::new(parts::speakable),
             config: EngineConfig {
                 names: settings.names.clone(),
@@ -184,6 +200,16 @@ impl Service {
             .set(Box::new(move |thought| sink.brain(thought)));
         let _ = self.handle.set(handle);
         *lock(&self.engine) = Some(engine);
+        let (notifier, journal, pusher) = (
+            Arc::clone(&self.notifier),
+            Arc::clone(&self.journal),
+            core.clone(),
+        );
+        std::thread::spawn(move || notifier.run(&pusher, &journal));
+        if let Err(error) = core.enable_methods(&conversation::METHODS) {
+            self.journal
+                .note("start", json!({"enable_methods": error.to_string()}));
+        }
         self.journal
             .note("started", json!({"names": settings.names}));
         Ok(())
@@ -234,6 +260,7 @@ impl Service {
             "running": self.handle.get().is_some(),
             "people": people,
             "session": lock(&self.shared.session).clone(),
+            "scene": lock(&self.shared.scene).as_ref().map(|scene| scene.venue.clone()),
             "recent": self.journal.recent(),
         })
     }
@@ -319,5 +346,6 @@ fn stay_silent() -> Tool {
         .display_name(json!({"zh": "这一轮不说", "en": "Stay silent", "ja": "今回は話さない"}))
 }
 
+mod conversation;
 #[cfg(test)]
 mod tests;

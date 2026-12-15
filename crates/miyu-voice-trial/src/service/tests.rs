@@ -67,4 +67,5 @@ fn methods_say_so_when_the_engine_is_not_running() {
     );
 }
 
+mod conversation;
 mod defaults;

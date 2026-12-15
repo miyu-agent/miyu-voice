@@ -18,9 +18,9 @@ mod tests;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use voice_floor::{Action, Event, Floor, Held, Mode, Whom};
+use voice_floor::{Action, Event, Floor, Held, Mode, What, Whom};
 
-use crate::{Brain, Clip, EngineConfig, Entry, Log, Lost, Mouth, Msg, Speakable};
+use crate::{Brain, Clip, EngineConfig, Entry, Log, Lost, Mouth, Msg, RoundState, Speakable};
 
 /// 心脏交回的、要外面的线程去做的事。
 #[derive(Debug, Clone, PartialEq)]
@@ -118,6 +118,8 @@ pub struct Heart {
     stopped: VecDeque<u64>,
     /// 最近一次停下的是哪一句、嘴说它播了多少毫秒（打断时算「听到了哪里」用）。
     cut_at: Option<(u64, Option<u64>)>,
+    /// 记过「开始播了」（[`Entry::Saying`]）、还没记「播完了」的那一句。
+    announced: Option<u64>,
 }
 
 impl Heart {
@@ -153,6 +155,7 @@ impl Heart {
             stops: 0,
             stopped: VecDeque::new(),
             cut_at: None,
+            announced: None,
         }
     }
 
@@ -172,6 +175,7 @@ impl Heart {
             Msg::Synthesized { round, id, result } => self.synthesized(round, id, result),
             Msg::Mouth(spoken) => self.spoken(spoken),
             Msg::Control(control) => self.control(control),
+            Msg::Written(written) => self.written(written),
             Msg::Tick => self.feed_floor(Event::Tick),
         }
         self.watch_mode();
@@ -247,8 +251,35 @@ impl Heart {
             Action::Interrupt { round, reached } => self.interrupted(round, &reached),
             Action::Unsaid { ids } => self.unsaid_ids(&ids),
             Action::EndUtterance => self.jobs.push(Job::EndUtterance),
-            Action::Log(note) => self.log.record(&Entry::Floor(note)),
+            Action::Log(note) => {
+                self.log.record(&Entry::Floor(note));
+                self.round_entry(note.what);
+            }
         }
+    }
+
+    /// 场控记的开始、打断、结束一轮，另记成 [`Entry::Round`]（施工 LV-9：字幕用）。正常结束的看这一轮交没交给场控过句子：
+    /// 没交过的是「它选择不说」。
+    fn round_entry(&mut self, what: What) {
+        let (round, state) = match what {
+            What::Start(round) => (round, RoundState::Started),
+            What::Interrupt(round) => (round, RoundState::Interrupted),
+            What::Finish(round) => {
+                let given = self
+                    .speech
+                    .as_ref()
+                    .filter(|speech| speech.round == round)
+                    .map_or(0, |speech| speech.given);
+                let state = if given == 0 {
+                    RoundState::Silent
+                } else {
+                    RoundState::Ended
+                };
+                (round, state)
+            }
+            _ => return,
+        };
+        self.log.record(&Entry::Round { round, state });
     }
 
     /// 主动还是保守：按「最近 5 分钟有没有第二个人声」，变了才交给场控。

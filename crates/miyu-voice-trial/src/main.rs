@@ -8,6 +8,7 @@ mod capture;
 mod desk;
 mod journal;
 mod models;
+mod notify;
 mod parts;
 mod people;
 mod service;
@@ -24,7 +25,7 @@ use serde_json::{Value, json};
 const USAGE: &str = "usage: miyu talk [on|off]                    turn \"talk to it\" on or off (no argument: toggle)
        miyu talk stop                       make it stop speaking
        miyu talk enroll NAME [--wav FILE]   enroll a voice (no --wav: record 10 s from the microphone)
-       miyu talk status                     the switch, the enrolled voices, the session, the latest records";
+       miyu talk status                     the switch, the enrolled voices, the session, the scene, the latest records";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -124,6 +125,7 @@ fn print(method: &str, answer: &Value) {
                 .unwrap_or_default();
             println!("people: {}", people.join(", "));
             println!("session: {}", answer["session"].as_str().unwrap_or("-"));
+            println!("scene: {}", answer["scene"].as_str().unwrap_or("-"));
             println!("recent:");
             for line in answer["recent"].as_array().into_iter().flatten() {
                 println!("  {}", line.as_str().unwrap_or_default());

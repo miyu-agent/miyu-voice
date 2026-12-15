@@ -7,12 +7,20 @@
 //! 名字后面加 `?`（施工 LV-6），身份不加。开始一轮、并进调 `session.respond`；打断调 `session.interrupt`
 //! （排着的留着）再记「听到了哪里」；没说出来的句子记一笔。会话被删了（`session_not_found`）重开一个、这一句重发一次，
 //! 照语音助手（施工 VO-54）。
+//!
+//! 场景（施工 LV-9，`scene.rs`）：别的包经总线把一个 `live` 的场所会话交过来，场所、会话、主人的身份、别人身份的前缀作为一组
+//! （[`Place`]）一起换；行号的表清空，跟着的轮换成新会话的。每一轮记着是在哪个会话里开始的：打断、没说出来的记到那个会话里，
+//! 所以切换以前开始的一轮，打断晚到了也记在旧的会话里。文字参与者的一行（`T<序号>`）由交进来的那一方记进会话，这里只把
+//! 行号和序号对上（[`Work::Text`]）。
+
+mod rounds;
+mod scene;
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use miyu_ext::{Core, CoreError};
+use miyu_ext::{Core, CoreError, MethodError};
 use serde_json::{Value, json};
 use voice_engine::{Brain, Heard, LINES_MAX, Line, Thought};
 use voice_floor::Start;
@@ -22,17 +30,23 @@ use crate::journal::Journal;
 use crate::turns::Turns;
 use crate::words;
 
-/// 场所编号。
+pub use scene::{Scene, SceneRequest};
+
+/// 宿主自己的场所编号。
 pub const VENUE: &str = "talk:local";
-/// 主人在这个平台上的身份，同清单 `[connection] owner`。
+/// 主人在宿主自己的平台上的身份，同清单 `[connection] owner`。
 pub const OWNER: &str = "talk:owner";
-/// 场所插件的名字：`stay_silent` 只在这个场所里给。
+/// 场所插件的名字：`stay_silent` 只在打开了它的场所里给。
 pub const PLUGIN: &str = "voice-trial";
 /// 排着要调核心的事最多几件；满了丢新来的、记一笔（引擎的心脏不能等）。
 pub const QUEUE_MAX: usize = 256;
+/// 记着几轮是在哪个会话里开始的。
+const ROUNDS_MAX: usize = 64;
+/// 记着哪些会话里记过「回答是念出来的」。
+const NOTED_MAX: usize = 64;
 
 /// 要调核心的一件事。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum Work {
     /// 开会话（起来时、会话没了时）。
     Open,
@@ -61,15 +75,35 @@ pub enum Work {
     },
     /// 没说出来的句子。
     Unsaid {
+        /// 哪一轮。
+        round: u64,
         /// 这几句。
         texts: Vec<String>,
+    },
+    /// 打开、换、关掉场景（施工 LV-9）；做完把结果交回 `reply`。
+    Scene {
+        /// 要做什么。
+        request: SceneRequest,
+        /// 结果交到哪里。
+        reply: SyncSender<Result<(), MethodError>>,
+    },
+    /// 文字参与者的一行（施工 LV-9）：已经由交进来的一方记进了会话，序号是 `seq`；行号 `id` 交给了引擎。
+    Text {
+        /// 行号（`T<序号>`）。
+        id: String,
+        /// 会话里的序号。
+        seq: u64,
+        /// 发的人。
+        from: String,
+        /// 付费的：致谢里必须说到的词（补上名字时用）。
+        words: Vec<String>,
     },
 }
 
 /// 头脑的事件交到哪里（引擎的 [`voice_engine::Handle::brain`]；测试里换成记下来）。
 pub type Sink = Box<dyn Fn(Thought) + Send + Sync>;
 
-/// 两边共用的：会话编号、会话的人格、主人是谁、跟着的轮、头脑的事件交到哪里。
+/// 两边共用的：会话编号、会话的人格、主人是谁、跟着的轮、头脑的事件交到哪里、现在的场景。
 #[derive(Default)]
 pub struct Shared {
     /// 现在的会话。
@@ -82,6 +116,8 @@ pub struct Shared {
     pub turns: Mutex<Turns>,
     /// 头脑的事件交到哪里（引擎起来以后才有）。
     pub sink: OnceLock<Sink>,
+    /// 现在的场景（施工 LV-9）；没有的是在宿主自己的会话里。
+    pub scene: Mutex<Option<Scene>>,
 }
 
 impl Shared {
@@ -93,7 +129,7 @@ impl Shared {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -154,11 +190,44 @@ impl Brain for TalkBrain {
         });
     }
 
-    fn unsaid(&mut self, _round: u64, texts: &[String]) {
+    fn unsaid(&mut self, round: u64, texts: &[String]) {
         self.send(Work::Unsaid {
+            round,
             texts: texts.to_vec(),
         });
     }
+}
+
+/// 一组一起换的：场所、主人的身份、别人身份的前缀（场所的平台）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// 场所编号。
+    pub venue: String,
+    /// 主人在这个场所里的身份。
+    pub owner: String,
+    /// 别人的身份是 `<前缀>:<写法>`。
+    pub prefix: String,
+}
+
+impl Place {
+    /// 宿主自己的场所。
+    #[must_use]
+    pub fn local() -> Place {
+        Place {
+            venue: VENUE.to_string(),
+            owner: OWNER.to_string(),
+            prefix: "talk".to_string(),
+        }
+    }
+}
+
+/// 记进会话的一行：行号、序号、说话人的写法、付费的词。
+#[derive(Debug, Clone)]
+struct Booked {
+    id: String,
+    seq: u64,
+    name: String,
+    words: Vec<String>,
 }
 
 /// 照先后调核心的那一个。
@@ -169,8 +238,14 @@ pub struct Desk {
     /// 建会话时带的人格、预设（空的不带）。
     persona: String,
     preset: String,
+    /// 现在的场所。
+    place: Place,
     /// 行号 → 会话里的序号、说话人。
-    lines: VecDeque<(String, u64, String)>,
+    lines: VecDeque<Booked>,
+    /// 每一轮是在哪个会话里开始的。
+    rounds: VecDeque<(u64, String)>,
+    /// 记过「回答是念出来的」的会话。
+    noted: VecDeque<String>,
     /// 平台消息编号的前缀（这个进程起来的时刻）和序号。
     stamp: u128,
     sent: u64,
@@ -200,7 +275,10 @@ impl Desk {
             journal,
             persona,
             preset,
+            place: Place::local(),
             lines: VecDeque::new(),
+            rounds: VecDeque::new(),
+            noted: VecDeque::new(),
             stamp,
             sent: 0,
         }
@@ -225,9 +303,24 @@ impl Desk {
             Work::Start(start) => self.start(&start),
             Work::Merge { round, lines } => self.merge(round, &lines),
             Work::Interrupt { round, heard } => self.interrupt(round, &heard),
-            Work::Unsaid { texts } => {
-                self.note(&words::unsaid(&texts));
+            Work::Unsaid { round, texts } => {
+                let session = self.session_of(round);
+                self.note_in(session, &words::unsaid(&texts));
             }
+            Work::Scene { request, reply } => {
+                let _ = reply.try_send(self.scene(request));
+            }
+            Work::Text {
+                id,
+                seq,
+                from,
+                words,
+            } => self.book(Booked {
+                id,
+                seq,
+                name: from,
+                words,
+            }),
         }
     }
 
@@ -251,7 +344,7 @@ impl Desk {
         answer
     }
 
-    /// 打开（找回或者造）这个场所的会话，订阅它。
+    /// 打开（找回或者造）宿主自己的场所的会话，订阅它。
     ///
     /// # Errors
     ///
@@ -276,28 +369,35 @@ impl Desk {
                 json!({"session": session, "facts": [{"kind": "voice", "text": words::INTRO}]}),
             )
             .map_err(|error| format!("session.note: {error}"))?;
+            self.noted(&session);
         }
         let subscribed = self
             .call("subscribe", json!({"stream": "events", "session": session}))
             .map_err(|error| format!("subscribe: {error}"))?;
         *lock(&self.shared.persona) = subscribed["persona"].as_str().map(str::to_string);
-        lock(&self.shared.turns).follow(&session);
-        *lock(&self.shared.session) = Some(session.clone());
-        self.lines.clear();
+        self.switch(Place::local(), &session);
         self.journal.note("open", json!({"session": session}));
         Ok(())
     }
 
-    /// 平台上的身份：主人是 `talk:owner`，别人是 `talk:<写法>`。
+    /// 换到 `place` 的会话 `session`：跟着的轮、行号的表跟着换。
+    fn switch(&mut self, place: Place, session: &str) {
+        lock(&self.shared.turns).follow(session);
+        *lock(&self.shared.session) = Some(session.to_string());
+        self.place = place;
+        self.lines.clear();
+    }
+
+    /// 平台上的身份：主人是这个场所里主人的身份，别人是 `<前缀>:<写法>`。
     fn identity(&self, speaker: &str) -> String {
         if lock(&self.shared.owner).as_deref() == Some(speaker) {
-            OWNER.to_string()
+            self.place.owner.clone()
         } else {
-            format!("talk:{speaker}")
+            format!("{}:{speaker}", self.place.prefix)
         }
     }
 
-    /// 记成旁听；会话没了的重开一次、重发一次。
+    /// 记成旁听；会话没了的重开一次、重发一次（场景里的会话没了：回到自己的会话，这一句不重发）。
     fn record(&mut self, id: String, line: &Line) {
         self.sent += 1;
         let external = self.identity(&line.speaker);
@@ -313,103 +413,56 @@ impl Desk {
         let mut sent = self.call("session.send", params(&session));
         if let Err(error) = &sent
             && gone(error)
-            && self.open().is_ok()
-            && let Some(session) = self.session()
         {
-            sent = self.call("session.send", params(&session));
+            if lock(&self.shared.scene).is_some() {
+                self.lost_scene();
+                return;
+            }
+            if self.open().is_ok()
+                && let Some(session) = self.session()
+            {
+                sent = self.call("session.send", params(&session));
+            }
         }
         let Some(seq) = sent.ok().and_then(|answer| answer["events"][0].as_u64()) else {
             return;
         };
-        self.lines.push_back((id, seq, name));
+        self.book(Booked {
+            id,
+            seq,
+            name,
+            words: Vec::new(),
+        });
+    }
+
+    /// 行号和序号对上。
+    fn book(&mut self, booked: Booked) {
+        self.lines.push_back(booked);
         while self.lines.len() > LINES_MAX {
             self.lines.pop_front();
         }
     }
 
-    /// 行号换成序号（没记上的跳过），连同最后一行的说话人。
-    fn seqs(&self, ids: &[String]) -> (Vec<u64>, Option<String>) {
+    /// 行号换成序号（没记上的跳过），连同最后一行的说话人、这几行付费的词。
+    fn seqs(&self, ids: &[String]) -> (Vec<u64>, Option<String>, Vec<String>) {
         let mut seqs = Vec::new();
         let mut speaker = None;
+        let mut words = Vec::new();
         for id in ids {
-            if let Some((_, seq, who)) = self.lines.iter().find(|(line, ..)| line == id) {
-                seqs.push(*seq);
-                speaker = Some(who.clone());
+            if let Some(booked) = self.lines.iter().find(|booked| booked.id == *id) {
+                seqs.push(booked.seq);
+                speaker = Some(booked.name.clone());
+                words.extend(booked.words.iter().cloned());
             }
         }
-        (seqs, speaker)
+        (seqs, speaker, words)
     }
 
-    /// 开始一轮：有行可回的回这几行、带上当前情况；没有的只记当前情况那一句作为事实（它开始这一轮）。
-    fn start(&mut self, start: &Start) {
-        let round = start.round;
-        let Some(session) = self.session() else {
-            self.shared.think(Thought::Ended { round });
-            return;
-        };
-        let (seqs, speaker) = self.seqs(&start.lines);
-        let tail = words::tail(start, speaker.as_deref(), &[]);
-        let params = if seqs.is_empty() {
-            let Some(fact) = tail else {
-                self.shared.think(Thought::Ended { round });
-                return;
-            };
-            lock(&self.shared.turns).expect_facts(round);
-            json!({"session": session, "facts": [{"kind": "voice", "text": fact}]})
-        } else {
-            lock(&self.shared.turns).expect(round, seqs.clone(), true);
-            let mut params = json!({"session": session, "to": seqs});
-            if let Some(tail) = tail {
-                params["tail"] = tail.into();
-            }
-            params
-        };
-        if let Err(error) = self.call("session.respond", params) {
-            lock(&self.shared.turns).forget(round);
-            self.shared.think(Thought::Ended { round });
-            if gone(&error) {
-                let _ = self.open();
-            }
-        }
-    }
-
-    /// 并进正在跑的一轮（不带 `tail`：核心留着这一轮原来那一句）。
-    fn merge(&mut self, round: u64, ids: &[String]) {
-        let (seqs, _) = self.seqs(ids);
-        let Some(session) = self.session() else {
-            return;
-        };
-        if seqs.is_empty() {
-            return;
-        }
-        lock(&self.shared.turns).expect(round, seqs.clone(), false);
-        if self
-            .call("session.respond", json!({"session": session, "to": seqs}))
-            .is_err()
-        {
-            lock(&self.shared.turns).forget(round);
-        }
-    }
-
-    /// 打断（排着的留着；已经结束了的回 `not_running`，照样记听到了哪里）。
-    fn interrupt(&mut self, _round: u64, heard: &Heard) {
-        let Some(session) = self.session() else {
-            return;
-        };
-        let _ = self.call(
-            "session.interrupt",
-            json!({"session": session, "queued": "keep"}),
-        );
-        self.note(&words::interrupted(heard));
-    }
-
-    /// 记一块事实。
-    fn note(&mut self, text: &str) {
-        if let Some(session) = self.session() {
-            let _ = self.call(
-                "session.note",
-                json!({"session": session, "facts": [{"kind": "voice", "text": text}]}),
-            );
+    /// 记下 `session` 里记过「回答是念出来的」。
+    fn noted(&mut self, session: &str) {
+        self.noted.push_back(session.to_string());
+        while self.noted.len() > NOTED_MAX {
+            self.noted.pop_front();
         }
     }
 }

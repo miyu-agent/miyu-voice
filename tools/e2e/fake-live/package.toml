@@ -1,0 +1,32 @@
+# 假的直播包（施工 LV-9）：只给端到端测试用，不发布。程序是 crates/miyu-voice-trial/examples/fake_live.rs 编出来的 fake_live，
+# 装的时候拷成 bin/fake-live。它和试用包都声明平台 live：它造 live:test 的会话、往里记旁听的文字，试用包往同一个会话里记听到的话、
+# 开始和打断每一轮（总线约定见 docs/construction/LV-9-场景和文字参与者.md 第二节）。脚本的路径照环境变量 FAKE_LIVE_SCRIPT。
+
+[package]
+version = "0.1.0"
+miyu = "2026.12.1-rc.1"
+targets = ["linux-x86_64", "macos-aarch64", "windows-x86_64"]
+protocol = [1, 1]
+name = { en = "Fake live stream (tests only)", zh = "假的直播包（只给测试用）", ja = "テスト用の偽ライブ配信パッケージ" }
+summary = { en = "Opens a live:test session and writes text messages into it, following a script", zh = "照脚本造 live:test 的会话、往里记文字消息", ja = "スクリプトどおりに live:test のセッションを作り、文字メッセージを書き込みます" }
+upstream = "https://github.com/miyu-agent/miyu-voice"
+icon = "radio"
+
+[command]
+name = "fake-live"
+program = "fake-live"
+about = { en = "Fake live stream for tests", zh = "测试用的假直播包", ja = "テスト用の偽ライブ配信" }
+
+# act_for_external、sessions.drive：造会话、代观众记旁听的文字；packages.call：调 conversation；events.read：订阅（探针用）。
+[process]
+args = ["serve"]
+start = "always"
+capabilities = ["act_for_external", "events.read", "sessions.drive", "packages.call"]
+
+[connection]
+platform = "live"
+owner = "live:owner"
+
+[export]
+provides = ["fake-stage"]
+methods = ["fake-stage.event"]

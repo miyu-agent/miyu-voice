@@ -7,14 +7,43 @@ use voice_floor::{Note, Verdict};
 pub enum Entry {
     /// 场控记的一笔（做了什么、为什么、等了多久）。
     Floor(Note),
-    /// 一段话判断完了：记成了哪一行、谁说的、对谁说、依据。
+    /// 一段话判断完了：记成了哪一行、谁说的、说了什么、对谁说、依据。
     Judged {
         /// 头脑交回的行的编号。
         line: String,
         /// 说话人。
         speaker: String,
+        /// 说了什么（施工 LV-9：字幕用）。
+        text: String,
         /// 判断。
         verdict: Verdict,
+    },
+    /// 一轮开始了、结束了（施工 LV-9：字幕用）。由场控的那几笔（开始、打断、结束）拼出来，结束时再看这一轮有没有交给场控过句子。
+    Round {
+        /// 哪一轮。
+        round: u64,
+        /// 怎么了。
+        state: RoundState,
+    },
+    /// 一句开始播了（嘴报的「开始播了」，施工 LV-9）。
+    Saying {
+        /// 哪一轮。
+        round: u64,
+        /// 哪一句。
+        id: u64,
+        /// 念的文字。
+        text: String,
+        /// 时长（毫秒）。
+        duration: u64,
+    },
+    /// 开始播了的那一句播完了，或者被停了、出错了（施工 LV-9）。
+    Said {
+        /// 哪一轮。
+        round: u64,
+        /// 哪一句。
+        id: u64,
+        /// 完整播完了没有。
+        finished: bool,
     },
     /// 认字说不清楚，或者没有字：不记台本、不交场控。
     Unclear {
@@ -68,6 +97,19 @@ pub enum Entry {
         /// 哪一种。
         what: Stale,
     },
+}
+
+/// 一轮怎么了（[`Entry::Round`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoundState {
+    /// 开始了。
+    Started,
+    /// 正常结束了，交给场控过句子。
+    Ended,
+    /// 被打断了（人声、「让它停」、「对它说」打开）。
+    Interrupted,
+    /// 正常结束了，一句都没有交给场控（它选择不说）。
+    Silent,
 }
 
 /// 哪里满了。

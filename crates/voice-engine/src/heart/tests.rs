@@ -5,3 +5,4 @@ mod listen;
 mod real;
 mod speak;
 pub(crate) mod stage;
+mod written;
