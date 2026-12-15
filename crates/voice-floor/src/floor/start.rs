@@ -354,14 +354,36 @@ impl Floor {
             mode: self.mode,
             hot: now < self.hot_end(),
             previous: self.previous,
-            since_ai: self.ai_end.map(|ai| now.saturating_sub(ai.at)),
+            // 换过会话的，安静的时长从切换的时刻和那个时刻里晚的算起（施工 LV-11）。
+            since_ai: self
+                .ai_end
+                .map(|ai| now.saturating_sub(ai.at.max(self.switched_at.unwrap_or(0)))),
             since_voice: if self.voice.is_some() {
                 Some(0)
             } else {
-                self.voice_end.map(|end| now.saturating_sub(end))
+                self.voice_end
+                    .map(|end| now.saturating_sub(end.max(self.switched_at.unwrap_or(0))))
             },
             waiting: self.pending.paid.len() + self.pending.named.len() + self.pending.plain.len(),
+            quiet: self.silent_for(now),
         }
+    }
+
+    /// 安静了多久：离人声结束、AI 的声音结束、上一条文字、起来或者换会话（`born`）里最晚的那个（施工 LV-11）。
+    fn silent_for(&self, now: u64) -> u64 {
+        if self.voice.is_some() || self.playing.is_some() {
+            return 0;
+        }
+        [
+            self.born,
+            self.voice_end,
+            self.ai_end.map(|ai| ai.at),
+            self.last_text,
+        ]
+        .into_iter()
+        .flatten()
+        .max()
+        .map_or(0, |last| now.saturating_sub(last))
     }
 }
 

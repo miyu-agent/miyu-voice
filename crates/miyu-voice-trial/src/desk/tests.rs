@@ -100,6 +100,7 @@ fn start(round: u64, reason: Reason, lines: &[&str]) -> Start {
             previous: Previous::Nothing,
             since_ai: None,
             since_voice: Some(45_000),
+            quiet: 45_000,
             waiting: 0,
         },
     }

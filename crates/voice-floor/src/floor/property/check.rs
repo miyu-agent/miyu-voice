@@ -243,3 +243,44 @@ pub(super) fn check_rounds(record: &[(u64, Item)], before: u64) -> Vec<String> {
     }
     problems
 }
+
+/// 换会话（施工 LV-11）：`Switch` 以后、下一个交进来的事件（包括「到点了」）以前，不交「开始一轮」；切换以后开始的轮
+/// 回的行，没有一行是切换以前交进来的（判断完的话、文字）。
+pub(super) fn check_switch(record: &[(u64, Item)]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let mut old: Vec<String> = Vec::new();
+    let mut just_switched = None;
+    for (at, item) in record {
+        match item {
+            Item::In(event) => {
+                just_switched = None;
+                match event {
+                    Event::Judged(judged) => seen.push(judged.line.clone()),
+                    Event::Written(written) => seen.push(written.id.clone()),
+                    Event::Switch => {
+                        just_switched = Some(*at);
+                        old.append(&mut seen);
+                    }
+                    _ => {}
+                }
+            }
+            Item::Out(Action::Start(start)) => {
+                if let Some(switched) = just_switched {
+                    problems.push(format!(
+                        "round {} started at {at} right after the switch at {switched}",
+                        start.round
+                    ));
+                }
+                if let Some(line) = start.lines.iter().find(|line| old.contains(line)) {
+                    problems.push(format!(
+                        "round {} at {at} answers {line}, which came before a switch",
+                        start.round
+                    ));
+                }
+            }
+            Item::Out(_) => {}
+        }
+    }
+    problems
+}

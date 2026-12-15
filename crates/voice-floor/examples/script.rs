@@ -224,6 +224,7 @@ fn event(value: &Value) -> Result<Event, String> {
             on: value.get("on").and_then(Value::as_bool).unwrap_or(false),
         },
         "hush" => Event::Hush,
+        "switch" => Event::Switch,
         other => return Err(format!("unknown event {other}")),
     })
 }

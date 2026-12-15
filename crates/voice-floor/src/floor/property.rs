@@ -8,6 +8,8 @@
 //! - `deadline()` 总是晚于现在。
 //! - 每一次因为人声打断（停下、让它播完）的时候，这一次人声区间里攒的人声不少于 800 毫秒（施工 LV-6，默认的
 //!   `cut_after`）。
+//! - 换会话（施工 LV-11，`Switch` 也在随机事件里）：`Switch` 以后、下一个交进来的事件以前，不交「开始一轮」；切换以后开始
+//!   的轮不回切换以前交进来的行。
 //!
 //! 听的事件照真的样子来（施工 LV-6）：开口、停顿、接着说、结束都比人声真实的时刻晚到一会儿，带着真实的时刻；人声中间
 //! 随机停几下；偶尔带的时刻比到的时刻还晚一点（采样换算的误差，场控要夹住）。
@@ -18,7 +20,7 @@ use std::collections::BTreeMap;
 
 use super::rng::Rng;
 use crate::{Action, Event, Floor, FloorConfig, Judged, Kind, Mode, Sentence, To, Written};
-use check::{check, check_rounds};
+use check::{check, check_rounds, check_switch};
 
 /// 排着的事件的位置：时间和先后。
 type Key = (u64, u64);
@@ -133,7 +135,10 @@ impl World {
                 85..=86 => {
                     self.schedule(at, Event::Hush);
                 }
-                87..=89 => {
+                87 => {
+                    self.schedule(at, Event::Switch);
+                }
+                88..=89 => {
                     let mode = if self.chance(50) {
                         Mode::Active
                     } else {
@@ -334,6 +339,7 @@ impl World {
 fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
     let mut plays = 0;
     let mut cross_round = 0;
+    let mut switches = 0;
     for seed in 0..1_000 {
         let mut world = World::new(seed);
         world.script(300_000);
@@ -342,6 +348,13 @@ fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
         assert!(problems.is_empty(), "seed {seed}: {problems:?}");
         let problems = check_rounds(&world.record, 800_000);
         assert!(problems.is_empty(), "seed {seed}: {problems:?}");
+        let problems = check_switch(&world.record);
+        assert!(problems.is_empty(), "seed {seed}: {problems:?}");
+        switches += world
+            .record
+            .iter()
+            .filter(|(_, item)| matches!(item, Item::In(Event::Switch)))
+            .count();
         plays += world
             .record
             .iter()
@@ -356,4 +369,5 @@ fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
     // 序列要真的用上了这些规则：播了很多句、开始了很多轮。
     assert!(plays > 10_000, "plays {plays}");
     assert!(cross_round > 10_000, "rounds {cross_round}");
+    assert!(switches > 1_000, "switches {switches}");
 }

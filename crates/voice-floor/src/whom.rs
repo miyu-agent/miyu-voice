@@ -104,6 +104,14 @@ impl Whom {
         self.voices(at) >= 2
     }
 
+    /// 换了会话（施工 LV-11）：和会话有关的短期状态忘掉：最近的文字、AI 刚说完的那一段（接话的窗口）、「对它说」的开关。
+    /// 说过的话（谁在什么时候说过，「最近有没有第二个人声」「交替说话」看它）是房间里的事，照旧。
+    pub fn switch(&mut self) {
+        self.address = None;
+        self.reply = None;
+        self.posts.clear();
+    }
+
     /// 现在留着多少条文字。
     #[must_use]
     pub fn held_posts(&self) -> usize {

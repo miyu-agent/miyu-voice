@@ -1,8 +1,9 @@
 //! 总线上的 `conversation`（施工 LV-9 第二节）：`scene` 把引擎切到别的包给的会话上（或者切回来），`write` 交来一条文字，
 //! `status` 给直播包的面板。参数照约定检查，不对的回 `bad_params`。
 //!
-//! `scene` 的切换由调核心的那一头（`desk`）照先后做，这里等它做完（最多 [`SCENE_WAIT`]）；切成了再动引擎：「让它停」打断正在
-//! 跑的一轮、丢掉排着的句子，「对它说」关掉。`write` 先把行号和序号交给调核心的那一头，再交给引擎，所以引擎因为它开始一轮时，
+//! `scene` 的切换由调核心的那一头（`desk`）照先后做，这里等它做完（最多 [`SCENE_WAIT`]）；切成了再告诉引擎换了会话
+//! （`Control::Switch`，施工 LV-11）：打断正在跑的一轮、丢掉排着的句子、关掉「对它说」，不带「让它停」之后那 30 秒。
+//! `write` 先把行号和序号交给调核心的那一头，再交给引擎，所以引擎因为它开始一轮时，
 //! 那一头一定已经对上了。
 
 use std::sync::Arc;
@@ -125,9 +126,8 @@ impl Service {
         answer
             .recv_timeout(SCENE_WAIT)
             .map_err(|_| MethodError::new("timeout", "Switching took too long."))??;
-        // 切成了：正在跑的一轮打断、排着的句子丢掉（「让它停」），「对它说」关掉。
-        self.control(Control::Hush)?;
-        self.control(Control::Address(false))?;
+        // 切成了：引擎换会话（打断、丢掉排着的、关掉「对它说」，施工 LV-11）。
+        self.control(Control::Switch)?;
         self.address.store(false, Ordering::SeqCst);
         self.journal.note(
             "scene",

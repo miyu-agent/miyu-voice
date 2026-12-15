@@ -178,7 +178,8 @@ fn the_methods_wait_for_the_engine_and_check_their_params() {
     );
 }
 
-/// `scene`：切成了以后「让它停」、关掉「对它说」，回应带插件名和叫法；调核心的那一头拒了的照样回错误、引擎不动。
+/// `scene`：切成了以后告诉引擎换了会话（不是「让它停」），「对它说」算关了，回应带插件名和叫法；调核心的那一头拒了的照样
+/// 回错误、引擎不动。`miyu talk stop` 照旧是「让它停」。
 #[test]
 fn a_scene_answers_with_plugins_and_names_and_quiets_the_engine() {
     let rig = rig();
@@ -221,12 +222,21 @@ fn a_scene_answers_with_plugins_and_names_and_quiets_the_engine() {
     let status = call(&rig.core, "conversation.status", &json!({}), None);
     assert_eq!(status["address"], false);
     assert_eq!(status["names"], json!(["小满"]));
+    // 施工 LV-11：切换只交「换了会话」，不再交「让它停」和「对它说」关。
     let controls: Vec<String> = rig.service.journal.recent();
-    let tail = controls[controls.len() - 3..].join("\n");
+    let tail = controls[controls.len() - 2..].join("\n");
+    assert!(tail.contains("Switch"), "{tail}");
+    let all = controls.join("\n");
     assert!(
-        tail.contains("Hush") && tail.contains("Address(false)"),
-        "{tail}"
+        !all.contains("Hush") && !all.contains("Address(false)"),
+        "{all}"
     );
+    assert_eq!(
+        call(&rig.core, "stop", &json!({}), None),
+        json!({"stopped": true})
+    );
+    let last = rig.service.journal.recent().pop().unwrap_or_default();
+    assert!(last.contains("Hush"), "{last}");
     let off = call(
         &rig.core,
         "conversation.scene",
@@ -267,7 +277,7 @@ fn a_scene_answers_with_plugins_and_names_and_quiets_the_engine() {
     );
     assert!(rig.entries.lock().unwrap().iter().any(|entry| matches!(
         entry,
-        Entry::Floor(note) if note.why == voice_floor::Why::Hush
+        Entry::Floor(note) if note.why == voice_floor::Why::Switch
     )));
 }
 

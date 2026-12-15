@@ -6,7 +6,8 @@
 #   run-talk.sh roundtrip|duck|blip|stop|unsure|scene|paid|readout
 # 后三个是施工 LV-9 的场景：假的直播包（tools/e2e/fake-live，程序是 target/<PROFILE>/examples/fake_live）也装进去，它造 live:test 的
 # 会话、经 conversation.scene 交给试用包、照脚本往会话里记文字并 conversation.write；试用包推来的字幕事件写进 $D/live/received.jsonl。
-#   scene：切到 live:test 以后打开「对它说」，主播说一句、它回答；36 秒时假直播包关掉场景，主播再说一句（记在 talk:local）。
+#   scene：切到 live:test 以后 3 秒来一条普通的文字（施工 LV-11：切换不带「让它停」的 30 秒，看它多久开始一轮）；之后打开
+#   「对它说」，主播说一句、它回答；36 秒时假直播包关掉场景，主播再说一句（记在 talk:local）。
 #   paid：场景里来一条付费的文字（words 是 ["样本观众"]），第一轮的回答故意不说名字，看场控补一轮。
 #   readout：场景里来一条普通的文字，约 6 秒以后主播把同样的字念出来（录音里挑的一句，文字是它的识别结果）。
 # 要的环境变量：MIYU_VOICE_E2E（暂存目录，绝对路径）、MIYU_HOME（空的数据根）、TALK_AUDIO（一男一女的 16 kHz 单声道录音，
@@ -70,7 +71,8 @@ case $SC in
   roundtrip) FIRST='{"chunks": ["好的，我们今天就来体验一下。", "先装系统，再看看日常用的软件。", "有问题随时问我。"], "pause": 0.05}' ;;
   duck|blip|stop) FIRST='{"chunks": '"$LONG"', "pause": 0.05}' ;;
   unsure) FIRST='{"silent": true}' ;;
-  scene) FIRST='{"chunks": ["好的，我们今天就来体验一下。", "先装系统，再看看日常用的软件。", "有问题随时问我。"], "pause": 0.05}' ;;
+  # 第一轮回切换以后 3 秒来的那条普通文字，第二轮回主播。
+  scene) FIRST='{"chunks": ["欢迎来到直播间。"], "pause": 0.05}, {"chunks": ["好的，我们今天就来体验一下。", "先装系统，再看看日常用的软件。", "有问题随时问我。"], "pause": 0.05}' ;;
   # 付费的那一轮故意不说名字；补的那一轮说。
   paid) FIRST='{"chunks": ["谢谢你的礼物！", "祝你今天玩得开心。"], "pause": 0.05}, {"chunks": ["谢谢样本观众！"], "pause": 0.05}' ;;
   readout) FIRST='{"tool": "stay_silent"}' ;;
@@ -110,7 +112,7 @@ if [ -n "$LIVE" ]; then
   # 假直播包的脚本：时刻从 T0（喂麦克风的起点不晚于它）算。
   Z=$(python3 -I -c "import sys; print(int(float(sys.argv[1]) * 1000))" $T0)
   case $SC in
-    scene) STEPS='{"at": 36000, "do": "scene", "on": false}' ;;
+    scene) STEPS='{"after": 3000, "do": "post", "id": "live:u1002", "from": "样本观众", "text": "主播晚上好", "kind": "plain"}, {"at": 36000, "do": "scene", "on": false}' ;;
     paid) STEPS='{"at": 8000, "do": "post", "id": "live:u1001", "from": "样本观众", "text": "送出了一个礼物", "kind": "paid", "words": ["样本观众"]}' ;;
     readout) STEPS='{"at": 14000, "do": "post", "id": "live:u1001", "from": "样本观众", "text": "'"$READ_TEXT"'", "kind": "plain"}' ;;
   esac
@@ -196,8 +198,10 @@ speech = [i for i in items if not i["item"].startswith("silence")][0]
 said = [json.loads(l) for l in open(d + "/measure.json") if '"start"' in l]
 end = t0 + speech["end"]
 print(f"fed speech ends no later than {end:.3f}")
-if said:
-    print(f"first sentence starts at {said[0]['start']:.3f}: at least {round((said[0]['start'] - end) * 1000)} ms later")
+# 喂进去的那句话以后的第一句（scene 场景里切换以后先回了一条文字，那一句在主播开口以前）。
+after = [s for s in said if s["start"] >= end]
+if after:
+    print(f"first sentence starts at {after[0]['start']:.3f}: at least {round((after[0]['start'] - end) * 1000)} ms later")
 else:
     print("no sentence was played")
 try:

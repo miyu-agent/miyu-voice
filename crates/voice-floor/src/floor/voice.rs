@@ -15,6 +15,8 @@ pub(super) enum Cause {
     Hush,
     /// 「对它说」打开时 AI 正在说。
     Address,
+    /// 换了会话（施工 LV-11）。
+    Switch,
 }
 
 impl Floor {
@@ -186,6 +188,7 @@ impl Floor {
             Cause::Voice(lasted) => (Why::Persisted, lasted),
             Cause::Hush => (Why::Hush, 0),
             Cause::Address => (Why::AddressOn, 0),
+            Cause::Switch => (Why::Switch, 0),
         };
         let current = self.round.as_ref().map(|round| round.id);
         let mut reached = Reached {
@@ -207,7 +210,7 @@ impl Floor {
                     reached.done.push(playing.id);
                     note(out, What::LetFinish(playing.id), why, waited);
                 }
-            } else if ours || !playing.finishing || cause == Cause::Hush {
+            } else if ours || !playing.finishing || matches!(cause, Cause::Hush | Cause::Switch) {
                 if ours {
                     reached.cut = Some((playing.id, played));
                 }

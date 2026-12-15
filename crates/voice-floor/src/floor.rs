@@ -13,6 +13,7 @@ mod gap;
 mod rng;
 mod round;
 mod start;
+mod switch;
 mod thanks;
 mod types;
 mod voice;
@@ -97,6 +98,12 @@ pub struct Floor {
     kind_end: [Option<u64>; 3],
     /// 第 5 种上一轮开始的时间（两次之间的间隔从这里算）。
     unsure_start: Option<u64>,
+    /// 最近一次换会话的时刻（施工 LV-11）：「当前情况」里的安静时长不早于它。
+    switched_at: Option<u64>,
+    /// 最近一次换会话以前发出去的最后一个轮的编号：编号不大于它的轮是旧的，迟到的事件只记一笔。
+    switched: u64,
+    /// 换会话时停掉的、排着的句子的编号：迟到的播放事件只记一笔。
+    old_ids: VecDeque<u64>,
 }
 
 /// 正在说的人声（一个人声区间，开口到结束）。时刻都是人声真实的（施工 LV-6）。
@@ -210,6 +217,9 @@ impl Floor {
             doubled: [0; 3],
             kind_end: [None; 3],
             unsure_start: None,
+            switched_at: None,
+            switched: 0,
+            old_ids: VecDeque::new(),
         }
     }
 
@@ -310,6 +320,7 @@ impl Floor {
             Event::PlayStopped { id, .. } => self.play_ended(now, id, true, out),
             Event::Address { on } => self.address(now, on, out),
             Event::Hush => self.hush(now, out),
+            Event::Switch => self.switch(now, out),
             Event::Tick => {}
         }
     }

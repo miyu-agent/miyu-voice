@@ -129,13 +129,28 @@ impl Floor {
     pub(super) fn round_started(&mut self, now: u64, id: u64, out: &mut Vec<Action>) {
         match self.this_round(id) {
             Some(round) => round.activity = now,
-            None => note(out, What::Ignore, Why::Odd(Odd::NotThisRound), 0),
+            None => self.not_this_round(id, out),
         }
+    }
+
+    /// 不属于正在跑的那一轮的后端事件：换会话以前的轮只记一笔（施工 LV-11），别的算不合常理。
+    fn not_this_round(&self, id: u64, out: &mut Vec<Action>) {
+        let why = if self.old_round(id) {
+            Why::Switch
+        } else {
+            Why::Odd(Odd::NotThisRound)
+        };
+        note(out, What::Ignore, why, 0);
     }
 
     /// 出了一句要说的话：属于正在跑的那一轮的排上；不属于的（已经结束的、没开始过的）交「没说出来」。
     pub(super) fn sentence(&mut self, now: u64, sentence: &Sentence, out: &mut Vec<Action>) {
         let playing = self.playing.as_ref().map(|playing| playing.id);
+        if self.old_round(sentence.round) && self.this_round(sentence.round).is_none() {
+            // 换会话以前的轮迟到的一句：那一轮已经整个打断、告诉过了，不再交「没说出来」（施工 LV-11）。
+            note(out, What::Ignore, Why::Switch, 0);
+            return;
+        }
         let Some(round) = self.this_round(sentence.round) else {
             out.push(Action::Unsaid {
                 ids: vec![sentence.id],
@@ -177,8 +192,11 @@ impl Floor {
 
     /// 开始用工具、工具回来了。
     pub(super) fn tool(&mut self, now: u64, id: u64, started: bool, out: &mut Vec<Action>) {
+        if self.this_round(id).is_none() {
+            self.not_this_round(id, out);
+            return;
+        }
         let Some(round) = self.this_round(id) else {
-            note(out, What::Ignore, Why::Odd(Odd::NotThisRound), 0);
             return;
         };
         round.activity = now;
@@ -197,8 +215,11 @@ impl Floor {
     }
 
     pub(super) fn round_ended(&mut self, now: u64, id: u64, out: &mut Vec<Action>) {
+        if self.this_round(id).is_none() {
+            self.not_this_round(id, out);
+            return;
+        }
         let Some(round) = self.this_round(id) else {
-            note(out, What::Ignore, Why::Odd(Odd::NotThisRound), 0);
             return;
         };
         round.activity = now;
@@ -210,6 +231,7 @@ impl Floor {
     }
 
     pub(super) fn play_started(&mut self, now: u64, id: u64, out: &mut Vec<Action>) {
+        let old = self.old_sentence(id);
         match self.playing.as_mut() {
             Some(playing) if playing.id == id && playing.started.is_none() => {
                 playing.started = Some(now);
@@ -218,6 +240,7 @@ impl Floor {
                     round.activity = now;
                 }
             }
+            _ if old => note(out, What::Ignore, Why::Switch, 0),
             _ => note(out, What::Ignore, Why::Odd(Odd::NotPlaying), 0),
         }
     }
@@ -234,11 +257,21 @@ impl Floor {
         }
         if self.recent.contains(&id) {
             if !stopped {
-                note(out, What::Ignore, Why::Odd(Odd::TwiceEnded), 0);
+                let why = if self.old_sentence(id) {
+                    Why::Switch
+                } else {
+                    Why::Odd(Odd::TwiceEnded)
+                };
+                note(out, What::Ignore, why, 0);
             }
             return;
         }
-        note(out, What::Ignore, Why::Odd(Odd::NotPlaying), 0);
+        let why = if self.old_sentence(id) {
+            Why::Switch
+        } else {
+            Why::Odd(Odd::NotPlaying)
+        };
+        note(out, What::Ignore, why, 0);
     }
 
     /// 正在播的那一句到头了（`completed`：完整播完）。记下 AI 的声音什么时候结束，同一轮排着的句子重新起算等空档。

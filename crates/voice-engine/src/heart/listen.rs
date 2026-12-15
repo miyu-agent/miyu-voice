@@ -166,6 +166,10 @@ impl Heart {
                 self.feed_floor(Event::Address { on });
             }
             Control::Hush => self.feed_floor(Event::Hush),
+            Control::Switch => {
+                self.whom.switch();
+                self.feed_floor(Event::Switch);
+            }
         }
     }
 }

@@ -39,11 +39,8 @@ pub fn tail(start: &Start, speaker: Option<&str>, words: &[String]) -> Option<St
         Reason::Paid | Reason::Named | Reason::Plain => Some(TEXT.to_string()),
         Reason::Unsure => Some(UNSURE.to_string()),
         Reason::Silence => {
-            let quiet = start
-                .situation
-                .since_voice
-                .or(start.situation.since_ai)
-                .unwrap_or(0);
+            // 安静的时长由场控给（施工 LV-11）：离人声、AI 的声音、文字、起来或者换会话里最晚的那个；不足一秒的舍掉。
+            let quiet = start.situation.quiet;
             Some(SILENCE.replace("{n}", &(quiet / 1000).to_string()))
         }
         Reason::Thanks => (!words.is_empty()).then(|| THANKS.replace("{words}", &words.join(", "))),
