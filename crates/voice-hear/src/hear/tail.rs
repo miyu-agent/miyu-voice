@@ -1,10 +1,10 @@
-//! 片段交出去以前看它的尾巴（施工 LV-2）：换人后不到 1.5 秒的插话（「好的」「嗯」）落不满一个窗，投票切不开，会并进前
-//! 一个人的片段。尾巴前面有一个够长的低能量空隙、尾巴本身长短合适时，单独给尾巴提取一次声纹，和这个片段的说话人比；
-//! 不像就在空隙处切开。条件就是 [`Config`] 里 `tail_` 开头的那几个数。
+//! 片段交出去以前看它的尾巴（施工 LV-2，LV-3 收紧）：换人后不到 1.5 秒的插话（「好的」「嗯」）落不满一个窗，投票切不开，
+//! 会并进前一个人的片段。尾巴前面有一个够长的低能量空隙、尾巴本身长短合适时，单独给尾巴提取一次声纹，在花名册里找它最像
+//! 的人；最像的那个人不是这个片段的说话人，并且相似度够，才在空隙处切开。尾巴和谁都不像时不切：一个认得出是谁的片段，
+//! 没有别人出现的证据时不切出一截「不确定」。条件就是 [`Config`] 里 `tail_` 开头的那几个数。
 
 use super::Hearer;
 use super::cut::middle;
-use crate::roster::cosine;
 use crate::{Config, Embedder, Vad};
 
 /// 看过尾巴以后怎么办。
@@ -18,8 +18,8 @@ pub(super) enum Tail {
 }
 
 impl<V: Vad, E: Embedder> Hearer<V, E> {
-    /// 看片段 `audio` 的尾巴。「这个片段的说话人」是整个片段的声纹在花名册里最像、并且相似度够「可能」的那个人，拿他在
-    /// 花名册里的声纹和尾巴比；整个片段谁都不像（说话人还不知道）时不切。
+    /// 看片段 `audio` 的尾巴。「这个片段的说话人」是整个片段的声纹在花名册里最像、并且相似度够「可能」的那个人；整个片段
+    /// 谁都不像（说话人还不知道）时不切。尾巴在花名册里最像的人不是他、并且相似度不低于 [`Config::tail_other`] 时切开。
     pub(super) fn tail(&mut self, audio: &[f32]) -> Tail {
         let Some((gap_start, gap_end)) = gap(audio, &self.config) else {
             return Tail::None;
@@ -35,11 +35,11 @@ impl<V: Vad, E: Embedder> Hearer<V, E> {
             Some(ranking) if ranking.score >= self.config.maybe => ranking.best,
             _ => return Tail::Keep(whole),
         };
-        let reference = &self.roster.people()[speaker].voice;
-        if cosine(&tail, reference) < self.config.tail_differ {
-            Tail::Cut(gap_start + (gap_end - gap_start) / 2)
-        } else {
-            Tail::Keep(whole)
+        match self.roster.rank(&tail) {
+            Some(other) if other.best != speaker && other.score >= self.config.tail_other => {
+                Tail::Cut(gap_start + (gap_end - gap_start) / 2)
+            }
+            _ => Tail::Keep(whole),
         }
     }
 }

@@ -1,6 +1,9 @@
-//! 对话引擎里确定性的那一部分（施工 LV-2）。这一步只有「对谁说」：判断一句话是对 AI、对文字参与者、对别的人说的，
-//! 还是不确定。以后场控（话语权、间隔、打断）也放在这个库里。
+//! 对话引擎里确定性的那一部分：「对谁说」（施工 LV-2）和场控（施工 LV-3，[`Floor`]）。
 //!
+//! 「对谁说」判断一句话是对 AI、对文字参与者、对别的人说的，还是不确定。场控管话语权：什么时候让 AI 说、说之前停多久、
+//! 什么时候让它停；它用「对谁说」的判断和按读音比的函数（致谢有没有说到名字）。两样都是确定性的，自己不看钟、不做输入输出。
+//!
+//! 下面是「对谁说」。
 //! 输入是调用者交来的事件（[`Input`]），按发生的先后交；时间一律是毫秒，起点由调用者定，同一个 [`Whom`] 里要用同一个
 //! 起点。每交一个「说了一句」（[`Utterance`]）交回一个判断（[`Verdict`]），带着依据（[`Basis`]）。
 //!
@@ -17,9 +20,15 @@
 //! 只用不花时间的确定性信号；判不出来的留给后面的场控和主模型。AI 的名字由调用者交进来，库里不写死任何名字。
 //! 没有声音上的名字检测时，调用者可以用 [`named`] 按文字兜底，把结果填进 [`Utterance::named`]。
 
+mod floor;
 mod sound;
 mod whom;
 
+pub use floor::{
+    Action, DONE_MAX, Event, Floor, FloorConfig, Held, Judged, Kind, Mode, Note, Odd, PLAIN_MAX,
+    POSTS_MAX, Previous, QUEUE_MAX, RECENT_MAX, Reached, Reason, Row, SENTENCE_TEXT_MAX,
+    SPOKEN_TEXT_MAX, Sentence, Situation, Span, Start, State, WORDS_MAX, What, Why, Written,
+};
 pub use sound::named;
 pub use whom::Whom;
 

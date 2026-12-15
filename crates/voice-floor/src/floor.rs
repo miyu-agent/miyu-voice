@@ -1,0 +1,343 @@
+//! 场控（施工 LV-3）：管话语权的确定性状态机。同一时刻话语权只属于人、AI，或者没有人；它决定什么时候让 AI 说、说之前
+//! 停多久、什么时候让它停。
+//!
+//! 场控自己不看钟、不起线程、不做任何输入输出：调用者交「现在的毫秒数」和一个事件给 [`Floor::handle`]，拿回一串动作；
+//! [`Floor::deadline`] 说下一次需要被叫醒的时刻，调用者到点交一个 [`Event::Tick`]。间隔在范围里随机取，随机数由种子决定，
+//! 同一个种子、同一串事件，动作完全相同。
+//!
+//! 「播这一句」只有一个出口（`gap.rs` 的 `release`），间隔在那里按间隔表统一算：打断、「让它停」、过期、不说话之后都一样，
+//! 没有绕过去的路径。一轮里排着的句子在场控里，到了时候才一句一句交给播放，所以播放那一头同一时刻最多只有一句。
+
+mod config;
+mod gap;
+mod rng;
+mod round;
+mod start;
+mod thanks;
+mod types;
+mod voice;
+
+#[cfg(test)]
+mod property;
+#[cfg(test)]
+mod stage;
+#[cfg(test)]
+mod tests;
+
+use std::collections::VecDeque;
+
+pub use config::{FloorConfig, Span};
+pub use types::{
+    Action, Event, Judged, Kind, Mode, Note, Odd, Previous, Reached, Reason, Row, Sentence,
+    Situation, Start, State, What, Why, Written,
+};
+
+use rng::Rng;
+use round::Round;
+use start::Pending;
+
+/// 等着开始的文字最多留几条：付费的、点名的各 64 条，满了丢最早的（记一笔）。
+pub const POSTS_MAX: usize = 64;
+/// 普通的文字最多留几条：256（真正一起回的只有 [`FloorConfig::plain_max`] 条最新的）。
+pub const PLAIN_MAX: usize = 256;
+/// 一轮里排着的句子最多几句：64，满了以后来的交「没说出来」。
+pub const QUEUE_MAX: usize = 64;
+/// 一轮记着的完整播完的句子、回的行最多几个：256。
+pub const DONE_MAX: usize = 256;
+/// 一条付费文字最多带几个必须说到的词：8。
+pub const WORDS_MAX: usize = 8;
+/// 一句的文字、一轮播出去的文字最多留多少个字（致谢检查用）：一句 1024，一轮 4096。
+pub const SENTENCE_TEXT_MAX: usize = 1024;
+/// 见 [`SENTENCE_TEXT_MAX`]。
+pub const SPOKEN_TEXT_MAX: usize = 4096;
+/// 最近播完、停掉的句子编号最多记几个（认出「同一句播完两次」）：16。
+pub const RECENT_MAX: usize = 16;
+/// 交一个事件以后，内部最多推几步（防止写错的条件来回推不停）。
+const PUMP_MAX: usize = 32;
+
+/// 场控。
+#[derive(Debug, Clone)]
+pub struct Floor {
+    config: FloorConfig,
+    rng: Rng,
+    /// 见过的最晚的时间。
+    now: u64,
+    /// 头一个事件的时间：「安静了很久」从这里起算。
+    born: Option<u64>,
+    mode: Mode,
+    /// 正在说的人声；没有人在说是 `None`。
+    voice: Option<Voice>,
+    /// 人声上一次结束的时间。
+    voice_end: Option<u64>,
+    /// 压低着音量没有。
+    ducked: bool,
+    /// 正在播的那一句。
+    playing: Option<Playing>,
+    /// AI 上一句播完（或者被停下）的时间、是哪一轮的、那一轮到那时一共说了多久。
+    ai_end: Option<AiEnd>,
+    /// 最近播完、停掉的句子编号。
+    recent: VecDeque<u64>,
+    /// 正在跑的那一轮。
+    round: Option<Round>,
+    /// 发出去的最后一个轮的编号。
+    rounds: u64,
+    previous: Previous,
+    /// 排在最前面的那一句在等的间隔（随机取过的数留着，同一个情况不重取）。
+    wait: Option<Wait>,
+    pending: Pending,
+    /// 最近一次「人对 AI 说话」或者「AI 对说话的人说话」的时间：聊得正热看它。
+    hot_mark: Option<u64>,
+    /// 「让它停」以后，到这个时间以前不开始第 4、5、6 种。
+    hush_until: Option<u64>,
+    /// 最近一条文字来的时间。
+    last_text: Option<u64>,
+    /// 第 4、5、6 种的最短间隔各翻了几倍（「它选择不说」）。
+    doubled: [u32; 3],
+    /// 第 4、5、6 种上一轮结束的时间。
+    kind_end: [Option<u64>; 3],
+    /// 第 5 种上一轮开始的时间（两次之间的间隔从这里算）。
+    unsure_start: Option<u64>,
+}
+
+/// 正在说的人声。
+#[derive(Debug, Clone, Copy)]
+struct Voice {
+    onset: u64,
+    /// 700 毫秒的时候看过要不要停没有。
+    decided: bool,
+    /// 8 秒的时候看过准备好的句子要不要过期没有。
+    held: bool,
+}
+
+/// 正在播的那一句。
+#[derive(Debug, Clone)]
+struct Playing {
+    id: u64,
+    round: u64,
+    duration: u64,
+    /// 交出「播这一句」的时间。
+    emitted: u64,
+    /// 播放报「开始播了」的时间。
+    started: Option<u64>,
+    /// 这一轮在这一句以前一共说了多久。
+    spoken_before: u64,
+    /// 这一轮是不是在回应说话的人（聊得正热看它）。
+    to_person: bool,
+    /// 这一轮已经被打断了，这一句剩下不到 500 毫秒，让它播完。
+    finishing: bool,
+    text: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AiEnd {
+    at: u64,
+    round: u64,
+    spoken: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Wait {
+    round: u64,
+    row: Row,
+    from: Option<u64>,
+    target: u64,
+}
+
+/// 场控里留着的东西各有多少（量上限用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Held {
+    /// 等着的付费文字。
+    pub paid: usize,
+    /// 等着的点名文字。
+    pub named: usize,
+    /// 留着的普通文字。
+    pub plain: usize,
+    /// 等这一轮播完再开始的「人对 AI 说的话」。
+    pub addressed: usize,
+    /// 要补上名字的付费文字。
+    pub owed: usize,
+    /// 这一轮排着的句子。
+    pub queued: usize,
+    /// 这一轮记着的完整播完的句子。
+    pub done: usize,
+    /// 这一轮回的行。
+    pub lines: usize,
+    /// 这一轮播出去的文字（字数）。
+    pub text: usize,
+    /// 最近播完、停掉的句子编号。
+    pub recent: usize,
+}
+
+impl Floor {
+    /// 照 `config` 建，随机数的种子是 `seed`。
+    #[must_use]
+    pub fn new(config: FloorConfig, seed: u64) -> Floor {
+        Floor {
+            config,
+            rng: Rng::new(seed),
+            now: 0,
+            born: None,
+            mode: Mode::default(),
+            voice: None,
+            voice_end: None,
+            ducked: false,
+            playing: None,
+            ai_end: None,
+            recent: VecDeque::new(),
+            round: None,
+            rounds: 0,
+            previous: Previous::Nothing,
+            wait: None,
+            pending: Pending::default(),
+            hot_mark: None,
+            hush_until: None,
+            last_text: None,
+            doubled: [0; 3],
+            kind_end: [None; 3],
+            unsure_start: None,
+        }
+    }
+
+    /// 配置。
+    #[must_use]
+    pub fn config(&self) -> &FloorConfig {
+        &self.config
+    }
+
+    /// 交一个事件，拿回这一刻要做的动作。`now` 是现在的毫秒数，起点由调用者定；比上一次还早的按上一次算（记一笔）。
+    /// 到了时候还没处理的事（调用者晚叫了）先按 `now` 处理，再处理这个事件。
+    pub fn handle(&mut self, now: u64, event: Event) -> Vec<Action> {
+        let mut out = Vec::new();
+        let now = self.clock(now, &mut out);
+        self.pump(now, &mut out);
+        self.apply(now, event, &mut out);
+        self.pump(now, &mut out);
+        out
+    }
+
+    /// 下一次需要被叫醒的毫秒数；没有要等的是 `None`。总是晚于最近一次 `handle` 的时间。
+    #[must_use]
+    pub fn deadline(&self) -> Option<u64> {
+        [
+            self.play_due(),
+            self.voice_due(),
+            self.round_due(),
+            self.expire_due(),
+            self.release_due(),
+            self.begin_due(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|at| *at > self.now)
+        .min()
+    }
+
+    /// 现在是五个状态里的哪一个。正在播（包括被打断以后让它播完的那一句）是「AI 在说」；其次有人声是「人在说」。
+    #[must_use]
+    pub fn state(&self) -> State {
+        if self.playing.is_some() {
+            return State::Speaking;
+        }
+        if self.voice.is_some() {
+            return State::Human;
+        }
+        match &self.round {
+            None => State::Quiet,
+            Some(round) if round.working => State::Working,
+            Some(round) if round.played == 0 => State::Preparing,
+            Some(_) => State::Speaking,
+        }
+    }
+
+    /// 留着的东西各有多少。
+    #[must_use]
+    pub fn held(&self) -> Held {
+        let mut held = self.pending.held();
+        if let Some(round) = &self.round {
+            held.queued = round.queue.len();
+            held.done = round.done.len();
+            held.lines = round.lines.len();
+            held.text = round.text.chars().count();
+        }
+        held.recent = self.recent.len();
+        held
+    }
+
+    /// 时间往前走；往回走的按上一次算。
+    fn clock(&mut self, now: u64, out: &mut Vec<Action>) -> u64 {
+        if self.born.is_none() {
+            self.born = Some(now);
+        }
+        if now < self.now {
+            note(out, What::Ignore, Why::Odd(Odd::ClockBack), self.now - now);
+            return self.now;
+        }
+        self.now = now;
+        now
+    }
+
+    fn apply(&mut self, now: u64, event: Event, out: &mut Vec<Action>) {
+        match event {
+            Event::Onset => self.onset(now, out),
+            Event::Quiet => self.quiet(now, out),
+            Event::Judged(judged) => self.judged(now, &judged, out),
+            Event::Written(written) => self.written(now, written, out),
+            Event::Mode(mode) => self.mode = mode,
+            Event::RoundStarted { round } => self.round_started(now, round, out),
+            Event::Sentence(sentence) => self.sentence(now, &sentence, out),
+            Event::ToolStarted { round } => self.tool(now, round, true, out),
+            Event::ToolReturned { round } => self.tool(now, round, false, out),
+            Event::RoundEnded { round } => self.round_ended(now, round, out),
+            Event::PlayStarted { id } => self.play_started(now, id, out),
+            Event::PlayEnded { id } => self.play_ended(now, id, false, out),
+            Event::PlayStopped { id, .. } => self.play_ended(now, id, true, out),
+            Event::Address { on } => self.address(now, on, out),
+            Event::Hush => self.hush(now, out),
+            Event::Tick => {}
+        }
+    }
+
+    /// 到了时候的事按先后推下去，直到没有变化：播放超时、人声的 700 毫秒和 8 秒、一轮超时、句子过期、一轮收尾、播下一句、
+    /// 开始下一轮。
+    fn pump(&mut self, now: u64, out: &mut Vec<Action>) {
+        for _ in 0..PUMP_MAX {
+            let changed = self.watch_play(now, out)
+                || self.watch_voice(now, out)
+                || self.watch_round(now, out)
+                || self.expire(now, out)
+                || self.finish(now, out)
+                || self.release(now, out)
+                || self.begin(now, out);
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// 聊得正热到什么时候为止。
+    fn hot_end(&self) -> u64 {
+        self.hot_mark
+            .map_or(0, |mark| mark.saturating_add(self.config.hot))
+    }
+}
+
+/// 记一笔。
+fn note(out: &mut Vec<Action>, what: What, why: Why, waited: u64) {
+    out.push(Action::Log(Note { what, why, waited }));
+}
+
+/// 按字符截。
+fn clip(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
+/// 往有上限的队列里放：满了丢最早的，交回丢了没有。
+fn push_capped<T>(queue: &mut VecDeque<T>, item: T, limit: usize) -> bool {
+    let mut dropped = false;
+    while queue.len() >= limit.max(1) {
+        queue.pop_front();
+        dropped = true;
+    }
+    queue.push_back(item);
+    dropped
+}

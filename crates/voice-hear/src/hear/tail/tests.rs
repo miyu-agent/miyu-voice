@@ -3,7 +3,7 @@
 
 use super::gap;
 use crate::fake::{
-    FakeEmbedder, FakeVad, JIA, YI, axis, hear, join, names, pieces, samples, voice,
+    BING, FakeEmbedder, FakeVad, JIA, YI, axis, hear, join, names, pieces, samples, voice,
 };
 use crate::tally::as_u64;
 use crate::{Config, Hearer, Roster};
@@ -58,6 +58,35 @@ fn the_same_voice_after_a_gap_is_not_cut() {
     let heard = pieces(&hear(&mut hearer, &audio, 320));
     assert_eq!(names(&heard), ["甲"], "{heard:?}");
     assert!(!heard[0].tail);
+}
+
+#[test]
+fn a_tail_that_sounds_like_nobody_is_not_cut() {
+    // 施工 LV-3 第七节：甲说 3 秒、停 0.15 秒、丙（没登记，和甲、乙的相似度都是 0）说 0.6 秒。尾巴和谁都不像，没有别人
+    // 出现的证据：不切，整段仍然是甲的。LV-2 的条件（和甲的相似度低于 0.40 就切）会在这里切出一截。
+    let audio = join(&[
+        voice(0.0, 0.5),
+        voice(JIA, 3.0),
+        voice(0.0, 0.15),
+        voice(BING, 0.6),
+        voice(0.0, 1.0),
+    ]);
+    let mut hearer = patient();
+    let heard = pieces(&hear(&mut hearer, &audio, 320));
+    assert_eq!(names(&heard), ["甲"], "{heard:?}");
+    assert!(!heard[0].tail, "{heard:?}");
+    // 花名册里乙排在甲前面：尾巴和谁都是 0，「最像的」是乙、不是说话人，但相似度不够，仍然不切。
+    let mut roster = Roster::new();
+    assert!(roster.enroll("乙", &axis(YI)));
+    assert!(roster.enroll("甲", &axis(JIA)));
+    let mut hearer = Hearer::new(
+        FakeVad::with_hangover(0.6),
+        FakeEmbedder,
+        Config::default(),
+        roster,
+    );
+    let heard = pieces(&hear(&mut hearer, &audio, 320));
+    assert_eq!(names(&heard), ["甲"], "{heard:?}");
 }
 
 #[test]

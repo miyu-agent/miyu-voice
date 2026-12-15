@@ -1,0 +1,11 @@
+// 一个人和 AI 一来一回聊 6 句（人 3 句、AI 3 句），AI 的第二次回答被人打断一次。
+// 跑法：script chat.jsonl --auto 300,2500,2 --text（后端一轮出两句、每句 2.5 秒，播放自动扮演）
+{"at": 0, "event": "onset"}
+{"at": 1800, "event": "quiet"}
+{"at": 1900, "event": "judged", "speaker": "甲", "to": "ai", "line": "甲-1", "end": 1800}
+{"at": 9000, "event": "onset"}
+{"at": 10500, "event": "quiet"}
+{"at": 10600, "event": "judged", "speaker": "甲", "to": "ai", "line": "甲-2", "end": 10500}
+{"at": 12000, "event": "onset"}
+{"at": 14500, "event": "quiet"}
+{"at": 14600, "event": "judged", "speaker": "甲", "to": "ai", "line": "甲-3", "end": 14500}

@@ -1,0 +1,27 @@
+// AI 用工具用了 12 秒，其间甲和乙交替说话，然后甲对 AI 说了一句（工具回来前开口，判断到时这一轮还没结束，并进这一轮）。后端由剧本扮演，播放自动扮演。
+// 跑法：script tool.jsonl --player --text
+{"at": 0, "event": "onset"}
+{"at": 1500, "event": "quiet"}
+{"at": 1600, "event": "judged", "speaker": "甲", "to": "ai", "line": "甲-1", "end": 1500}
+{"at": 1700, "event": "round_started", "round": 1}
+{"at": 2000, "event": "sentence", "round": 1, "id": 1, "text": "我查一下", "duration": 1200}
+{"at": 2100, "event": "tool_started", "round": 1}
+{"at": 4000, "event": "onset"}
+{"at": 6000, "event": "quiet"}
+{"at": 6100, "event": "judged", "speaker": "甲", "to": "other", "line": "甲-2", "end": 6000}
+{"at": 6500, "event": "onset"}
+{"at": 8500, "event": "quiet"}
+{"at": 8600, "event": "judged", "speaker": "乙", "to": "other", "line": "乙-1", "end": 8500}
+{"at": 9000, "event": "onset"}
+{"at": 11000, "event": "quiet"}
+{"at": 11100, "event": "judged", "speaker": "甲", "to": "other", "line": "甲-3", "end": 11000}
+{"at": 11500, "event": "onset"}
+{"at": 13000, "event": "quiet"}
+{"at": 13100, "event": "judged", "speaker": "乙", "to": "other", "line": "乙-2", "end": 13000}
+{"at": 13500, "event": "onset"}
+{"at": 14600, "event": "quiet"}
+{"at": 14700, "event": "judged", "speaker": "甲", "to": "ai", "line": "甲-4", "end": 14600}
+{"at": 14100, "event": "tool_returned", "round": 1}
+{"at": 14300, "event": "sentence", "round": 1, "id": 2, "text": "查到了，明天下午有雨", "duration": 3000}
+{"at": 14400, "event": "sentence", "round": 1, "id": 3, "text": "记得带伞", "duration": 1500}
+{"at": 15000, "event": "round_ended", "round": 1}

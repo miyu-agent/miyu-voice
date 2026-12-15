@@ -1,0 +1,100 @@
+//! 场控的配置：施工单 LV-3 第三节的每一个数，加上施工单没有给、开工时定的几个（文档里写明）。时间都是毫秒。
+
+/// 一个范围（毫秒，两头都算）：间隔在里面随机取。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    /// 最短。
+    pub min: u64,
+    /// 最长。
+    pub max: u64,
+}
+
+/// 场控的所有时限和范围。默认值是开工前定的，不为了某个测试去改。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FloorConfig {
+    /// 「聊得正热」看最近多久：10 秒。
+    pub hot: u64,
+    /// 付费的文字在聊得正热时最多等多久：20 秒。
+    pub paid_wait: u64,
+    /// 普通的文字要离 AI 上次说完多久：4 秒。
+    pub plain_after: u64,
+    /// 普通的文字一起回最近多久的：30 秒。
+    pub plain_window: u64,
+    /// 普通的文字一起回最多几条：20。
+    pub plain_max: usize,
+    /// 不确定是对谁说的语音：人声结束以后要空多久：2 秒。
+    pub unsure_after: u64,
+    /// 不确定是对谁说的语音：主动时两次之间至少隔多久：20 秒。
+    pub unsure_every: u64,
+    /// 不确定是对谁说的语音：保守时两次之间至少隔多久：60 秒。
+    pub unsure_every_cautious: u64,
+    /// 安静了很久：主动时多久：40 秒。
+    pub silence: u64,
+    /// 安静了很久：保守时多久：90 秒。
+    pub silence_cautious: u64,
+    /// 「它选择不说」以后最短间隔翻倍，最多翻到多久：5 分钟。
+    pub silent_cap: u64,
+    /// 回应刚对它说完话的人：200 到 600 毫秒。
+    pub reply: Span,
+    /// AI 说完一轮，接着开始另一轮说的第一句：1000 到 2500 毫秒。
+    pub next_round: Span,
+    /// 上一轮连续说了多久以上算长：15 秒。
+    pub long_round: u64,
+    /// 上一轮说得长时：2000 到 4000 毫秒。
+    pub after_long: Span,
+    /// 人声从开口算起持续到多久就停下、打断：700 毫秒。
+    pub cut_after: u64,
+    /// 正在播的这一句剩下不到多久就让它播完：500 毫秒。
+    pub nearly_done: u64,
+    /// AI 在准备时人声持续超过多久，准备好的句子过期：8 秒。
+    pub hold_voice: u64,
+    /// 准备好的句子等不到空档，从交来算起多久过期：8 秒。
+    pub expire: u64,
+    /// 「让它停」以后多久不开始第 4、5、6 种：30 秒。
+    pub hush: u64,
+    /// 一轮多久没有任何事件就当作结束：60 秒（施工单要求写进配置的超时）。
+    pub round_idle: u64,
+    /// 点名叫 AI 的文字最多等多久，过了就不再回：2 分钟。施工单没有给这个数，是 LV-3 开工时定的。
+    pub named_keep: u64,
+    /// 不确定是对谁说的语音，人声结束以后多久还算数：10 秒。施工单没有给这个数，是 LV-3 开工时定的。
+    pub unsure_keep: u64,
+    /// 播放那一头一直不报播完时，按时长再多等多久就当作播完：5 秒。施工单没有给这个数，是 LV-3 开工时定的。
+    pub play_grace: u64,
+}
+
+impl Default for FloorConfig {
+    fn default() -> FloorConfig {
+        FloorConfig {
+            hot: 10_000,
+            paid_wait: 20_000,
+            plain_after: 4_000,
+            plain_window: 30_000,
+            plain_max: 20,
+            unsure_after: 2_000,
+            unsure_every: 20_000,
+            unsure_every_cautious: 60_000,
+            silence: 40_000,
+            silence_cautious: 90_000,
+            silent_cap: 300_000,
+            reply: Span { min: 200, max: 600 },
+            next_round: Span {
+                min: 1_000,
+                max: 2_500,
+            },
+            long_round: 15_000,
+            after_long: Span {
+                min: 2_000,
+                max: 4_000,
+            },
+            cut_after: 700,
+            nearly_done: 500,
+            hold_voice: 8_000,
+            expire: 8_000,
+            hush: 30_000,
+            round_idle: 60_000,
+            named_keep: 120_000,
+            unsure_keep: 10_000,
+            play_grace: 5_000,
+        }
+    }
+}

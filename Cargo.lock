@@ -2416,6 +2416,7 @@ name = "voice-floor"
 version = "0.1.0"
 dependencies = [
  "pinyin",
+ "serde_json",
 ]
 
 [[package]]

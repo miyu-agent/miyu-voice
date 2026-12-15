@@ -1,0 +1,202 @@
+//! 压低和打断：人声开口、结束，700 毫秒停下，剩下不到 500 毫秒让它播完，准备时人声超过 8 秒句子过期，「让它停」，
+//! 「对它说」的开和关。
+
+use super::{Floor, Voice, note};
+use crate::{Action, Previous, Reached, What, Why};
+
+/// 为什么打断这一轮。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cause {
+    /// 人声持续到了 700 毫秒：带着持续了多久。
+    Voice(u64),
+    /// 「让它停」。
+    Hush,
+    /// 「对它说」打开时 AI 正在说。
+    Address,
+}
+
+impl Floor {
+    /// 有人开口了：AI 正在播就压低音量，不停。
+    pub(super) fn onset(&mut self, now: u64, out: &mut Vec<Action>) {
+        if self.voice.is_some() {
+            note(out, What::Ignore, Why::Odd(crate::Odd::DoubleOnset), 0);
+            return;
+        }
+        self.voice = Some(Voice {
+            onset: now,
+            decided: false,
+            held: false,
+        });
+        if self.playing.is_some() && !self.ducked {
+            self.ducked = true;
+            out.push(Action::Duck);
+            note(out, What::Duck, Why::Onset, 0);
+        }
+    }
+
+    /// 人声结束了：压低着的恢复音量。没有开口就来的结束也记下人声结束的时间（宁可多等一会儿）。
+    pub(super) fn quiet(&mut self, now: u64, out: &mut Vec<Action>) {
+        self.voice_end = Some(now);
+        let Some(voice) = self.voice.take() else {
+            note(
+                out,
+                What::Ignore,
+                Why::Odd(crate::Odd::QuietWithoutOnset),
+                0,
+            );
+            return;
+        };
+        if self.ducked {
+            self.ducked = false;
+            out.push(Action::Unduck);
+            note(
+                out,
+                What::Unduck,
+                Why::VoiceEnded,
+                now.saturating_sub(voice.onset),
+            );
+        }
+    }
+
+    /// AI 是不是「在说」：正在播（被打断以后让它播完的那一句不算，已经打断过了），或者这一轮已经开始播、不在用工具。
+    pub(super) fn ai_speaking(&self) -> bool {
+        if let Some(playing) = &self.playing {
+            return !playing.finishing;
+        }
+        self.round
+            .as_ref()
+            .is_some_and(|round| round.played > 0 && !round.working)
+    }
+
+    /// 人声到了 700 毫秒、8 秒的时候各看一次。
+    pub(super) fn watch_voice(&mut self, now: u64, out: &mut Vec<Action>) -> bool {
+        let Some(voice) = self.voice else {
+            return false;
+        };
+        let lasted = now.saturating_sub(voice.onset);
+        if !voice.decided && lasted >= self.config.cut_after {
+            self.voice = Some(Voice {
+                decided: true,
+                ..voice
+            });
+            if self.ai_speaking() {
+                self.cut_off(now, Cause::Voice(lasted), out);
+            }
+            return true;
+        }
+        if !voice.held && lasted >= self.config.hold_voice {
+            self.voice = Some(Voice {
+                held: true,
+                ..voice
+            });
+            if let Some(round) = self.round.as_mut()
+                && round.played == 0
+                && !round.queue.is_empty()
+            {
+                let ids: Vec<u64> = round.queue.drain(..).map(|queued| queued.id).collect();
+                let count = ids.len();
+                out.push(Action::Unsaid { ids });
+                note(out, What::Unsaid(count), Why::LongVoice, lasted);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// 人声的 700 毫秒、8 秒什么时候到（到了会有事做的才算）。
+    pub(super) fn voice_due(&self) -> Option<u64> {
+        let voice = self.voice?;
+        let cut = (!voice.decided && self.ai_speaking())
+            .then(|| voice.onset.saturating_add(self.config.cut_after));
+        let hold = (!voice.held
+            && self
+                .round
+                .as_ref()
+                .is_some_and(|round| round.played == 0 && !round.queue.is_empty()))
+        .then(|| voice.onset.saturating_add(self.config.hold_voice));
+        match (cut, hold) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// 打断这一轮：正在播的停掉（人声打断时剩下不到 500 毫秒的让它播完），排着的丢掉，交出「打断这一轮」，带着听到了哪里。
+    pub(super) fn cut_off(&mut self, now: u64, cause: Cause, out: &mut Vec<Action>) {
+        let (why, waited) = match cause {
+            Cause::Voice(lasted) => (Why::Persisted, lasted),
+            Cause::Hush => (Why::Hush, 0),
+            Cause::Address => (Why::AddressOn, 0),
+        };
+        let current = self.round.as_ref().map(|round| round.id);
+        let mut reached = Reached {
+            done: self
+                .round
+                .as_ref()
+                .map(|round| round.done.clone())
+                .unwrap_or_default(),
+            cut: None,
+        };
+        if let Some(playing) = self.playing.as_mut() {
+            let started = playing.started.unwrap_or(playing.emitted);
+            let played = now.saturating_sub(started).min(playing.duration);
+            let left = playing.duration - played;
+            let ours = current == Some(playing.round);
+            if matches!(cause, Cause::Voice(_)) && left < self.config.nearly_done {
+                if ours && !playing.finishing {
+                    playing.finishing = true;
+                    reached.done.push(playing.id);
+                    note(out, What::LetFinish(playing.id), why, waited);
+                }
+            } else if ours || !playing.finishing || cause == Cause::Hush {
+                if ours {
+                    reached.cut = Some((playing.id, played));
+                }
+                out.push(Action::Stop);
+                note(out, What::Stop, why, waited);
+                self.end_playing(now, false);
+            }
+        }
+        if let Some(round) = self.round.take() {
+            let id = round.id;
+            out.push(Action::Interrupt { round: id, reached });
+            note(out, What::Interrupt(id), why, waited);
+            self.previous = if cause == Cause::Hush {
+                Previous::Hushed
+            } else {
+                Previous::Interrupted
+            };
+            self.close(now, &round, super::round::Closing::Cut, out);
+        }
+        self.wait = None;
+    }
+
+    /// 「让它停」：立刻停下、打断这一轮；之后一段时间不开始第 4、5、6 种。
+    pub(super) fn hush(&mut self, now: u64, out: &mut Vec<Action>) {
+        self.hush_until = Some(now.saturating_add(self.config.hush));
+        if self.playing.is_some() || self.round.is_some() {
+            self.cut_off(now, Cause::Hush, out);
+        } else {
+            note(out, What::Ignore, Why::Hush, 0);
+        }
+    }
+
+    /// 「对它说」：打开时 AI 正在说就停下、打断这一轮；在人说话中途被关掉就让听的那一头就地结束这一句。
+    pub(super) fn address(&mut self, now: u64, on: bool, out: &mut Vec<Action>) {
+        if on {
+            if self.ai_speaking() {
+                self.cut_off(now, Cause::Address, out);
+            }
+        } else if let Some(voice) = self.voice {
+            out.push(Action::EndUtterance);
+            note(
+                out,
+                What::EndUtterance,
+                Why::AddressOff,
+                now.saturating_sub(voice.onset),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
