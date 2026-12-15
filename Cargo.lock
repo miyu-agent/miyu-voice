@@ -2412,6 +2412,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "voice-engine"
+version = "0.1.0"
+dependencies = [
+ "voice-floor",
+ "voice-hear",
+]
+
+[[package]]
 name = "voice-floor"
 version = "0.1.0"
 dependencies = [

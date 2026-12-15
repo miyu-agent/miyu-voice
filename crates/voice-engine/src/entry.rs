@@ -1,0 +1,103 @@
+//! 交给记录（[`crate::Log`]）的一条条结构化的记录。
+
+use voice_floor::{Note, Verdict};
+
+/// 一条记录。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Entry {
+    /// 场控记的一笔（做了什么、为什么、等了多久）。
+    Floor(Note),
+    /// 一段话判断完了：记成了哪一行、谁说的、对谁说、依据。
+    Judged {
+        /// 头脑交回的行的编号。
+        line: String,
+        /// 说话人。
+        speaker: String,
+        /// 判断。
+        verdict: Verdict,
+    },
+    /// 认字说不清楚，或者没有字：不记台本、不交场控。
+    Unclear {
+        /// 哪一段。
+        piece: u64,
+    },
+    /// 认不了。
+    Unheard {
+        /// 哪一段。
+        piece: u64,
+        /// 认字交回的说明。
+        error: String,
+    },
+    /// 这一句没有可念的（「念得出来」的转换交回了没有），不合成。
+    Unspeakable {
+        /// 哪一轮。
+        round: u64,
+        /// 这一句有多少个字。
+        chars: usize,
+    },
+    /// 合成失败了一句：跳过。
+    SynthFailed {
+        /// 哪一轮。
+        round: u64,
+        /// 哪一句。
+        id: u64,
+        /// 合成交回的说明。
+        error: String,
+    },
+    /// 合成连着失败到了上限：这一轮剩下的不合成。
+    Muted {
+        /// 哪一轮。
+        round: u64,
+    },
+    /// 嘴播一句出错了。
+    PlayFailed {
+        /// 哪一句。
+        id: u64,
+        /// 嘴交回的说明。
+        error: String,
+    },
+    /// 有上限的地方满了，丢了最旧的。
+    Lost {
+        /// 哪里。
+        what: Lost,
+        /// 丢了几件。
+        count: usize,
+    },
+    /// 晚到的、过期的结果：认出来是过期的，丢掉。
+    Stale {
+        /// 哪一种。
+        what: Stale,
+    },
+}
+
+/// 哪里满了。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lost {
+    /// 等认字的片段（心脏里，最多 [`crate::EngineConfig::pieces_max`] 段）。
+    Piece,
+    /// 「说」的流水线上的句子。
+    Sentence,
+    /// 运行时：进来的声音。
+    Audio,
+    /// 运行时：交给心脏的消息。
+    Inbox,
+    /// 运行时：排着认字的片段。
+    Recognize,
+    /// 运行时：排着合成的句子。
+    Synthesize,
+    /// 运行时：排着播的段。
+    Play,
+}
+
+/// 哪一种过期的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stale {
+    /// 认出来的字：那一段已经丢了、或者已经认过了。
+    Transcript,
+    /// 头脑的事件：不是正在说的那一轮（被打断了、结束了、没开始过）。
+    Brain,
+    /// 合成好的句子：那一轮被打断了，或者那一句已经不在流水线上。
+    Synthesized,
+    /// 嘴的事件：不是正在播的那一句（停下了的、别人的）。
+    Mouth,
+}

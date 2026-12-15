@@ -1,0 +1,15 @@
+[package]
+name = "voice-engine"
+description = "对话引擎（施工 LV-4）：把听、对谁说、场控、说接成一条链。外面的东西（认字、头脑、合成、嘴、记录）都隔在 trait 后面。只是库。"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+voice-hear = { path = "../voice-hear" }
+voice-floor = { path = "../voice-floor" }
+
+[lints]
+workspace = true

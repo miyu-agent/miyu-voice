@@ -1,0 +1,244 @@
+//! 进出心脏的东西：消息、片段、认出来的字、台本的一行、听到了哪里、一段声音、头脑和嘴报的事件、人的控制。
+
+use std::fmt;
+
+use voice_floor::To;
+use voice_hear::{Confidence, RATE, Who};
+
+/// 认不出是谁的说话人写成这个记号。登记的人用名字，自动归出来的人用 `#编号`。
+pub const UNKNOWN: &str = "?";
+
+/// 「念得出来」的转换：一句文字 → 念的文字；没有可念的交回 `None`（这一句不合成）。由调用者交进来。
+pub type Speakable = Box<dyn Fn(&str) -> Option<String> + Send>;
+
+/// 一个单人片段（时间换成了毫秒）。打印时声音只写有多少个采样。
+#[derive(Clone, PartialEq)]
+pub struct Piece {
+    /// 开始的时间（毫秒）。
+    pub start: u64,
+    /// 结束的时间（毫秒）。
+    pub end: u64,
+    /// 这一段的声音（16 kHz 单声道）。
+    pub audio: Vec<f32>,
+    /// 说话人；认不出的是 `None`。
+    pub speaker: Option<Who>,
+    /// 把握程度：只有「确定」算把握够。
+    pub confidence: Confidence,
+}
+
+impl Piece {
+    /// 从听的那一头的片段换过来：采样位置换成毫秒，`origin` 是采样位置 0 对应的毫秒数（和心脏的钟同一个起点）。
+    #[must_use]
+    pub fn from_hear(piece: voice_hear::Piece, origin: u64) -> Piece {
+        Piece {
+            start: origin.saturating_add(samples_to_ms(piece.start)),
+            end: origin.saturating_add(samples_to_ms(piece.end)),
+            audio: piece.audio,
+            speaker: piece.speaker,
+            confidence: piece.confidence,
+        }
+    }
+}
+
+/// 采样数换成毫秒（16 kHz）。
+pub(crate) fn samples_to_ms(samples: u64) -> u64 {
+    let rate = u64::try_from(RATE).unwrap_or(16_000).max(1);
+    samples.saturating_mul(1000) / rate
+}
+
+impl fmt::Debug for Piece {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Piece")
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .field("audio", &format_args!("<{} samples>", self.audio.len()))
+            .field("speaker", &self.speaker)
+            .field("confidence", &self.confidence)
+            .finish()
+    }
+}
+
+/// 认出来的字。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transcript {
+    /// 文字。
+    pub text: String,
+    /// 清不清楚：不清楚的不记台本、不交场控，只记一笔。
+    pub clear: bool,
+}
+
+/// 台本的一行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    /// 谁说的：登记的人用名字，自动归出来的人用 `#编号`，认不出的是 [`UNKNOWN`]。
+    pub speaker: String,
+    /// 开始的时间（毫秒）。
+    pub start: u64,
+    /// 结束的时间（毫秒）。
+    pub end: u64,
+    /// 说了什么。
+    pub text: String,
+    /// 对谁说的。
+    pub to: To,
+}
+
+/// 听到了哪里：打断一轮时交给头脑。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Heard {
+    /// 完整播完的那几句的文字（照先后）。
+    pub done: Vec<String>,
+    /// 被停的那一句大约播到的地方：按播了的毫秒数占时长的比例，在这一句的文字里按字符取前面那一截；没有被停的、
+    /// 一个字都没播到的是 `None`。
+    pub cut: Option<String>,
+}
+
+/// 一段合成好的声音。打印时声音只写有多少个字节。
+#[derive(Clone, PartialEq, Eq)]
+pub struct Clip {
+    /// 声音（嘴认得的格式，例如 wav）。
+    pub audio: Vec<u8>,
+    /// 时长（毫秒）。
+    pub duration: u64,
+}
+
+impl fmt::Debug for Clip {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Clip")
+            .field("audio", &format_args!("<{} bytes>", self.audio.len()))
+            .field("duration", &self.duration)
+            .finish()
+    }
+}
+
+/// [`crate::Mouth::play`] 怎么回来的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Played {
+    /// 播完了。
+    Finished,
+    /// 被停了。
+    Stopped,
+    /// 出错了（例如没有音箱）。
+    Failed(String),
+}
+
+/// 头脑往回报的事件。`round` 是 [`crate::Brain::start`] 给的轮的编号。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Thought {
+    /// 这一轮开始了。
+    Started {
+        /// 哪一轮。
+        round: u64,
+    },
+    /// 出了一段字（一个字、半句、几句都可以）。
+    Text {
+        /// 哪一轮。
+        round: u64,
+        /// 字。
+        text: String,
+    },
+    /// 开始用工具。
+    ToolStarted {
+        /// 哪一轮。
+        round: u64,
+    },
+    /// 工具回来了。
+    ToolReturned {
+        /// 哪一轮。
+        round: u64,
+    },
+    /// 这一轮结束了。
+    Ended {
+        /// 哪一轮。
+        round: u64,
+    },
+}
+
+impl Thought {
+    /// 哪一轮。
+    #[must_use]
+    pub fn round(&self) -> u64 {
+        match self {
+            Thought::Started { round }
+            | Thought::Text { round, .. }
+            | Thought::ToolStarted { round }
+            | Thought::ToolReturned { round }
+            | Thought::Ended { round } => *round,
+        }
+    }
+}
+
+/// 嘴往回报的事件。`id` 是 [`crate::Job::Play`] 里那一句的编号。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Spoken {
+    /// 开始播了。
+    Started {
+        /// 哪一句。
+        id: u64,
+    },
+    /// 播完了。
+    Ended {
+        /// 哪一句。
+        id: u64,
+    },
+    /// 被停了。
+    Stopped {
+        /// 哪一句。
+        id: u64,
+    },
+    /// 出错了。
+    Failed {
+        /// 哪一句。
+        id: u64,
+        /// 说明。
+        error: String,
+    },
+}
+
+/// 人的控制。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    /// 「对它说」开或者关。
+    Address(bool),
+    /// 「让它停」。
+    Hush,
+}
+
+/// 交给 [`crate::Heart::step`] 的消息。时间不在消息里，由 `step` 的参数交进来。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Msg {
+    /// 听：有人开口了。
+    Onset,
+    /// 听：一个单人片段。
+    Piece(Piece),
+    /// 听：这个人声区间结束了。
+    Quiet,
+    /// 认出来的字：`piece` 是 [`crate::Job::Recognize`] 里的编号。
+    Transcribed {
+        /// 哪一段。
+        piece: u64,
+        /// 认出来的字，或者认不了的说明。
+        result: Result<Transcript, String>,
+    },
+    /// 头脑的事件。
+    Brain(Thought),
+    /// 合成好了一句（或者失败了）。
+    Synthesized {
+        /// 哪一轮。
+        round: u64,
+        /// 哪一句。
+        id: u64,
+        /// 声音，或者合成不了的说明。
+        result: Result<Clip, String>,
+    },
+    /// 嘴的事件。
+    Mouth(Spoken),
+    /// 人的控制。
+    Control(Control),
+    /// 到点了（[`crate::Heart::deadline`] 说的时刻）。
+    Tick,
+}
+
+/// 说话人的写法：登记的人用名字，自动归出来的人用 `#编号`，认不出的用 [`UNKNOWN`]。
+pub(crate) fn label(who: Option<&Who>) -> String {
+    who.map_or_else(|| UNKNOWN.to_string(), ToString::to_string)
+}

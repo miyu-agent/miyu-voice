@@ -1,0 +1,330 @@
+//! 说这一头：头脑的字切句、过「念得出来」、排队合成；合成好的照先后交给场控。播的那一头在 `play.rs`。
+//!
+//! 一轮的句子和头脑的别的事件（开始、开始用工具、工具回来、结束）排在同一条流水线上：前面的句子合成完（或者失败、被丢）
+//! 以前，后面的事件不交给场控。所以头脑先说「结束了」、句子后合成完，场控也是先收到句子再收到结束。
+
+use std::collections::VecDeque;
+
+use voice_floor::{Event, Reason, Sentence, Start};
+
+use super::play::{Fate, Given};
+use super::{Heart, Job, push_capped};
+use crate::split::Splitter;
+use crate::{Clip, Entry, GIVEN_MAX, Lost, SPEECH_MAX, Stale, Thought};
+
+/// 正在说的那一轮。
+pub(super) struct Speech {
+    pub(super) round: u64,
+    pub(super) splitter: Splitter,
+    /// 流水线：照先后排着的句子和事件。
+    pub(super) items: VecDeque<Item>,
+    /// 合成连着失败了几句。
+    failures: u32,
+    /// 连着失败到了上限：这一轮剩下的不合成。
+    muted: bool,
+    /// 头脑说过结束了：再来的事件都过期。
+    ended: bool,
+    /// 这一轮在回应谁（第 1 种开始的，回的那一行的说话人）：播完一句时告诉「对谁说」AI 刚对这个人说完。
+    pub(super) to: Option<String>,
+}
+
+/// 流水线上的一件。
+pub(super) enum Item {
+    Sentence(Pending),
+    Mark(Event),
+}
+
+/// 流水线上的一句。
+pub(super) struct Pending {
+    id: u64,
+    /// 头脑写的原文（「听到了哪里」、「没说出来」交给头脑的是它）。
+    text: String,
+    /// 念的文字（合成的、交给场控的是它）。
+    said: String,
+    state: State,
+}
+
+enum State {
+    /// 在合成。
+    Waiting,
+    /// 合成好了。
+    Ready(Clip),
+    /// 合成失败了（已经记过、告诉过头脑）。
+    Failed,
+}
+
+impl Heart {
+    /// 场控说开始一轮：上一轮流水线上剩下的告诉头脑没说出来，新开一条流水线，再让头脑开始。
+    pub(super) fn started(&mut self, start: &Start) {
+        if let Some(old) = self.speech.take() {
+            let round = old.round;
+            let unsaid = self.drain(old);
+            if !unsaid.is_empty() {
+                self.brain.unsaid(round, &unsaid);
+            }
+        }
+        self.given
+            .retain(|given| matches!(given.fate, Fate::Queued | Fate::Playing));
+        let to = if start.reason == Reason::Addressed {
+            start.lines.first().and_then(|line| self.speaker_of(line))
+        } else {
+            None
+        };
+        self.speech = Some(Speech {
+            round: start.round,
+            splitter: Splitter::default(),
+            items: VecDeque::new(),
+            failures: 0,
+            muted: false,
+            ended: false,
+            to,
+        });
+        self.brain.start(start);
+    }
+
+    /// 头脑的事件：不属于正在说的那一轮的（被打断了、结束了、没开始过）记一笔丢掉。
+    pub(super) fn thought(&mut self, thought: Thought) {
+        let round = thought.round();
+        let Some(speech) = self
+            .speech
+            .as_mut()
+            .filter(|speech| speech.round == round && !speech.ended)
+        else {
+            self.log.record(&Entry::Stale { what: Stale::Brain });
+            return;
+        };
+        match thought {
+            Thought::Started { .. } => self.mark(Event::RoundStarted { round }),
+            Thought::Text { text, .. } => {
+                let sentences = speech.splitter.push(&text);
+                self.sentences(round, sentences);
+            }
+            Thought::ToolStarted { .. } => {
+                // 开始用工具以前的半句先交出去，用工具的时候不让它悬着。
+                let rest = speech.splitter.finish();
+                self.sentences(round, rest);
+                self.mark(Event::ToolStarted { round });
+            }
+            Thought::ToolReturned { .. } => self.mark(Event::ToolReturned { round }),
+            Thought::Ended { .. } => {
+                let rest = speech.splitter.finish();
+                self.sentences(round, rest);
+                self.mark(Event::RoundEnded { round });
+                if let Some(speech) = self.speech.as_mut().filter(|s| s.round == round) {
+                    speech.ended = true;
+                }
+            }
+        }
+        self.release_speech();
+    }
+
+    /// 切出来的句子：过「念得出来」，没有可念的不合成；这一轮不合成了的告诉头脑没说出来；其余的排上、交给合成。
+    fn sentences(&mut self, round: u64, sentences: Vec<String>) {
+        let mut unsaid = Vec::new();
+        for text in sentences {
+            let said = (self.speakable)(&text)
+                .map(|said| said.trim().to_string())
+                .filter(|said| !said.is_empty());
+            let Some(said) = said else {
+                let chars = text.chars().count();
+                self.log.record(&Entry::Unspeakable { round, chars });
+                continue;
+            };
+            self.make_room();
+            let Some(speech) = self
+                .speech
+                .as_mut()
+                .filter(|speech| speech.round == round && !speech.muted)
+            else {
+                unsaid.push(text);
+                continue;
+            };
+            self.next_sentence += 1;
+            let id = self.next_sentence;
+            speech.items.push_back(Item::Sentence(Pending {
+                id,
+                text,
+                said: said.clone(),
+                state: State::Waiting,
+            }));
+            self.jobs.push(Job::Synthesize {
+                round,
+                id,
+                text: said,
+            });
+        }
+        if !unsaid.is_empty() {
+            self.brain.unsaid(round, &unsaid);
+        }
+    }
+
+    /// 头脑的别的事件排上流水线。
+    fn mark(&mut self, event: Event) {
+        self.make_room();
+        if let Some(speech) = self.speech.as_mut() {
+            speech.items.push_back(Item::Mark(event));
+        }
+    }
+
+    /// 流水线满了：丢最旧的一句（记一笔，告诉头脑没说出来），让后面的事件能交出去。
+    fn make_room(&mut self) {
+        while let Some(speech) = self.speech.as_mut() {
+            if speech.items.len() < SPEECH_MAX {
+                return;
+            }
+            let round = speech.round;
+            let oldest = speech
+                .items
+                .iter()
+                .position(|item| matches!(item, Item::Sentence(_)));
+            match oldest.and_then(|index| speech.items.remove(index)) {
+                Some(Item::Sentence(pending)) => {
+                    if !matches!(pending.state, State::Failed) {
+                        self.brain.unsaid(round, &[pending.text]);
+                    }
+                    self.lost(Lost::Sentence, 1);
+                }
+                _ => {
+                    if let Some(Item::Mark(event)) = speech.items.pop_front() {
+                        self.feed_floor(event);
+                    }
+                }
+            }
+            self.release_speech();
+        }
+    }
+
+    /// 合成好了一句（或者失败了）。不在流水线上的（这一轮被打断了、这一句被丢了）记一笔丢掉。
+    pub(super) fn synthesized(&mut self, round: u64, id: u64, result: Result<Clip, String>) {
+        let limit = self.config.failures_max.max(1);
+        let Some(speech) = self.speech.as_mut().filter(|speech| speech.round == round) else {
+            self.log.record(&Entry::Stale {
+                what: Stale::Synthesized,
+            });
+            return;
+        };
+        let Some(pending) = speech.items.iter_mut().find_map(|item| match item {
+            Item::Sentence(pending)
+                if pending.id == id && matches!(pending.state, State::Waiting) =>
+            {
+                Some(pending)
+            }
+            _ => None,
+        }) else {
+            self.log.record(&Entry::Stale {
+                what: Stale::Synthesized,
+            });
+            return;
+        };
+        match result {
+            Ok(clip) => {
+                pending.state = State::Ready(clip);
+                speech.failures = 0;
+            }
+            Err(error) => {
+                pending.state = State::Failed;
+                let text = pending.text.clone();
+                speech.failures += 1;
+                let mute = speech.failures >= limit && !speech.muted;
+                self.log.record(&Entry::SynthFailed { round, id, error });
+                self.brain.unsaid(round, &[text]);
+                if mute {
+                    self.mute(round);
+                }
+            }
+        }
+        self.release_speech();
+    }
+
+    /// 合成连着失败到了上限：这一轮剩下的不合成，告诉头脑没说出来，等这一轮结束。
+    fn mute(&mut self, round: u64) {
+        let Some(speech) = self.speech.as_mut().filter(|speech| speech.round == round) else {
+            return;
+        };
+        speech.muted = true;
+        let mut unsaid = Vec::new();
+        speech.items.retain(|item| match item {
+            Item::Sentence(pending) if matches!(pending.state, State::Waiting) => {
+                unsaid.push(pending.text.clone());
+                false
+            }
+            _ => true,
+        });
+        self.log.record(&Entry::Muted { round });
+        self.jobs.push(Job::Forget { round });
+        if !unsaid.is_empty() {
+            self.brain.unsaid(round, &unsaid);
+        }
+    }
+
+    /// 从流水线的最前面起，合成好了的句子和事件照先后交给场控；碰到还在合成的就停。
+    fn release_speech(&mut self) {
+        loop {
+            let Some(speech) = self.speech.as_mut() else {
+                return;
+            };
+            let round = speech.round;
+            if matches!(
+                speech.items.front(),
+                None | Some(Item::Sentence(Pending {
+                    state: State::Waiting,
+                    ..
+                }))
+            ) {
+                return;
+            }
+            match speech.items.pop_front() {
+                Some(Item::Mark(event)) => self.feed_floor(event),
+                Some(Item::Sentence(Pending {
+                    id,
+                    text,
+                    said,
+                    state: State::Ready(clip),
+                })) => {
+                    let duration = clip.duration;
+                    let given = Given {
+                        id,
+                        round,
+                        text,
+                        said: said.clone(),
+                        duration,
+                        clip: Some(clip),
+                        fate: Fate::Queued,
+                    };
+                    push_capped(&mut self.given, given, GIVEN_MAX);
+                    self.feed_floor(Event::Sentence(Sentence {
+                        round,
+                        id,
+                        text: said,
+                        duration,
+                    }));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// 一条流水线不要了：还没交给场控的句子的原文（照先后）；还有在合成的，让合成的那一头丢掉这一轮排着的。
+    pub(super) fn drain(&mut self, speech: Speech) -> Vec<String> {
+        let mut forget = false;
+        let mut unsaid = Vec::new();
+        for item in speech.items {
+            if let Item::Sentence(pending) = item {
+                match pending.state {
+                    State::Waiting => {
+                        forget = true;
+                        unsaid.push(pending.text);
+                    }
+                    State::Ready(_) => unsaid.push(pending.text),
+                    State::Failed => {}
+                }
+            }
+        }
+        if forget {
+            self.jobs.push(Job::Forget {
+                round: speech.round,
+            });
+        }
+        unsaid
+    }
+}

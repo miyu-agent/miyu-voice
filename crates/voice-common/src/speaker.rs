@@ -6,6 +6,8 @@
 //! disconnected`）以后，开着的那个音箱再也不取声音，原来「等放完」就永远等下去——下沉那声卡在那里、攥着排队的锁，
 //! 下一次开始听的上扬那声排在它后面，录音就一直停在「还没开始听」，`stt.stop` 也叫不停。现在声音服务报了错的音箱标成坏的，
 //! 下次用时重开；放的时候 [`STALL`] 之内一点都没取走的也当坏了，停下、扔掉、交回 [`PlayError::NoSpeaker`]，不再无限等。
+//!
+//! 对话引擎要的两样（施工 LV-4，只加不改）：[`Speaker::set_volume`] 调音量，[`Speaker::position`] 报放到了哪里。
 
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -55,6 +57,32 @@ struct Inner {
     uses: AtomicU64,
     /// 旁听的。
     tap: Option<Tap>,
+    /// 音量和正在放的那一段（施工 LV-4）。
+    now: Mutex<Now>,
+}
+
+/// 音量（`None` 是默认的 1.0）和正在放的那一段：它的 [`Player`]、声卡取走了多少个采样（各声道交错以后的总数）、
+/// 几个声道、采样率。
+#[derive(Default)]
+struct Now {
+    volume: Option<f32>,
+    current: Option<(Arc<Player>, Arc<AtomicU64>, u16, u32)>,
+}
+
+/// 放完（或者停了、出错了）离开时把「正在放的那一段」清掉；只清自己那一段，后来的不动。
+struct Tracked<'a>(&'a Inner, Arc<Player>);
+
+impl Drop for Tracked<'_> {
+    fn drop(&mut self) {
+        let mut now = self.0.now.lock().unwrap_or_else(PoisonError::into_inner);
+        if now
+            .current
+            .as_ref()
+            .is_some_and(|c| Arc::ptr_eq(&c.0, &self.1))
+        {
+            now.current = None;
+        }
+    }
 }
 
 struct Open {
@@ -123,6 +151,36 @@ impl Speaker {
         }
         stopped
     }
+
+    /// 调音量（施工 LV-4）：夹在 0.0 到 1.0 里，不是数（`NaN`）的不理。正在放的那一段立刻生效（rodio 每 5 毫秒的声音
+    /// 看一次），以后的每一段也用它，直到再改。默认 1.0。
+    pub fn set_volume(&self, volume: f32) {
+        if volume.is_nan() {
+            return;
+        }
+        let mut now = self
+            .inner
+            .now
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        now.volume = Some(volume.clamp(0.0, 1.0));
+        if let (Some(volume), Some((player, ..))) = (now.volume, &now.current) {
+            player.set_volume(volume);
+        }
+    }
+
+    /// 正在放的那一段已经放了多少毫秒（施工 LV-4），按声卡真正取走的采样算；没有在放时交回 `None`。
+    #[must_use]
+    pub fn position(&self) -> Option<u64> {
+        let now = self
+            .inner
+            .now
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (player, pulled, channels, rate) = now.current.as_ref()?;
+        let frames = pulled.load(Ordering::SeqCst) / u64::from((*channels).max(1));
+        (!player.empty()).then(|| frames.saturating_mul(1000) / u64::from((*rate).max(1)))
+    }
 }
 
 /// [`Speaker::awake`] 交回的：丢掉以前音箱一直开着。
@@ -185,6 +243,14 @@ impl Inner {
         Ok(())
     }
 
+    /// 一段要开始放了（施工 LV-4）：先照现在的音量调好，再记成「正在放的那一段」。在把声音交给它以前叫，第一个采样就是
+    /// 这个音量；和 [`Speaker::set_volume`] 拿同一把锁，谁先谁后这一段最后都是新的音量。
+    fn track(&self, player: &Arc<Player>, pulled: &Arc<AtomicU64>, channels: u16, rate: u32) {
+        let mut now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
+        player.set_volume(now.volume.unwrap_or(1.0));
+        now.current = Some((Arc::clone(player), Arc::clone(pulled), channels, rate));
+    }
+
     /// 这个音箱坏了：还是开着的那一个的话扔掉，下次用时重开。
     fn discard(&self, broken: &Arc<AtomicBool>) {
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
@@ -199,6 +265,7 @@ impl Inner {
     fn play_in_turn(&self, audio: Vec<u8>, mine: u64) -> Result<bool, PlayError> {
         let decoder = Decoder::try_from(Cursor::new(audio))
             .map_err(|error| PlayError::BadAudio(format!("The audio cannot be read: {error}.")))?;
+        let (channels, rate) = (decoder.channels().get(), decoder.sample_rate().get());
         let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
         if self.generation.load(Ordering::SeqCst) != mine {
             return Ok(false);
@@ -211,6 +278,7 @@ impl Inner {
                 return Ok(false);
             };
             let player = Arc::new(Player::connect_new(open.sink.mixer()));
+            self.track(&player, &pulled, channels, rate);
             let counted = Counted::new(decoder, Arc::clone(&pulled));
             match &self.tap {
                 Some(tap) => player.append(Tapped::new(counted, Arc::clone(tap))),
@@ -219,6 +287,7 @@ impl Inner {
             open.playing = Some(Arc::clone(&player));
             (player, Arc::clone(&open.broken))
         };
+        let _tracked = Tracked(self, Arc::clone(&player));
         let mut watch = Watch::new(Instant::now());
         while !player.empty() {
             if self.generation.load(Ordering::SeqCst) != mine {
