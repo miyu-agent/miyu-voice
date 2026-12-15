@@ -1,0 +1,176 @@
+//! 持续监听的「听」（施工 LV-1）：把 16 kHz 单声道的声音切成一段段单人的片段，认出每段是谁说的。
+//!
+//! 输入是 `f32` 帧，一次交多少都可以，来源由调用者决定（麦克风、文件）；库本身不打开任何设备。输出是一串 [`Event`]：
+//! 有人开口（[`Event::Onset`]）、一个单人片段（[`Event::Piece`]）、这个人声区间结束（[`Event::Quiet`]）。
+//!
+//! 做法：人声检测（[`Vad`]）只用来判断「现在有没有人在说话」；人声区间里每 0.5 秒取最近 1.5 秒的声音提取一次声纹
+//! （[`Embedder`]），和花名册（[`Roster`]）里的每个人比余弦相似度；区间按 0.5 秒分成小片，每个小片由盖住它的那几个窗
+//! 投票，相邻小片的说话人不同就在那里切开，切点挪到前后 0.4 秒里能量最低的地方。只等静音切句时，换人的地方经常落在同
+//! 一段里（2026-12-15 在一段双人录音上量过：等 0.6 秒静音时 36.5% 的说话时长落在含两个人的段里）。
+//!
+//! 人声检测和声纹提取各隔在一个 trait 后面：测试里换成假的，不依赖模型文件；真的后端（sherpa-onnx）在回放工具
+//! `examples/replay` 里。
+
+#[cfg(test)]
+mod fake;
+mod hear;
+mod roster;
+mod tally;
+
+use std::fmt;
+
+pub use hear::Hearer;
+pub use roster::{NAME_MAX, Person, Roster, Who, cosine};
+
+/// 采样率：一秒多少个采样。
+pub const RATE: usize = 16_000;
+
+/// 人声检测：只回答「现在有没有人在说话」。
+///
+/// 库按 [`Config::hop`] 一块一块地交声音，每交一块问一次 [`Vad::speaking`]。真的检测器（Silero）判断有延迟：开口以后要
+/// 连着说一会儿才报「在说」，说完以后要静一会儿才报「不说了」。这两段延迟由 [`Vad::lead`]、[`Vad::lag`] 告诉库，库据此
+/// 把人声区间的起止往回挪。
+pub trait Vad {
+    /// 交一块声音。
+    fn accept(&mut self, samples: &[f32]);
+    /// 交完刚才那一块以后，现在是不是有人在说话。
+    fn speaking(&self) -> bool;
+    /// 头一次报「在说」时，真正开口的地方比刚交的那一块的开头还早多少个采样。
+    fn lead(&self) -> usize {
+        0
+    }
+    /// 头一次报「不说了」时，真正说完的地方比刚交的那一块的开头还早多少个采样。
+    fn lag(&self) -> usize {
+        0
+    }
+}
+
+/// 声纹提取：对任意一段采样算一个声纹向量。太短算不出来的交回 `None`。
+pub trait Embedder {
+    /// 算 `samples` 的声纹向量。
+    fn embed(&mut self, samples: &[f32]) -> Option<Vec<f32>>;
+}
+
+/// 把握程度。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confidence {
+    /// 确定：和最像的人相似度不低于 [`Config::sure`]，并且比第二像的人至少高 [`Config::margin`]（只认识一个人时只看
+    /// 前一条）；或者是这一段新开的人。
+    Sure,
+    /// 可能：相似度在 [`Config::maybe`] 和 [`Config::sure`] 之间，或者领先不到 [`Config::margin`]；太短的片段沿用上一个
+    /// 片段的说话人时也记这一档。
+    Likely,
+    /// 不确定：相似度低于 [`Config::maybe`]，并且这一段不够条件新开一个人。说话人是 `None`。
+    Unsure,
+}
+
+/// 一个单人片段。打印（`{:?}`）时声音只写有多少个采样。
+#[derive(Clone, PartialEq)]
+pub struct Piece {
+    /// 开始的采样位置（从头一帧起算）。
+    pub start: u64,
+    /// 结束的采样位置（不含）。
+    pub end: u64,
+    /// 这一段的声音。
+    pub audio: Vec<f32>,
+    /// 说话人；不确定的是 `None`。
+    pub speaker: Option<Who>,
+    /// 把握程度。
+    pub confidence: Confidence,
+    /// 和最像的那个人的余弦相似度；没有算声纹（太短）或者花名册是空的时候是 `None`。
+    pub similarity: Option<f32>,
+    /// 和第二像的那个人的余弦相似度；花名册里不到两个人时是 `None`。
+    pub runner_up: Option<f32>,
+    /// 说话人是不是这一段新开的。
+    pub new_speaker: bool,
+}
+
+impl fmt::Debug for Piece {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Piece")
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .field("audio", &format_args!("<{} samples>", self.audio.len()))
+            .field("speaker", &self.speaker)
+            .field("confidence", &self.confidence)
+            .field("similarity", &self.similarity)
+            .field("runner_up", &self.runner_up)
+            .field("new_speaker", &self.new_speaker)
+            .finish()
+    }
+}
+
+/// 听到了什么。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// 有人开口了：人声连续 [`Config::onset`]。一个人声区间只报一次。`at` 是区间开始的采样位置。
+    Onset {
+        /// 区间开始的采样位置。
+        at: u64,
+    },
+    /// 一个单人片段。
+    Piece(Piece),
+    /// 这个人声区间结束了。`at` 是区间结束的采样位置。
+    Quiet {
+        /// 区间结束的采样位置。
+        at: u64,
+    },
+}
+
+/// 所有的门槛和长度。长度都是采样数。默认值是开工前照 2026-12-15 那次量测定的，不为了某一段录音的结果去改。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    /// 「确定」要的相似度：0.55。
+    pub sure: f32,
+    /// 「确定」要比第二像的人领先多少：0.15。
+    pub margin: f32,
+    /// 「可能」要的相似度，也是窗投票时算「认得这个人」的门槛、新开一个人时「不像任何人」的门槛：0.40。
+    pub maybe: f32,
+    /// 逐窗认人的窗长：1.5 秒。人声区间短于它时整个区间提取一次声纹。
+    pub window: usize,
+    /// 窗的步长，也是小片的长度：0.5 秒。
+    pub step: usize,
+    /// 切点在估出来的位置前后多远里找能量最低的地方：0.4 秒。
+    pub cut_search: usize,
+    /// 找能量最低的地方时，按多长一格算能量：10 毫秒。
+    pub energy_frame: usize,
+    /// 人声连续多久算有人开口：0.3 秒。
+    pub onset: usize,
+    /// 片段短于它就不提取声纹：0.4 秒。
+    pub too_short: usize,
+    /// 太短的片段离上一个片段结束不到这么久，就沿用上一个片段的说话人：1 秒。
+    pub follow_gap: usize,
+    /// 不像任何已知的人的单人片段，长到这么久才能新开一个人：2 秒。
+    pub new_speaker: usize,
+    /// 自动归出来的人，确定的片段长到这么久才并进它的声纹：1.5 秒。
+    pub learn: usize,
+    /// 一个人声区间最长多久，到了就强制切出去：30 秒。
+    pub max_talk: usize,
+    /// 给一个片段算声纹时最多送进去多长（取中间那一截）：10 秒。onnxruntime 按最长的输入分配内存、不释放，送得越长常驻
+    /// 内存越大。
+    pub embed_max: usize,
+    /// 每次交给人声检测多少个采样：512（Silero 的一个窗）。
+    pub hop: usize,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config {
+            sure: 0.55,
+            margin: 0.15,
+            maybe: 0.40,
+            window: RATE * 3 / 2,
+            step: RATE / 2,
+            cut_search: RATE * 2 / 5,
+            energy_frame: RATE / 100,
+            onset: RATE * 3 / 10,
+            too_short: RATE * 2 / 5,
+            follow_gap: RATE,
+            new_speaker: RATE * 2,
+            learn: RATE * 3 / 2,
+            max_talk: RATE * 30,
+            embed_max: RATE * 10,
+            hop: 512,
+        }
+    }
+}

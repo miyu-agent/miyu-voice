@@ -1,0 +1,21 @@
+[package]
+name = "voice-hear"
+description = "持续监听的「听」：按声纹切句、认说话人（施工 LV-1）。只是库，不打开任何设备。"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# 库本身不依赖任何第三方 crate：人声检测和声纹提取隔在 trait 后面，测试换成假的，不依赖模型文件。
+[dependencies]
+
+[dev-dependencies]
+# 回放工具（examples/replay）用的真后端：Silero 人声检测、声纹提取、SenseVoice 识别。同语音输入、语音助手钉的那一版，
+# 库照 tools/sherpa-lib.sh 校验过的。
+sherpa-onnx = "=2.0.1"
+# 回放工具一行一条的 JSON。
+serde_json.workspace = true
+
+[lints]
+workspace = true
