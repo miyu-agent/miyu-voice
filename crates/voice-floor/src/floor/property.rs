@@ -136,7 +136,9 @@ impl World {
                     self.schedule(at, Event::Hush);
                 }
                 87 => {
-                    self.schedule(at, Event::Switch);
+                    // 切换有时带一个「普通的文字要离 AI 上次说完多久」（施工 LV-17），0 到 60 秒。
+                    let plain_after = self.chance(50).then(|| self.range(0, 60_000));
+                    self.schedule(at, Event::Switch { plain_after });
                 }
                 88..=89 => {
                     let mode = if self.chance(50) {
@@ -353,7 +355,7 @@ fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
         switches += world
             .record
             .iter()
-            .filter(|(_, item)| matches!(item, Item::In(Event::Switch)))
+            .filter(|(_, item)| matches!(item, Item::In(Event::Switch { .. })))
             .count();
         plays += world
             .record

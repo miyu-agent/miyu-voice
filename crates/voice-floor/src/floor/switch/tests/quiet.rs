@@ -62,7 +62,7 @@ fn quiet_counts_from_the_last_text() {
 fn quiet_counts_from_the_switch() {
     let mut stage = Stage::new(25);
     stage.at(0, Event::Mode(Mode::Active));
-    stage.at(30_000, Event::Switch);
+    stage.at(30_000, Event::Switch { plain_after: None });
     stage.until(75_000);
     assert_eq!(silences(&stage), [(70_000, 40_000)]);
 }

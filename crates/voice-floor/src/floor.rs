@@ -104,6 +104,8 @@ pub struct Floor {
     switched: u64,
     /// 换会话时停掉的、排着的句子的编号：迟到的播放事件只记一笔。
     old_ids: VecDeque<u64>,
+    /// 最近一次换会话时给的「普通的文字要离 AI 上次说完多久」（施工 LV-17）；`None` 用配置里的。
+    plain_after: Option<u64>,
 }
 
 /// 正在说的人声（一个人声区间，开口到结束）。时刻都是人声真实的（施工 LV-6）。
@@ -220,6 +222,7 @@ impl Floor {
             switched_at: None,
             switched: 0,
             old_ids: VecDeque::new(),
+            plain_after: None,
         }
     }
 
@@ -320,7 +323,7 @@ impl Floor {
             Event::PlayStopped { id, .. } => self.play_ended(now, id, true, out),
             Event::Address { on } => self.address(now, on, out),
             Event::Hush => self.hush(now, out),
-            Event::Switch => self.switch(now, out),
+            Event::Switch { plain_after } => self.switch(now, plain_after, out),
             Event::Tick => {}
         }
     }

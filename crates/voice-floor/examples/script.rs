@@ -12,7 +12,8 @@
 //! `onset`、`pause`、`resume`、`quiet`（`real`：人声真实的时刻，施工 LV-6；不写就等于 `at`）、`judged`（`line`、`to`: ai / unsure / other / post、`end`，可以写 `speaker`）、
 //! `written`（`id`、`kind`: plain / named / paid、`words`，可以写 `from`、`text`）、`mode`（`mode`: active / cautious）、
 //! `round_started`、`tool_started`、`tool_returned`、`round_ended`（`round`）、`sentence`（`round`、`id`、`text`、
-//! `duration`）、`play_started`、`play_ended`（`id`）、`play_stopped`（`id`、`played`）、`address`（`on`）、`hush`。
+//! `duration`）、`play_started`、`play_ended`（`id`）、`play_stopped`（`id`、`played`）、`address`（`on`）、`hush`、`switch`（可以写
+//! `plain_after`，施工 LV-17）。
 //!
 //! 输出默认一行一条 JSON（`{"at", "in"}` 是交进去的事件，`{"at", "out"}` 是动作）；`--text` 写成给人看的时间线。
 
@@ -224,7 +225,9 @@ fn event(value: &Value) -> Result<Event, String> {
             on: value.get("on").and_then(Value::as_bool).unwrap_or(false),
         },
         "hush" => Event::Hush,
-        "switch" => Event::Switch,
+        "switch" => Event::Switch {
+            plain_after: value.get("plain_after").and_then(Value::as_u64),
+        },
         other => return Err(format!("unknown event {other}")),
     })
 }

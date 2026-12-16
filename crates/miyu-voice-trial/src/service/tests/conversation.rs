@@ -18,6 +18,8 @@ use crate::desk::{Scene, Work};
 use crate::service::Service;
 use crate::settings::Settings;
 
+mod plain_after;
+
 struct Silent;
 impl Vad for Silent {
     fn accept(&mut self, _samples: &[f32]) {}
@@ -174,7 +176,7 @@ fn the_methods_wait_for_the_engine_and_check_their_params() {
     let status = call(&core, "conversation.status", &json!({}), None);
     assert_eq!(
         status,
-        json!({"scene": null, "address": false, "people": [], "names": [], "banned": 0})
+        json!({"scene": null, "address": false, "people": [], "names": [], "banned": 0, "plain_after_ms": 4000})
     );
 }
 

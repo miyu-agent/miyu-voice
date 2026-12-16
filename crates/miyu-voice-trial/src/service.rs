@@ -11,7 +11,7 @@
 //! `ready` 照它）。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -50,6 +50,8 @@ pub struct Service {
     tap: Tap,
     /// 「对它说」现在是开还是关（最后一次按的）。
     address: AtomicBool,
+    /// 最近一次切换交给引擎的「普通的文字要离 AI 上次说完多久」（毫秒，施工 LV-17）；没给的是宿主的默认值。
+    plain_after: AtomicU64,
     quit: Arc<AtomicBool>,
     engine: Mutex<Option<Engine>>,
     handle: OnceLock<Handle>,
@@ -78,6 +80,7 @@ impl Service {
             journal,
             tap: Arc::default(),
             address: AtomicBool::new(false),
+            plain_after: AtomicU64::new(conversation::plain_after_default()),
             quit: Arc::new(AtomicBool::new(false)),
             engine: Mutex::new(None),
             handle: OnceLock::new(),

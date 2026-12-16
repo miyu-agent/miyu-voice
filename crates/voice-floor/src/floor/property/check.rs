@@ -258,7 +258,7 @@ pub(super) fn check_switch(record: &[(u64, Item)]) -> Vec<String> {
                 match event {
                     Event::Judged(judged) => seen.push(judged.line.clone()),
                     Event::Written(written) => seen.push(written.id.clone()),
-                    Event::Switch => {
+                    Event::Switch { .. } => {
                         just_switched = Some(*at);
                         old.append(&mut seen);
                     }

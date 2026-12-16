@@ -11,6 +11,8 @@
 //! 5. 切换时有人正在说话：这一句照常听完，算新会话里的话；压低的音量照现有的规则在人声结束时恢复。
 //! 6. 切换以后才到的、属于旧的一轮的事件（开始、句子、工具、结束、开始播、播完、被停）：不交任何动作，只记一笔
 //!    （原因 [`crate::Why::Switch`]），不算不合常理。
+//! 7. 切换带的「普通的文字要离 AI 上次说完多久」（施工 LV-17）在这一刻换上，没带的回到配置里的数，到下一次切换为止。
+//!    普通的文字什么时候能开始每次都现算，没有照旧的数算好留着的时刻。别的种类的规则不看它。
 
 use super::start::Pending;
 use super::voice::Cause;
@@ -18,7 +20,7 @@ use super::{DONE_MAX, Floor, note, push_capped};
 use crate::{Action, Previous, What, Why};
 
 impl Floor {
-    pub(super) fn switch(&mut self, now: u64, out: &mut Vec<Action>) {
+    pub(super) fn switch(&mut self, now: u64, plain_after: Option<u64>, out: &mut Vec<Action>) {
         // 旧的一轮停掉的、排着的句子：之后迟到的播放事件认得出来。
         let mut old: Vec<u64> = self.playing.iter().map(|playing| playing.id).collect();
         if let Some(round) = self.round.as_mut() {
@@ -45,6 +47,7 @@ impl Floor {
         self.doubled = [0; 3];
         self.kind_end = [None; 3];
         self.unsure_start = None;
+        self.plain_after = plain_after;
     }
 
     /// 编号是 `round` 的轮是不是换会话以前的。

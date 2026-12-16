@@ -4,7 +4,8 @@
 //!    等它播完立刻开始（不并进一个已经结束的轮）。
 //! 2. 付费的文字：下一个空档；聊得正热时等着，最多等 20 秒（这个上限不压过「人声静够」）。
 //! 3. 点名叫 AI 的文字：下一个空档；聊得正热时等着。
-//! 4. 普通的文字：空档、不在聊得正热、离 AI 上次说完已经过了 4 秒；最近 30 秒里的文字（最多 20 条）一起回。
+//! 4. 普通的文字：空档、不在聊得正热、离 AI 上次说完已经过了 4 秒（换会话时可以换这个数，施工 LV-17）；最近 30 秒里的
+//!    文字（最多 20 条）一起回。
 //!
 //! 第 2、3、4 种和「补上名字」的那一轮，除了各自的条件，还要最近一次人声结束到现在不少于 [`crate::FloorConfig::settle`]
 //! （1.5 秒；从来没有过人声的算满足），免得人说话中间一小段停顿就被当成空档。
@@ -241,7 +242,8 @@ impl Floor {
         let config = &self.config;
         let cautious = self.mode == Mode::Cautious;
         let base = match slot {
-            0 => config.plain_after,
+            // 场景给的数（施工 LV-17），没给的用配置里的。
+            0 => self.plain_after.unwrap_or(config.plain_after),
             1 if cautious => config.unsure_every_cautious,
             1 => config.unsure_every,
             _ if cautious => config.silence_cautious,

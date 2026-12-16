@@ -7,7 +7,7 @@ use super::stage::{Call, Stage, named_config};
 use crate::{Control, Entry, Msg, Thought};
 
 fn switch(stage: &mut Stage, at: u64) {
-    stage.at(at, Msg::Control(Control::Switch));
+    stage.at(at, Msg::Control(Control::Switch { plain_after: None }));
 }
 
 /// 最后一句话的判断：对谁说、依据。
@@ -118,4 +118,68 @@ fn old_lines_stay_in_the_book_but_start_nothing() {
     };
     assert_eq!(run(false), (Some("阿青".to_string()), vec![Reason::Unsure]));
     assert_eq!(run(true), (Some("阿青".to_string()), vec![]));
+}
+
+/// 施工 LV-17：切换带的 `plain_after` 和换会话一起交给场控。AI 说完以后 5 秒来的普通文字，带 12 秒的到 12 秒才开一轮；
+/// 不带的照配置里的 4 秒，来了就开；再切到不带的会话回到 4 秒。
+#[test]
+fn a_switch_hands_its_plain_after_to_the_floor() {
+    let run = |first: Option<u64>, second: Option<u64>| {
+        let mut stage = Stage::new(named_config());
+        stage.at(0, Msg::Control(Control::Switch { plain_after: first }));
+        stage.at(
+            100,
+            Msg::Written(Written {
+                id: "T1".to_string(),
+                from: "样本观众".to_string(),
+                text: "小满在吗".to_string(),
+                kind: Kind::Named,
+            }),
+        );
+        let round = stage.round();
+        stage.think(200, Thought::Started { round });
+        stage.think(
+            300,
+            Thought::Text {
+                round,
+                text: "在的。".to_string(),
+            },
+        );
+        stage.think(400, Thought::Ended { round });
+        stage.synth_all(500, 1_000);
+        stage.advance(4_000);
+        let (played, _) = *stage.plays().last().unwrap();
+        let end = played + 1_000;
+        if second != first {
+            let switch = Control::Switch {
+                plain_after: second,
+            };
+            stage.at(end + 1_000, Msg::Control(switch));
+        }
+        stage.at(
+            end + 5_000,
+            Msg::Written(Written {
+                id: "T2".to_string(),
+                from: "样本观众".to_string(),
+                text: "今天玩什么".to_string(),
+                kind: Kind::Plain,
+            }),
+        );
+        stage.advance(end + 20_000);
+        let plain = stage
+            .timed()
+            .into_iter()
+            .find_map(|(at, call)| match call {
+                Call::Start {
+                    reason: Reason::Plain,
+                    ..
+                } => Some(at),
+                _ => None,
+            })
+            .unwrap();
+        plain - end
+    };
+    assert_eq!(run(Some(12_000), Some(12_000)), 12_000);
+    assert_eq!(run(None, None), 5_000);
+    assert_eq!(run(Some(12_000), None), 5_000);
 }

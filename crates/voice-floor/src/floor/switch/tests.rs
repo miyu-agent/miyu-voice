@@ -1,5 +1,6 @@
 //! 施工 LV-11 第二节甲：换了会话的六条规则。
 
+mod plain_after;
 mod quiet;
 
 use crate::floor::stage::{Stage, judged, paid, sentence, to_ai, written};
@@ -44,7 +45,7 @@ fn whys_since(stage: &Stage, from: u64) -> Vec<Why> {
 fn a_switch_stops_and_interrupts_like_hush_but_says_switch() {
     let (mut stage, first) = speaking(1);
     let at = first + 500;
-    stage.at(at, Event::Switch);
+    stage.at(at, Event::Switch { plain_after: None });
     assert_eq!(
         acted_since(&stage, at),
         [
@@ -74,7 +75,7 @@ fn a_switch_has_no_quiet_period_and_lifts_an_earlier_one() {
         let hush = first + 500;
         stage.at(hush, Event::Hush);
         if switch {
-            stage.at(hush + 1_000, Event::Switch);
+            stage.at(hush + 1_000, Event::Switch { plain_after: None });
         }
         stage.at(hush + 2_000, written("p1", Kind::Plain));
         stage.until(hush + 40_000);
@@ -97,7 +98,7 @@ fn a_switch_forgets_what_was_waiting_and_counts_silence_from_itself() {
     stage.at(first + 200, written("n1", Kind::Named));
     stage.at(first + 300, written("p1", Kind::Plain));
     let at = first + 500;
-    stage.at(at, Event::Switch);
+    stage.at(at, Event::Switch { plain_after: None });
     let held = stage.floor.held();
     assert_eq!(
         (held.paid, held.named, held.plain, held.owed, held.addressed),
@@ -122,7 +123,7 @@ fn owed_thanks_and_cooldowns_are_forgotten() {
     stage.at(1_000, paid("g1", &["阿青"]));
     stage.at(1_100, sentence(1, 1, 3_000));
     stage.at(1_200, Event::RoundEnded { round: 1 });
-    stage.at(2_000, Event::Switch);
+    stage.at(2_000, Event::Switch { plain_after: None });
     stage.until(10_000);
     assert_eq!(stage.starts().len(), 1);
     assert!(
@@ -138,7 +139,7 @@ fn owed_thanks_and_cooldowns_are_forgotten() {
         stage.at(1_100, Event::RoundEnded { round: 1 });
         assert!(stage.noted(What::Double(Reason::Plain, 8_000)));
         if switch {
-            stage.at(2_000, Event::Switch);
+            stage.at(2_000, Event::Switch { plain_after: None });
         }
         stage.at(3_000, written("p2", Kind::Plain));
         stage.until(30_000);
@@ -156,7 +157,7 @@ fn a_voice_going_on_at_the_switch_is_heard_out() {
     let onset = first + 300;
     stage.at(onset, Event::Onset { at: onset });
     let at = onset + 200;
-    stage.at(at, Event::Switch);
+    stage.at(at, Event::Switch { plain_after: None });
     assert!(!acted_since(&stage, at).contains(&Action::Unduck));
     stage.at(onset + 2_000, Event::Quiet { at: onset + 2_000 });
     assert_eq!(acted_since(&stage, at + 1), [Action::Unduck]);
@@ -195,7 +196,7 @@ fn late_events_of_the_old_round_do_nothing_but_leave_a_note() {
     ];
     let (mut stage, first) = speaking(7);
     let at = first + 500;
-    stage.at(at, Event::Switch);
+    stage.at(at, Event::Switch { plain_after: None });
     let after = at + 100;
     for (index, event) in late.iter().enumerate() {
         stage.at(after + u64::try_from(index).unwrap(), event.clone());
@@ -220,7 +221,7 @@ fn late_events_of_the_old_round_do_nothing_but_leave_a_note() {
 #[test]
 fn new_rounds_after_a_switch_work_as_usual() {
     let mut stage = Stage::new(8).player();
-    stage.at(500, Event::Switch);
+    stage.at(500, Event::Switch { plain_after: None });
     stage.at(1_000, Event::Onset { at: 1_000 });
     stage.at(2_000, Event::Quiet { at: 2_000 });
     stage.at(2_100, judged("u1", To::Unsure, 2_000));
@@ -247,7 +248,7 @@ fn the_unsure_cooldown_is_forgotten() {
         stage.until(3_000);
         stage.at(3_100, Event::RoundEnded { round: 1 });
         if switch {
-            stage.at(4_000, Event::Switch);
+            stage.at(4_000, Event::Switch { plain_after: None });
         }
         stage.at(5_000, Event::Onset { at: 5_000 });
         stage.at(6_000, Event::Quiet { at: 6_000 });
@@ -272,7 +273,7 @@ fn a_sentence_let_finish_is_stopped_by_a_switch() {
     stage.until(first + 1_650);
     assert!(stage.noted(What::LetFinish(1)));
     assert_eq!(stage.find(|action| *action == Action::Stop).len(), 0);
-    stage.at(first + 1_700, Event::Switch);
+    stage.at(first + 1_700, Event::Switch { plain_after: None });
     assert_eq!(acted_since(&stage, first + 1_700), [Action::Stop]);
 }
 
@@ -291,7 +292,7 @@ fn the_doubled_wait_for_plain_texts_is_forgotten() {
         stage.at(6_100, Event::RoundEnded { round: 2 });
         assert!(stage.noted(What::Double(Reason::Plain, 8_000)));
         if switch {
-            stage.at(6_500, Event::Switch);
+            stage.at(6_500, Event::Switch { plain_after: None });
         }
         stage.at(7_000, written("p2", Kind::Plain));
         stage.until(20_000);
@@ -315,7 +316,7 @@ fn silence_counts_from_the_switch_even_when_nothing_was_playing() {
     stage.at(1_000, written("n1", Kind::Named));
     stage.at(1_000, sentence(1, 1, 1_000));
     stage.at(1_010, Event::RoundEnded { round: 1 });
-    stage.at(30_000, Event::Switch);
+    stage.at(30_000, Event::Switch { plain_after: None });
     stage.until(80_000);
     let starts = stage.starts();
     assert_eq!(starts.len(), 2);
