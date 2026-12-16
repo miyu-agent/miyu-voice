@@ -43,6 +43,8 @@ pub(super) struct PaidPost {
     pub(super) id: String,
     pub(super) at: u64,
     pub(super) words: Vec<String>,
+    /// 在某一轮进行当中写进来、那一轮的回答已经说到了每一个词（施工 LV-21）：回它的那一轮不再看致谢。
+    pub(super) thanked: bool,
 }
 
 /// 等着开始的事。
@@ -52,7 +54,7 @@ pub(super) struct Pending {
     addressed: VecDeque<(String, u64)>,
     /// 要补上名字的付费文字。
     pub(super) owed: VecDeque<PaidPost>,
-    paid: VecDeque<PaidPost>,
+    pub(super) paid: VecDeque<PaidPost>,
     named: VecDeque<(String, u64)>,
     plain: VecDeque<(String, u64)>,
     /// 最近一句不确定是对谁说的语音：行的编号和结束的时间。
@@ -124,7 +126,13 @@ impl Floor {
                     .filter(|word| !syllables(word, crate::POST_SYLLABLES).is_empty())
                     .take(WORDS_MAX)
                     .collect();
-                let post = PaidPost { id, at: now, words };
+                let post = PaidPost {
+                    id,
+                    at: now,
+                    words,
+                    thanked: false,
+                };
+                self.seen_during(&post);
                 push_capped(&mut self.pending.paid, post, POSTS_MAX)
             }
         };
@@ -289,11 +297,10 @@ impl Floor {
             Reason::Paid => {
                 let posts: Vec<PaidPost> = pending.paid.drain(..).collect();
                 let first = posts.first().map(|post| post.at);
-                (
-                    posts.iter().map(|post| post.id.clone()).collect(),
-                    posts,
-                    first,
-                )
+                let lines = posts.iter().map(|post| post.id.clone()).collect();
+                // 已经在写进来的那一轮里谢过的照样回，只是不再看致谢（施工 LV-21）。
+                let owed = posts.into_iter().filter(|post| !post.thanked).collect();
+                (lines, owed, first)
             }
             Reason::Named => {
                 let first = pending.named.front().map(|(_, at)| *at);

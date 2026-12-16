@@ -3,7 +3,7 @@
 # 假的对话服务（fake_chat_talk.py，控制文件定每一轮怎么答）、假的合成服务（fake_tts_sine.py，回正弦波），把 voice-input、
 # say、voice-trial 三个包从目录装进去。试用包的「麦克风」是拼好的 wav（MIYU_TALK_TEST_MIC，talk_mic.py 拼），放出来的声音经
 # ALSA 的 file 插件写进管道，record_paced.py 照实时的速度读、每 10 毫秒量一次（同 gap.sh 的办法），talk_measure.py 找出一句句。
-#   run-talk.sh roundtrip|duck|blip|stop|unsure|scene|paid|readout|saytool|saytext|banned|pace|runaway
+#   run-talk.sh roundtrip|duck|blip|stop|unsure|scene|paid|readout|saytool|saytext|banned|pace|runaway|aside
 # 后三个是施工 LV-9 的场景：假的直播包（tools/e2e/fake-live，程序是 target/<PROFILE>/examples/fake_live）也装进去，它造 live:test 的
 # 会话、经 conversation.scene 交给试用包、照脚本往会话里记文字并 conversation.write；试用包推来的字幕事件写进 $D/live/received.jsonl。
 #   scene：切到 live:test 以后 3 秒来一条普通的文字（施工 LV-11：切换不带「让它停」的 30 秒，看它多久开始一轮）；之后打开
@@ -20,6 +20,8 @@
 #   看它在第 4 次回答以后收住（这一轮假模型收到 4 个请求）、推了一条 runaway、看到收住的那一笔马上调一次 miyu talk status、
 #   第二条照常念出来。假模型交出工具调用以后等 HOLD 秒（默认 0.3，模拟模型流式写参数）再结束这次回答：12-17 试过 HOLD=0，四次回答
 #   一共 40 毫秒，收住的「打断」到核心以前核心已经跑完第 4 个工具、发出了第 5 个请求（随即被打断，会话里没有第 5 次回答）。
+#   aside（施工 LV-21）：3 秒一条文字，假模型的回答整句是括号里的旁白「（不插话。）」；8 秒再来一条，回答一句。看第一轮不合成、
+#   不念、没有 saying、记成 silent（和空回答一样），第二条的间隔照空回答翻倍（离第一轮结束 8 秒），念了出来。
 # 要的环境变量：MIYU_VOICE_E2E（暂存目录，绝对路径）、MIYU_HOME（空的数据根）、TALK_AUDIO（一男一女的 16 kHz 单声道录音，
 # 男的是主播：LV-1 的素材，片段的时刻照它写死）、TALK_ASR（SenseVoice 模型目录）、TALK_VAD（silero_vad.onnx）、
 # TALK_SPK（wespeaker_zh_cnceleb_resnet34.onnx）。可选：MIYU_BIN（默认 PATH 里的 miyu）、PROFILE（debug）、CHAT_PORT、TTS_PORT。
@@ -34,8 +36,8 @@ M=${MIYU_BIN:-miyu}
 V=$(cd "$(dirname "$0")/../.." && pwd)
 P=${PROFILE:-debug}
 SC=${1:-}
-case "$SC" in roundtrip|duck|blip|stop|unsure|scene|paid|readout|saytool|saytext|banned|pace|runaway) ;; *) echo "usage: run-talk.sh roundtrip|duck|blip|stop|unsure|scene|paid|readout|saytool|saytext|banned|pace|runaway" >&2; exit 2;; esac
-LIVE=; case "$SC" in scene|paid|readout|saytool|saytext|banned|pace|runaway) LIVE=1 ;; esac
+case "$SC" in roundtrip|duck|blip|stop|unsure|scene|paid|readout|saytool|saytext|banned|pace|runaway|aside) ;; *) echo "usage: run-talk.sh roundtrip|duck|blip|stop|unsure|scene|paid|readout|saytool|saytext|banned|pace|runaway|aside" >&2; exit 2;; esac
+LIVE=; case "$SC" in scene|paid|readout|saytool|saytext|banned|pace|runaway|aside) LIVE=1 ;; esac
 case "$S" in /*) ;; *) echo "MIYU_VOICE_E2E must be absolute" >&2; exit 2;; esac
 [ -z "$(ls -A "$MIYU_HOME" 2>/dev/null)" ] || { echo "MIYU_HOME is not empty: $MIYU_HOME" >&2; exit 2; }
 SRC=${TALK_AUDIO:?}; ASR=${TALK_ASR:?}; VAD=${TALK_VAD:?}; SPK=${TALK_SPK:?}
@@ -60,7 +62,7 @@ case $SC in
   roundtrip|stop|duck|blip) MIC=(silence:14 "$HOST" silence:40) ;;
   unsure) MIC=(silence:14 "$HOST2" silence:40) ;;
   scene) MIC=(silence:20 "$HOST" silence:22 "$HOST2" silence:30) ;;
-  paid|saytool|saytext|banned|pace|runaway) MIC=(silence:60) ;;
+  paid|saytool|saytext|banned|pace|runaway|aside) MIC=(silence:60) ;;
   readout) MIC=(silence:20 "$HOST" silence:30) ;;
 esac
 # readout 里交进去的文字：上面 HOST 那一句在 LV-6 端到端里的识别结果（主播把这条文字念出来）。
@@ -90,6 +92,7 @@ case $SC in
   banned) FIRST='{"chunks": ["第一句很正常。", "第二句有样本禁词。", "第三句也正常。"], "pause": 0.05}, {"chunks": ["样本禁词一。", "又是样本禁词。", "还是样本禁词。"], "pause": 0.05}, {"chunks": ["第三条看到了。"], "pause": 0.05}' ;;
   saytext) FIRST='{"chunks": ["先说一句话。"], "pause": 0.05, "tool": "say", "args": {"text": "再念一句话吧。"}}' ;;
   pace) FIRST='{"chunks": ["第一条看到了。"], "pause": 0.05}, {"chunks": ["第二条看到了。"], "pause": 0.05}' ;;
+  aside) FIRST='{"chunks": ["（不插话。）"], "pause": 0.05}, {"chunks": ["第二条看到了。"], "pause": 0.05}' ;;
   runaway) FIRST='{"tool": "history", "args": {"query": "样本"}, "again": 9, "hold": '"${HOLD:-0.3}"'}, {"chunks": ["第二条看到了。"], "pause": 0.05}' ;;
 esac
 echo "[$FIRST, {\"silent\": true}, {\"silent\": true}, {\"silent\": true}, {\"silent\": true}]" > $D/plan.json
@@ -136,6 +139,7 @@ if [ -n "$LIVE" ]; then
     banned) STEPS='{"at": 3000, "do": "post", "id": "live:u1001", "from": "样本观众", "text": "第一条", "kind": "plain"}, {"at": 12000, "do": "post", "id": "live:u1002", "from": "样本观众", "text": "第二条", "kind": "plain"}, {"at": 19000, "do": "post", "id": "live:u1003", "from": "样本观众", "text": "第三条", "kind": "plain"}' ;;
     saytext) STEPS='{"at": 3000, "do": "post", "id": "live:u1001", "from": "样本观众", "text": "主播晚上好", "kind": "plain"}' ;;
     runaway) STEPS='{"at": 3000, "do": "post", "id": "live:u1001", "from": "样本观众", "text": "??", "kind": "plain"}, {"at": 14000, "do": "post", "id": "live:u1002", "from": "样本观众", "text": "第二条", "kind": "plain"}' ;;
+    aside) STEPS='{"at": 3000, "do": "post", "id": "live:u1001", "from": "样本观众", "text": "第一条", "kind": "plain"}, {"at": 8000, "do": "post", "id": "live:u1002", "from": "样本观众", "text": "第二条", "kind": "plain"}' ;;
     pace) STEPS='{"at": 0, '"$STATUS"', "save": "on"}, {"at": 3000, "do": "post", "id": "live:u1001", "from": "样本观众", "text": "第一条", "kind": "plain"}, {"at": 6000, "do": "post", "id": "live:u1002", "from": "样本观众", "text": "第二条", "kind": "plain"}, {"at": 22000, "do": "scene", "on": false}, {"after": 200, '"$STATUS"', "save": "off"}' ;;
     readout) STEPS='{"at": 14000, "do": "post", "id": "live:u1001", "from": "样本观众", "text": "'"$READ_TEXT"'", "kind": "plain"}' ;;
   esac
@@ -150,7 +154,7 @@ JSON
 fi
 # scene：「对它说」开着 15 秒没人说话会自己关掉（LV-2），主播在 20 秒处开口，所以等到 T0 加 10 秒再打开。
 [ $SC = scene ] && sleep "$(python3 -I -c "import sys, time; print(max(0.0, float(sys.argv[1]) + 10 - time.time()))" $T0)"
-case $SC in unsure|paid|readout|pace|runaway) ;; *) say "talk: $($M talk on 2>&1)" ;; esac
+case $SC in unsure|paid|readout|pace|runaway|aside) ;; *) say "talk: $($M talk on 2>&1)" ;; esac
 say "status:"; $M talk status 2>&1 | sed -n '1,4p'
 
 case $SC in
@@ -169,6 +173,7 @@ case $SC in
   saytool|saytext) sleep ${WAIT:-25} ;;
   banned) sleep ${WAIT:-28} ;;
   pace) sleep ${WAIT:-26} ;;
+  aside) sleep ${WAIT:-25} ;;
   runaway)
     # 看到收住的那一笔就马上调一次 miyu talk status（它的最近事件里要有这一笔）。
     for _ in $(seq 100); do grep -a -q 'Runaway' $MIYU_HOME/var/lib/voice-trial/talk.log 2>/dev/null && break; sleep 0.2; done
@@ -344,8 +349,34 @@ if tools and text:
 PY
     echo "--- miyu talk status right after the runaway (lines with Runaway)"; grep -a Runaway $D/status-runaway.txt | cut -c1-300
   fi
+  if [ $SC = aside ]; then
+    echo "--- aside (LV-21): tts requests, events, the gap before the second round"
+    python3 -I - $D <<'PY'
+import json, sys
+d = sys.argv[1]
+try:
+    tts = [json.loads(l) for l in open(d + "/tts.log")]
+except OSError:
+    tts = []
+print(f"tts requests: {len(tts)}:", [r["body"].get("input") for r in tts])
+events = []
+for l in open(d + "/live/received.jsonl"):
+    events += json.loads(l)["params"].get("events", [])
+rounds = [(e["round"], e["state"], e["at"]) for e in events if e["kind"] == "round"]
+print("round events:", [(r, s) for r, s, _ in rounds])
+print("saying:", [(e["round"], e["text"]) for e in events if e["kind"] == "saying"])
+print("said:", [(e["round"], e["outcome"]) for e in events if e["kind"] == "said"])
+print("withheld:", [e for e in events if e["kind"] == "withheld"])
+first = rounds[0][0] if rounds else None
+print(f"events of round {first} other than round:", [e["kind"] for e in events if e.get("round") == first and e["kind"] != "round"])
+silent = [at for r, s, at in rounds if r == first and s == "silent"]
+second = [at for r, s, at in rounds if r != first and s == "started"]
+if silent and second:
+    print(f"round {first} silent at {silent[0]}; the next round started at {second[0]}: {second[0] - silent[0]} ms later")
+PY
+  fi
   echo "--- trial journal: judged lines and scene notes"
-  grep -a -E '"kind":"(scene|write|start|respond|voice|cancel)"|Judged|Withheld|Banned|Runaway' $MIYU_HOME/var/lib/voice-trial/talk.log 2>/dev/null | cut -c1-400
+  grep -a -E '"kind":"(scene|write|start|respond|voice|cancel)"|Judged|Withheld|Banned|Runaway|Aside' $MIYU_HOME/var/lib/voice-trial/talk.log 2>/dev/null | cut -c1-400
 fi
 echo "--- trial stderr"; tail -5 $MIYU_HOME/var/log/voice-trial/stderr 2>/dev/null
 echo "--- notifications or chimes in the core log: $(grep -c -i -E 'notice|chime' $D/core.log)"

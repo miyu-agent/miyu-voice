@@ -43,7 +43,9 @@ pub(super) struct Round {
     pub(super) activity: u64,
     /// 付费的文字开始的一轮：要致谢的那几条。
     pub(super) owed: Vec<PaidPost>,
-    /// 播出去的句子连起来（只有要致谢的一轮才留）。
+    /// 这一轮进行当中写进来的付费文字（施工 LV-21）。
+    pub(super) seen: Vec<PaidPost>,
+    /// 播出去的句子连起来（只有要致谢、或者进行当中来了付费文字的一轮才留，后者从文字来的时候起留）。
     pub(super) text: String,
 }
 
@@ -105,6 +107,7 @@ impl Round {
             ending: Ending::No,
             activity: now,
             owed,
+            seen: Vec::new(),
             text: String::new(),
         }
     }
@@ -289,7 +292,7 @@ impl Floor {
                 if round.done.len() < DONE_MAX {
                     round.done.push(playing.id);
                 }
-                if !round.owed.is_empty() {
+                if !round.owed.is_empty() || !round.seen.is_empty() {
                     let room = SPOKEN_TEXT_MAX.saturating_sub(round.text.chars().count());
                     round.text.push_str(&clip(&playing.text, room));
                 }
@@ -431,8 +434,8 @@ impl Floor {
         true
     }
 
-    /// 一轮到头了：记下这一种上一轮结束的时间；第 4、5、6 种一句话都没有出的，下一次的最短间隔翻倍；付费的文字开始的一轮
-    /// 看致谢有没有说到该说的词。
+    /// 一轮到头了：记下这一种上一轮结束的时间；第 4、5、6 种一句话都没有出的，下一次的最短间隔翻倍；这一轮进行当中来的付费
+    /// 文字看是不是已经谢过了（施工 LV-21）；付费的文字开始的一轮看致谢有没有说到该说的词。
     pub(super) fn close(
         &mut self,
         now: u64,
@@ -467,6 +470,7 @@ impl Floor {
             }
             Closing::Cut => {}
         }
+        self.check_seen(round);
         if !round.owed.is_empty() {
             self.check_thanks(round, out);
         }

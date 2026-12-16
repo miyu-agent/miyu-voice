@@ -17,6 +17,7 @@
 //! AI 的名字只从配置进来（[`EngineConfig::names`]），库里不写死任何名字；这里也不写任何给模型看的字：头脑收到的
 //! 「当前情况」是场控的结构（`voice_floor::Situation`）。
 
+mod aside;
 mod banned;
 mod config;
 mod entry;

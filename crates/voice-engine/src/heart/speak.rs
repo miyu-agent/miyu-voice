@@ -10,6 +10,7 @@ use voice_floor::{Event, Reason, Sentence, Start};
 use super::play::{Fate, Given};
 use super::runaway::Gate;
 use super::{Heart, Job, push_capped};
+use crate::aside;
 use crate::split::Splitter;
 use crate::{Clip, Entry, GIVEN_MAX, Lost, SPEECH_MAX, Stale, Thought};
 
@@ -131,10 +132,21 @@ impl Heart {
         self.release_speech();
     }
 
-    /// 切出来的句子：过「念得出来」，没有可念的不合成；这一轮不合成了的告诉头脑没说出来；其余的排上、交给合成。
+    /// 切出来的句子：去括号里的旁白（施工 LV-21），过「念得出来」，没有可念的不合成；这一轮不合成了的告诉头脑没说出来；
+    /// 其余的排上、交给合成。
     fn sentences(&mut self, round: u64, sentences: Vec<String>) {
         let mut unsaid = Vec::new();
         for text in sentences {
+            // 括号里的旁白不念（施工 LV-21）：先去括号，再过「念得出来」和禁词；去掉以后没有要念的字了，整句不交出去。
+            let text = match aside::strip(&text) {
+                None => text,
+                Some(rest) if aside::has_words(&rest) => rest,
+                Some(_) => {
+                    let chars = text.chars().count();
+                    self.log.record(&Entry::Aside { round, chars });
+                    continue;
+                }
+            };
             let said = (self.speakable)(&text)
                 .map(|said| said.trim().to_string())
                 .filter(|said| !said.is_empty());

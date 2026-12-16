@@ -1,7 +1,7 @@
 //! 施工单 LV-3 第六节：致谢没带名字会补一轮，带了不补，同一条最多补一次；名字是同音不同字时算说到了。
 
-use crate::floor::stage::{Stage, paid};
-use crate::{Event, Reason, What, Why};
+use crate::floor::stage::{Stage, paid, written};
+use crate::{Event, Kind, Reason, What, Why};
 
 /// 一条付费的文字（必须说到「阿青」），回它的那一轮说 `texts` 这几句；补的那一轮说 `again`。交回开始过的轮的原因。
 fn thank(texts: &[&str], again: &[&str]) -> (Stage, Vec<Reason>) {
@@ -78,4 +78,88 @@ fn only_sentences_that_were_fully_played_count() {
         .map(|(_, start)| start.reason)
         .collect();
     assert_eq!(reasons[..2], [Reason::Paid, Reason::Thanks]);
+}
+
+/// 施工 LV-21 乙：一条普通文字先引起一轮（后端每句 `length` 毫秒、一共 `count` 句，照 `texts` 说），付费的文字（必须说到
+/// `words`）在那一轮开始以后 `after` 毫秒写进来。交回开始过的轮的原因。
+fn paid_after_plain(
+    length: u64,
+    count: u64,
+    texts: &[&str],
+    after: u64,
+    words: &[&str],
+) -> Vec<Reason> {
+    let mut stage = Stage::new(3)
+        .player()
+        .backend(200, length, count)
+        .texts(texts);
+    stage.at(0, written("t1", Kind::Plain));
+    let first = stage.starts()[0].0;
+    stage.at(first + after, paid("m1", words));
+    stage.until(40_000);
+    stage
+        .starts()
+        .iter()
+        .map(|(_, start)| start.reason)
+        .collect()
+}
+
+#[test]
+fn a_paid_text_thanked_in_the_round_it_arrived_in_is_not_made_up_for() {
+    // 一轮进行当中写进来，这一轮说到了名字：照旧引起付费的一轮，那一轮没说名字也不补。
+    let reasons = paid_after_plain(
+        1_000,
+        2,
+        &["谢谢阿青😀", "破费了", "一", "二"],
+        100,
+        &["阿青"],
+    );
+    assert_eq!(reasons, [Reason::Plain, Reason::Paid]);
+}
+
+#[test]
+fn a_paid_text_not_thanked_in_that_round_is_still_made_up_for() {
+    // 这一轮的回答没有名字：照旧补。
+    let reasons = paid_after_plain(1_000, 2, &["你好", "嗯", "一", "二"], 100, &["阿青"]);
+    assert_eq!(reasons, [Reason::Plain, Reason::Paid, Reason::Thanks]);
+    // 两个词只说了一个：照旧补。
+    let reasons = paid_after_plain(
+        1_000,
+        2,
+        &["谢谢阿青", "破费了", "一", "二"],
+        100,
+        &["阿青", "小白"],
+    );
+    assert_eq!(reasons, [Reason::Plain, Reason::Paid, Reason::Thanks]);
+}
+
+#[test]
+fn a_paid_text_written_between_rounds_is_handled_as_before() {
+    // 上一轮说过这个名字，可是文字是那一轮收尾以后才来的：照旧补。
+    let reasons = paid_after_plain(
+        1_000,
+        2,
+        &["谢谢阿青", "破费了", "一", "二"],
+        10_000,
+        &["阿青"],
+    );
+    assert_eq!(reasons, [Reason::Plain, Reason::Paid, Reason::Thanks]);
+}
+
+#[test]
+fn only_what_was_said_after_it_arrived_while_the_backend_was_running_counts() {
+    // 后端已经说结束了、还在播最后一句时来的：模型看不到它，照旧补（名字在那以后才播完也不算）。
+    let reasons = paid_after_plain(
+        1_000,
+        2,
+        &["你好", "谢谢阿青", "一", "二"],
+        1_000,
+        &["阿青"],
+    );
+    assert_eq!(reasons, [Reason::Plain, Reason::Paid, Reason::Thanks]);
+    // 说到名字的那一句在文字来以前就播完了：不算谢过它，照旧补。
+    let mut texts = vec!["谢谢阿青"];
+    texts.extend(["嗯"; 11]);
+    let reasons = paid_after_plain(100, 10, &texts, 1_500, &["阿青"]);
+    assert_eq!(reasons, [Reason::Plain, Reason::Paid, Reason::Thanks]);
 }
