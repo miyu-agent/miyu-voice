@@ -1,4 +1,5 @@
-//! 施工 LV-23（经过心脏）：场景定了一轮最多说多久（`Control::Switch` 的 `speak_max`）。一句播完、这一轮说够了，排着的、还在
+//! 施工 LV-23、LV-25（经过心脏）：场景定了一轮最多说多久（`Control::Switch` 的 `speak_max`）。一句播完、这一轮说够了（或者
+//! 完整播过一句以后，下一句播了会超），排着的、还在
 //! 合成的都不念，叫头脑收住这一轮（不是打断），没念的句子告诉头脑，记一笔 `Capped`；主人直接说的轮不管；正在播的那一句不在
 //! 中间切；被闸住的轮不是「它选择不说」。场控里的规则另有单元测试（`voice-floor` 的 `cap/tests.rs`）。
 
@@ -67,6 +68,13 @@ fn capped(stage: &Stage) -> Vec<(u64, u64, usize)> {
         .collect()
 }
 
+/// 没念的第三到第五句。
+fn three_to_five() -> Vec<String> {
+    ["第三句。", "第四句。", "第五句。"]
+        .map(str::to_string)
+        .to_vec()
+}
+
 fn unsaid(stage: &Stage) -> Vec<(u64, Vec<String>)> {
     stage
         .calls()
@@ -79,10 +87,11 @@ fn unsaid(stage: &Stage) -> Vec<(u64, Vec<String>)> {
 }
 
 #[test]
-fn the_round_stops_after_the_third_sentence_and_the_rest_is_handed_back() {
+fn the_round_stops_after_the_second_sentence_and_the_rest_is_handed_back() {
     let (mut stage, round) = plain_round(Some(5_000));
     five(&mut stage, round, 2_000);
-    assert_eq!(plays(&stage), 3);
+    // 两句 4000，第三句播了会到 6000 > 5000（施工 LV-25），不开始。
+    assert_eq!(plays(&stage), 2);
     assert_eq!(count(&stage, |call| *call == Call::Cancel(round)), 1);
     assert_eq!(
         count(&stage, |call| matches!(call, Call::Interrupt { .. })),
@@ -94,11 +103,8 @@ fn the_round_stops_after_the_third_sentence_and_the_rest_is_handed_back() {
         0,
         "不在一句中间切"
     );
-    assert_eq!(
-        unsaid(&stage),
-        [(round, vec!["第四句。".to_string(), "第五句。".to_string()])]
-    );
-    assert_eq!(capped(&stage), [(round, 6_000, 2)]);
+    assert_eq!(unsaid(&stage), [(round, three_to_five())]);
+    assert_eq!(capped(&stage), [(round, 4_000, 3)]);
     let interrupted = |e: &Entry| matches!(e, Entry::Round { state: RoundState::Interrupted, round: r } if *r == round);
     assert_eq!(stage.logged(interrupted), 1);
     let silent = |e: &Entry| {
@@ -163,13 +169,11 @@ fn sentences_still_being_synthesized_are_dropped_too() {
         stage.synth(1_300, Ok(2_000));
     }
     stage.advance(30_000);
-    assert_eq!(plays(&stage), 3);
+    // 排着的第三句和还在合成的第四、五句都不念。
+    assert_eq!(plays(&stage), 2);
     assert_eq!(count(&stage, |call| *call == Call::Forget(round)), 1);
-    assert_eq!(
-        unsaid(&stage),
-        [(round, vec!["第四句。".to_string(), "第五句。".to_string()])]
-    );
-    assert_eq!(capped(&stage), [(round, 6_000, 2)]);
+    assert_eq!(unsaid(&stage), [(round, three_to_five())]);
+    assert_eq!(capped(&stage), [(round, 4_000, 3)]);
 }
 
 /// 模型还在写：写出来、切成句子的照常交回；还没写完的半句不管；之后迟到的字都过期，不再出声。
@@ -179,14 +183,15 @@ fn a_round_still_being_written_is_cancelled_and_late_text_is_stale() {
     text(&mut stage, 1_200, round, "第一句。第二句。第三句。还没写完");
     stage.synth_all(1_300, 2_000);
     stage.advance(8_000);
-    assert_eq!(plays(&stage), 3);
+    // 两句 4000，排着的第三句播了会超（施工 LV-25）：收住，第三句交回；还没写完的半句不管。
+    assert_eq!(plays(&stage), 2);
     assert_eq!(count(&stage, |call| *call == Call::Cancel(round)), 1);
-    assert_eq!(capped(&stage), [(round, 6_000, 0)]);
-    assert!(unsaid(&stage).is_empty());
+    assert_eq!(capped(&stage), [(round, 4_000, 1)]);
+    assert_eq!(unsaid(&stage), [(round, vec!["第三句。".to_string()])]);
     text(&mut stage, 8_100, round, "的半句。第五句。");
     stage.think(8_200, Thought::Ended { round });
     stage.advance(30_000);
-    assert_eq!(plays(&stage), 3);
+    assert_eq!(plays(&stage), 2);
     assert!(
         !stage
             .calls()

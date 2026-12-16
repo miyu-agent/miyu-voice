@@ -23,9 +23,9 @@
 #   aside（施工 LV-21）：3 秒一条文字，假模型的回答整句是括号里的旁白「（不插话。）」；8 秒再来一条，回答一句。看第一轮不合成、
 #   不念、没有 saying、记成 silent（和空回答一样），第二条的间隔照空回答翻倍（离第一轮结束 8 秒），念了出来。
 #   cap（施工 LV-23）：开场景时带 speak_max_ms 2500，接着调 conversation.status；3 秒一条文字，假模型回五句、每句七个字（假的合成
-#   服务每个字 0.15 秒，一句约 1 秒）；16 秒再来一条，回答一句。看第一轮念了三句就收住（录音里第二轮以前三句）、假合成第一轮
-#   收到的请求不多于五个、推了一条 capped（dropped 是 2）、看到收住的那一笔马上调一次 miyu talk status、第二轮的模型请求里有
-#   「prepared but not spoken」那一句，列的是没念的两句。
+#   服务每个字 0.15 秒，一句约 1 秒）；16 秒再来一条，回答一句。看第一轮念了两句就收住（施工 LV-25：两句约 2 秒，第三句念了
+#   会超过 2500，不开始；录音里第二轮以前两句）、假合成第一轮收到的请求不多于五个、推了一条 capped（dropped 是 3）、看到收住的
+#   那一笔马上调一次 miyu talk status、第二轮的模型请求里有「prepared but not spoken」那一句，列的是没念的三句。
 # 要的环境变量：MIYU_VOICE_E2E（暂存目录，绝对路径）、MIYU_HOME（空的数据根）、TALK_AUDIO（一男一女的 16 kHz 单声道录音，
 # 男的是主播：LV-1 的素材，片段的时刻照它写死）、TALK_ASR（SenseVoice 模型目录）、TALK_VAD（silero_vad.onnx）、
 # TALK_SPK（wespeaker_zh_cnceleb_resnet34.onnx）。可选：MIYU_BIN（默认 PATH 里的 miyu）、PROFILE（debug）、CHAT_PORT、TTS_PORT。
