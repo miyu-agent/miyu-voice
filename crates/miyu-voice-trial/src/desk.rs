@@ -5,24 +5,25 @@
 //! （[`crate::words::INTRO`]）。听到的每一句记成旁听（`session.send` 带 `as`、`venue.msg`、`ambient: true`），身份是
 //! `talk:owner`（主人）或者 `talk:<花名册里的写法>`；说话人的写法（`venue.name`）照建会话时那一句说明：认人的把握是「可能」的，
 //! 名字后面加 `?`（施工 LV-6），身份不加。开始一轮、并进调 `session.respond`；打断调 `session.interrupt`
-//! （排着的留着）再记「听到了哪里」；没说出来的句子记一笔。会话被删了（`session_not_found`）重开一个、这一句重发一次，
-//! 照语音助手（施工 VO-54）。
+//! （排着的留着）再记「听到了哪里」；收住一轮（施工 LV-19）也调 `session.interrupt`，不记别的；没说出来的句子记一笔。
+//! 会话被删了（`session_not_found`）重开一个、这一句重发一次，照语音助手（施工 VO-54）。
 //!
 //! 场景（施工 LV-9，`scene.rs`）：别的包经总线把一个 `live` 的场所会话交过来，场所、会话、主人的身份、别人身份的前缀作为一组
 //! （[`Place`]）一起换；行号的表清空，跟着的轮换成新会话的。每一轮记着是在哪个会话里开始的：打断、没说出来的记到那个会话里，
 //! 所以切换以前开始的一轮，打断晚到了也记在旧的会话里。文字参与者的一行（`T<序号>`）由交进来的那一方记进会话，这里只把
 //! 行号和序号对上（[`Work::Text`]）。
 
+mod brain;
 mod rounds;
 mod scene;
 
 use std::collections::VecDeque;
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use miyu_ext::{Core, CoreError, MethodError};
 use serde_json::{Value, json};
-use voice_engine::{Brain, Heard, LINES_MAX, Line, Thought};
+use voice_engine::{Heard, LINES_MAX, Line, Thought};
 use voice_floor::{Start, To};
 use voice_hear::Confidence;
 
@@ -30,6 +31,7 @@ use crate::journal::Journal;
 use crate::turns::Turns;
 use crate::words;
 
+pub use brain::TalkBrain;
 pub use scene::{Scene, SceneRequest};
 
 /// 宿主自己的场所编号。
@@ -72,6 +74,11 @@ pub enum Work {
         round: u64,
         /// 听到了哪里。
         heard: Heard,
+    },
+    /// 收住一轮（施工 LV-19：光调工具、一直不说话）。
+    Cancel {
+        /// 哪一轮。
+        round: u64,
     },
     /// 没说出来的句子。
     Unsaid {
@@ -133,71 +140,6 @@ impl Shared {
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// 交给引擎的头脑：马上回，事情排给 [`Desk`]。
-pub struct TalkBrain {
-    work: SyncSender<Work>,
-    next: u64,
-    journal: Arc<Journal>,
-}
-
-impl TalkBrain {
-    /// 往 `work` 里排事。
-    #[must_use]
-    pub fn new(work: SyncSender<Work>, journal: Arc<Journal>) -> TalkBrain {
-        TalkBrain {
-            work,
-            next: 0,
-            journal,
-        }
-    }
-
-    fn send(&self, work: Work) {
-        if let Err(TrySendError::Full(work) | TrySendError::Disconnected(work)) =
-            self.work.try_send(work)
-        {
-            self.journal
-                .note("desk", json!({"dropped": format!("{work:?}")}));
-        }
-    }
-}
-
-impl Brain for TalkBrain {
-    fn record(&mut self, line: &Line) -> String {
-        self.next += 1;
-        let id = format!("L{}", self.next);
-        self.send(Work::Record {
-            id: id.clone(),
-            line: line.clone(),
-        });
-        id
-    }
-
-    fn start(&mut self, start: &Start) {
-        self.send(Work::Start(start.clone()));
-    }
-
-    fn merge(&mut self, round: u64, lines: &[String]) {
-        self.send(Work::Merge {
-            round,
-            lines: lines.to_vec(),
-        });
-    }
-
-    fn interrupt(&mut self, round: u64, heard: &Heard) {
-        self.send(Work::Interrupt {
-            round,
-            heard: heard.clone(),
-        });
-    }
-
-    fn unsaid(&mut self, round: u64, texts: &[String]) {
-        self.send(Work::Unsaid {
-            round,
-            texts: texts.to_vec(),
-        });
-    }
 }
 
 /// 一组一起换的：场所、主人的身份、别人身份的前缀（场所的平台）。
@@ -307,6 +249,7 @@ impl Desk {
             Work::Start(start) => self.start(&start),
             Work::Merge { round, lines } => self.merge(round, &lines),
             Work::Interrupt { round, heard } => self.interrupt(round, &heard),
+            Work::Cancel { round } => self.cancel(round),
             Work::Unsaid { round, texts } => {
                 let session = self.session_of(round);
                 self.note_in(session, &words::unsaid(&texts));

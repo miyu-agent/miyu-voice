@@ -31,6 +31,9 @@ pub struct EngineConfig {
     pub pieces_max: usize,
     /// 合成连着失败几句，这一轮剩下的就不合成：3。
     pub failures_max: u32,
+    /// 一轮里连着几次模型的回答只有工具调用、没有任何要说的句子，就收住这一轮：4（施工 LV-19）。交过一句要说的话（包括被禁词
+    /// 拿掉的、朗读工具交来的）清零；主人直接对它说的轮（[`crate::Thought::Direct`]）不收。不是用户设置。
+    pub runaway: u32,
     /// 场控的配置。
     pub floor: FloorConfig,
     /// 「对谁说」的配置。
@@ -46,6 +49,7 @@ impl Default for EngineConfig {
             duck: 0.25,
             pieces_max: 8,
             failures_max: 3,
+            runaway: 4,
             floor: FloorConfig::default(),
             whom: voice_floor::Config::default(),
             seed: 0,

@@ -109,7 +109,12 @@ impl Heart {
             reached_text(&given.text, played, given.duration)
         });
         self.cut_at = None;
-        self.brain.interrupt(round, &Heard { done, cut });
+        if self.cancelling(round) {
+            // 光调工具、一直不说话，收住的（施工 LV-19）：没有人打断它。
+            self.brain.cancel(round);
+        } else {
+            self.brain.interrupt(round, &Heard { done, cut });
+        }
         let mut unsaid = Vec::new();
         for given in &mut self.given {
             if given.round == round && given.fate == Fate::Queued {

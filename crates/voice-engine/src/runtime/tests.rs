@@ -77,6 +77,10 @@ impl Brain for FakeBrain {
         note(&self.0, format!("打断 {round}"));
     }
 
+    fn cancel(&mut self, round: u64) {
+        note(&self.0, format!("收住 {round}"));
+    }
+
     fn unsaid(&mut self, _round: u64, _texts: &[String]) {}
 }
 

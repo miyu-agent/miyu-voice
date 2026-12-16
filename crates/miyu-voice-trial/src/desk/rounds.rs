@@ -1,4 +1,5 @@
-//! 一轮一轮（施工 LV-5、LV-9）：开始一轮、并进、打断、记事实。每一轮记着是在哪个会话里开始的，打断、没说出来的记到那个会话里。
+//! 一轮一轮（施工 LV-5、LV-9）：开始一轮、并进、打断、收住（施工 LV-19）、记事实。每一轮记着是在哪个会话里开始的，打断、
+//! 收住、没说出来的记到那个会话里。
 
 use serde_json::json;
 use voice_engine::{Heard, Thought};
@@ -40,6 +41,8 @@ impl Desk {
             }
             if self.direct(&start.lines) {
                 params["direct"] = true.into();
+                // 告诉引擎这一轮是主人直接说的：光调工具也不收住它（施工 LV-19）。在调核心以前交，排在这一轮的事件前头。
+                self.shared.think(Thought::Direct { round });
             }
             params
         };
@@ -99,6 +102,7 @@ impl Desk {
         let mut params = json!({"session": session, "to": seqs});
         if self.direct(ids) {
             params["direct"] = true.into();
+            self.shared.think(Thought::Direct { round });
         }
         if self.call("session.respond", params).is_err() {
             lock(&self.shared.turns).forget(round);
@@ -115,6 +119,19 @@ impl Desk {
             json!({"session": session, "queued": "keep"}),
         );
         self.note_in(Some(session), &words::interrupted(heard));
+    }
+
+    /// 收住一轮（施工 LV-19：光调工具、一直不说话）：和打断走同一个方法（排着的留着），但是没有人打断它，不记「听到了哪里」，
+    /// 不往会话里加别的话。已经结束了的回 `not_running`，只记一笔。
+    pub(super) fn cancel(&mut self, round: u64) {
+        let Some(session) = self.session_of(round) else {
+            return;
+        };
+        self.journal.note("cancel", json!({"round": round}));
+        let _ = self.call(
+            "session.interrupt",
+            json!({"session": session, "queued": "keep"}),
+        );
     }
 
     /// 在 `session` 里记一块事实。

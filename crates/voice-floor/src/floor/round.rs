@@ -134,7 +134,7 @@ impl Floor {
     }
 
     /// 不属于正在跑的那一轮的后端事件：换会话以前的轮只记一笔（施工 LV-11），别的算不合常理。
-    fn not_this_round(&self, id: u64, out: &mut Vec<Action>) {
+    pub(super) fn not_this_round(&self, id: u64, out: &mut Vec<Action>) {
         let why = if self.old_round(id) {
             Why::Switch
         } else {

@@ -61,6 +61,8 @@ pub trait Brain {
     fn merge(&mut self, round: u64, lines: &[String]);
     /// 打断一轮，带着听到了哪里。
     fn interrupt(&mut self, round: u64, heard: &Heard);
+    /// 收住一轮（施工 LV-19：光调工具、一直不说话）：和打断一样让这一轮停下，但是没有人打断它，不记「听到了哪里」。
+    fn cancel(&mut self, round: u64);
     /// 这一轮里这几句没说出来（照先后）。
     fn unsaid(&mut self, round: u64, texts: &[String]);
 }

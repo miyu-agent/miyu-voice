@@ -275,7 +275,40 @@ fn interruptions_notes_and_refusals() {
         after_open[2].1["facts"][0]["text"],
         "These sentences were prepared but not spoken: \u{201c}第三句。\u{201d}"
     );
-    assert_eq!(*thoughts.lock().unwrap(), [Thought::Ended { round: 3 }]);
+    // 回的是主人对它说的一行：先告诉引擎这一轮是主人直接说的（施工 LV-19），开始被拒以后告诉引擎结束了。
+    assert_eq!(
+        *thoughts.lock().unwrap(),
+        [Thought::Direct { round: 3 }, Thought::Ended { round: 3 }]
+    );
+}
+
+/// 施工 LV-19：收住一轮调 `session.interrupt`（排着的留着、记在开始它的会话里），不往会话里记任何话；头脑把它排给做事的一头。
+#[test]
+fn a_cancel_interrupts_without_noting_anything() {
+    let (core, client, _) = rig();
+    let (mut desk, _, _) = desk(&client);
+    desk.handle(Work::Open);
+    desk.handle(Work::Text {
+        id: "T40".to_string(),
+        seq: 40,
+        from: "样本观众".to_string(),
+        words: Vec::new(),
+    });
+    desk.handle(Work::Start(start(1, Reason::Plain, &["T40"])));
+    let before = calls(&core).len();
+    desk.handle(Work::Cancel { round: 1 });
+    let after: Vec<(String, Value)> = calls(&core).into_iter().skip(before).collect();
+    assert_eq!(
+        after,
+        [(
+            "session.interrupt".to_string(),
+            json!({"session": "s1", "queued": "keep"})
+        )]
+    );
+    let (work, queue) = sync_channel(4);
+    let mut brain = TalkBrain::new(work, Arc::new(Journal::new(None)));
+    brain.cancel(7);
+    assert!(matches!(queue.try_recv(), Ok(Work::Cancel { round: 7 })));
 }
 
 /// 排着的满了：头脑照样马上回，丢掉的记一笔，不卡住引擎。

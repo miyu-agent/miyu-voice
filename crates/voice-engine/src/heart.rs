@@ -4,12 +4,14 @@
 //! 听这一头在 `listen.rs`：片段排队认字，照片段的先后（不照认完的先后）交给「对谁说」、头脑、场控。说这一头在 `speak.rs`：
 //! 头脑的字切句、过「念得出来」、排队合成，合成好的照先后交给场控；头脑的别的事件（开始用工具、结束）排在同一条流水线上，
 //! 前面的句子合成完以前不越过它们。播的那一头在 `play.rs`：播、停（先问嘴播到哪里再停）、打断时算「听到了哪里」。
+//! 一轮光调工具、一直不说话时把它收住的闸在 `runaway.rs`（施工 LV-19）。
 //!
 //! 晚到的结果（认完的字、合成好的句子、头脑的字、嘴报的播完）都对照现在的状态认一遍：不属于正在说的那一轮、不是正在播的
 //! 那一句的，记一笔丢掉，不会让被打断的那一轮又出声。
 
 mod listen;
 mod play;
+mod runaway;
 mod speak;
 
 #[cfg(test)]
@@ -126,6 +128,8 @@ pub struct Heart {
     banned: Banned,
     /// 被禁词拿掉、场控已经「停下」了的句子：轮、编号、原文。这一轮结束或者被打断时和别的没说出来的合成一条告诉头脑。
     withheld: VecDeque<(u64, u64, String)>,
+    /// 正在收住的那一轮（施工 LV-19）：场控交回「打断这一轮」时叫头脑收住，不是打断。
+    runaway: Option<u64>,
 }
 
 impl Heart {
@@ -164,6 +168,7 @@ impl Heart {
             announced: None,
             banned: Banned::default(),
             withheld: VecDeque::new(),
+            runaway: None,
         }
     }
 

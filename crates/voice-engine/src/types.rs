@@ -153,6 +153,12 @@ pub enum Thought {
         /// 哪一轮。
         round: u64,
     },
+    /// 这一轮（或者并进它的几行）向核心担保了是主人直接对 AI 说的（`session.respond` 的 `direct`，施工 LV-12）：光调工具、
+    /// 不说话也不收住它（施工 LV-19）。
+    Direct {
+        /// 哪一轮。
+        round: u64,
+    },
 }
 
 impl Thought {
@@ -164,7 +170,8 @@ impl Thought {
             | Thought::Text { round, .. }
             | Thought::ToolStarted { round }
             | Thought::ToolReturned { round }
-            | Thought::Ended { round } => *round,
+            | Thought::Ended { round }
+            | Thought::Direct { round } => *round,
         }
     }
 }

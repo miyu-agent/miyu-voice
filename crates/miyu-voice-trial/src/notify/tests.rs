@@ -243,3 +243,12 @@ fn a_withheld_sentence_is_pushed_without_its_text() {
     );
     assert_eq!(event(&Entry::Banned { words: 2 }, 9), None);
 }
+
+/// 施工 LV-19：光调工具、一直不说话，收住的一轮推 `runaway`，带连着几次。
+#[test]
+fn a_runaway_round_is_pushed_with_its_steps() {
+    assert_eq!(
+        event(&Entry::Runaway { round: 2, steps: 4 }, 9),
+        Some(json!({"kind": "runaway", "round": 2, "steps": 4, "at": 9}))
+    );
+}

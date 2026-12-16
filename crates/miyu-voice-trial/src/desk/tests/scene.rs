@@ -178,7 +178,7 @@ fn text_lines_map_to_their_numbers_and_thanks_go_in_as_a_fact() {
         [
             json!({"session": "live-1", "to": [40], "tail": "Text messages arrived."}),
             json!({"session": "live-1", "facts": [{"kind": "voice",
-                   "text": "Your last reply did not say: 样本观众."}]}),
+                   "text": "Your last reply did not say the name of the sender of a gift or paid message: 样本观众."}]}),
         ]
     );
 }
@@ -217,7 +217,10 @@ fn a_round_stays_with_the_session_it_started_in() {
         [json!("s1"), json!("live-1"), json!("s1"), json!("s1")]
     );
     assert_eq!(params(&core, "session.respond").len(), 1);
-    assert_eq!(*thoughts.lock().unwrap(), [Thought::Ended { round: 2 }]);
+    assert_eq!(
+        *thoughts.lock().unwrap(),
+        [Thought::Direct { round: 1 }, Thought::Ended { round: 2 }]
+    );
 }
 
 /// 场景里的会话被删了：回到自己的会话，这一句不重发。

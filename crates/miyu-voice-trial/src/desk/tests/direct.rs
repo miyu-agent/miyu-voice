@@ -3,7 +3,7 @@
 //! 的轮不带。并进的照同样的条件。
 
 use serde_json::{Value, json};
-use voice_engine::Line;
+use voice_engine::{Line, Thought};
 use voice_floor::{Reason, To};
 use voice_hear::Confidence;
 
@@ -139,4 +139,29 @@ fn a_merge_follows_the_same_rule() {
         .map(|(_, params)| params.get("direct").cloned())
         .collect();
     assert_eq!(directs, [Some(json!(true)), Some(json!(true)), None]);
+}
+
+/// 施工 LV-19：带 `direct` 的开始、并进先告诉引擎（`Thought::Direct`），引擎就不收住这一轮；不带的不告诉。
+#[test]
+fn a_direct_respond_tells_the_engine() {
+    let (_core, client, _) = rig();
+    let (mut desk, _, thoughts) = desk(&client);
+    desk.handle(Work::Open);
+    for (id, line) in [("L1", line("#2", "我问一下")), ("L2", owner("小满，在吗"))] {
+        desk.handle(Work::Record {
+            id: id.to_string(),
+            line,
+        });
+    }
+    desk.handle(Work::Start(start(1, Reason::Addressed, &["L1"])));
+    assert!(thoughts.lock().unwrap().is_empty());
+    desk.handle(Work::Merge {
+        round: 1,
+        lines: vec!["L2".to_string()],
+    });
+    desk.handle(Work::Start(start(2, Reason::Addressed, &["L2"])));
+    assert_eq!(
+        *thoughts.lock().unwrap(),
+        [Thought::Direct { round: 1 }, Thought::Direct { round: 2 }]
+    );
 }

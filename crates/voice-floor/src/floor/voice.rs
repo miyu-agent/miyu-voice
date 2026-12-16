@@ -17,6 +17,8 @@ pub(super) enum Cause {
     Address,
     /// 换了会话（施工 LV-11）。
     Switch,
+    /// 后端一直不说话，收住这一轮（施工 LV-19）。
+    Cancel,
 }
 
 impl Floor {
@@ -189,6 +191,7 @@ impl Floor {
             Cause::Hush => (Why::Hush, 0),
             Cause::Address => (Why::AddressOn, 0),
             Cause::Switch => (Why::Switch, 0),
+            Cause::Cancel => (Why::Cancel, 0),
         };
         let current = self.round.as_ref().map(|round| round.id);
         let mut reached = Reached {
@@ -223,10 +226,10 @@ impl Floor {
             let id = round.id;
             out.push(Action::Interrupt { round: id, reached });
             note(out, What::Interrupt(id), why, waited);
-            self.previous = if cause == Cause::Hush {
-                Previous::Hushed
-            } else {
-                Previous::Interrupted
+            self.previous = match cause {
+                Cause::Hush => Previous::Hushed,
+                Cause::Cancel => Previous::Cancelled,
+                _ => Previous::Interrupted,
             };
             self.close(now, &round, super::round::Closing::Cut, out);
         }
@@ -240,6 +243,18 @@ impl Floor {
             self.cut_off(now, Cause::Hush, out);
         } else {
             note(out, What::Ignore, Why::Hush, 0);
+        }
+    }
+
+    /// 收住正在跑的这一轮（施工 LV-19，[`crate::Event::Cancel`]）：欠的致谢不补（引起它的那几条不再回），再走打断的路；
+    /// `close` 照「被打断」收尾，所以不翻倍。不设「让它停」之后的那段时间。不属于正在跑的那一轮的只记一笔。
+    pub(super) fn cancel(&mut self, now: u64, id: u64, out: &mut Vec<Action>) {
+        match self.round.as_mut().filter(|round| round.id == id) {
+            Some(round) => {
+                round.owed.clear();
+                self.cut_off(now, Cause::Cancel, out);
+            }
+            None => self.not_this_round(id, out),
         }
     }
 

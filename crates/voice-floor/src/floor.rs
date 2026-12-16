@@ -324,6 +324,7 @@ impl Floor {
             Event::Address { on } => self.address(now, on, out),
             Event::Hush => self.hush(now, out),
             Event::Switch { plain_after } => self.switch(now, plain_after, out),
+            Event::Cancel { round } => self.cancel(now, round, out),
             Event::Tick => {}
         }
     }

@@ -86,6 +86,12 @@ pub enum Event {
         /// [`crate::FloorConfig::plain_after`]。和换会话同一时刻生效，到下一次换会话为止。
         plain_after: Option<u64>,
     },
+    /// 回答的后端：这一轮要收住（施工 LV-19：一轮光调工具、一直不说话）。走打断的那条路（正在播的停、交出「打断这一轮」），
+    /// 但不算「它选择不说」（不翻倍），不设「让它停」之后的那段时间，这一轮欠的致谢不补。不属于正在跑的那一轮的只记一笔。
+    Cancel {
+        /// 哪一轮。
+        round: u64,
+    },
     /// 钟：到点了（[`crate::Floor::deadline`] 说的时刻）。
     Tick,
 }
@@ -263,6 +269,8 @@ pub enum Previous {
     Hushed,
     /// 太久没有事件，当作结束。
     TimedOut,
+    /// 后端一直不说话，被收住了（[`Event::Cancel`]，施工 LV-19）。
+    Cancelled,
 }
 
 /// 听到了哪里。
@@ -355,6 +363,8 @@ pub enum Why {
     Hush,
     /// 换了会话（施工 LV-11）：切换时的停下、打断，以及切换以后才到的、属于旧的一轮的事件。
     Switch,
+    /// 这一轮被收住了（[`Event::Cancel`]，施工 LV-19）。
+    Cancel,
     /// 「对它说」打开时 AI 正在说。
     AddressOn,
     /// 「对它说」在人说话中途被关掉。

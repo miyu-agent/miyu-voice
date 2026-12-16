@@ -221,4 +221,5 @@ fn turning_address_on_while_the_ai_speaks_stops_it_and_turning_it_off_mid_speech
     assert!(quiet.actions.is_empty());
 }
 
+mod cancel;
 mod pause;

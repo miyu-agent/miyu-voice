@@ -50,7 +50,14 @@ fn every_reason_has_its_sentence() {
     let words = ["小林".to_string(), "阿青".to_string()];
     assert_eq!(
         tail(&start(Reason::Thanks, None, None), None, &words).as_deref(),
-        Some("Your last reply did not say: 小林, 阿青.")
+        Some(
+            "Your last reply did not say the name of the sender of a gift or paid message: 小林, 阿青."
+        )
+    );
+    // 施工 LV-19 引文的原样（`{words}` 是占位）。
+    assert_eq!(
+        super::THANKS,
+        "Your last reply did not say the name of the sender of a gift or paid message: {words}."
     );
 }
 

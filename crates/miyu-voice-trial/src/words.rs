@@ -18,7 +18,8 @@ const UNSURE: &str = "It is unclear whether the last speech was meant for you. C
 const SILENCE: &str =
     "Nobody has spoken for {n} seconds. Calling stay_silent keeps you silent this turn.";
 /// 当前情况：补上名字。`{words}` 是没说到的词。
-const THANKS: &str = "Your last reply did not say: {words}.";
+const THANKS: &str =
+    "Your last reply did not say the name of the sender of a gift or paid message: {words}.";
 
 /// 打断以后记一次：语音助手 `INTERRUPTED_FACT` 的原文（`crates/miyu-voice-assistant/src/conversation.rs`），`{heard}` 换成
 /// 听到的最后一截。

@@ -25,6 +25,8 @@ impl Brain for Speakers {
 
     fn interrupt(&mut self, _round: u64, _heard: &Heard) {}
 
+    fn cancel(&mut self, _round: u64) {}
+
     fn unsaid(&mut self, _round: u64, _texts: &[String]) {}
 }
 

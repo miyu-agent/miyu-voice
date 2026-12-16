@@ -1,5 +1,5 @@
-//! 给场景的调用方推字幕用的事件（施工 LV-9 第二节「调用的一方提供方法 `event`」）：引擎的记录里挑出四种（听到并记下的一句、
-//! AI 的一句开始播、这一句播完或者被停、一轮的开始和结束），换成 `{"kind", …, "at"}`，经一条有上限的队列（[`QUEUE_MAX`]，
+//! 给场景的调用方推字幕用的事件（施工 LV-9 第二节「调用的一方提供方法 `event`」）：引擎的记录里挑出几种（听到并记下的一句、
+//! AI 的一句开始播、这一句播完或者被停、一轮的开始和结束，LV-14 加了带禁词没念的一句，LV-19 加了收住的一轮），换成 `{"kind", …, "at"}`，经一条有上限的队列（[`QUEUE_MAX`]，
 //! 满了丢最旧的）在单独的线程上 `bus.call` 到场景的 `notify` 名字的 `event` 方法，一次最多带 [`BATCH_MAX`] 条。尽力而为：
 //! 对方出错、超时只记一笔，引擎的心脏只往队列里放，不等。没有场景、场景没给 `notify` 的时候不推。
 
@@ -22,7 +22,7 @@ pub const BATCH_MAX: usize = 32;
 /// 等对方回多久。
 const WAIT: Duration = Duration::from_secs(10);
 
-/// 引擎的一条记录换成字幕用的事件；不是那四种的交回 `None`。`at` 是 Unix 毫秒。
+/// 引擎的一条记录换成字幕用的事件；不是那几种的交回 `None`。`at` 是 Unix 毫秒。
 #[must_use]
 pub fn event(entry: &Entry, at: u64) -> Option<Value> {
     let mut event = match entry {
@@ -58,6 +58,10 @@ pub fn event(entry: &Entry, at: u64) -> Option<Value> {
         }
         // 带了禁词没念的一句（施工 LV-14）：不带字。
         Entry::Withheld { round, id, .. } => json!({"kind": "withheld", "round": round, "id": id}),
+        // 光调工具、一直不说话，收住了（施工 LV-19）：接着是这一轮的 `round interrupted`。
+        Entry::Runaway { round, steps } => {
+            json!({"kind": "runaway", "round": round, "steps": steps})
+        }
         Entry::Round { round, state } => {
             let state = match state {
                 RoundState::Started => "started",
@@ -99,7 +103,7 @@ impl Notifier {
         }
     }
 
-    /// 收引擎的一条记录：有场景、场景给了 `notify`、是那四种的，排上。不等。
+    /// 收引擎的一条记录：有场景、场景给了 `notify`、是那几种的，排上。不等。
     pub fn entry(&self, entry: &Entry, at: u64) {
         let target = self
             .shared

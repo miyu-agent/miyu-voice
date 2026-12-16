@@ -77,6 +77,7 @@
 | `said` | `round`、`id`、`outcome`（`finished`、`stopped`）：这一句播完或者被停了 |
 | `round` | `round`、`state`（`started`、`ended`、`interrupted`、`silent`）：一轮的开始和结束 |
 | `withheld` | `round`、`id`（LV-14 加的）：这一句带了禁词，没有念、没有字幕；不带文字。这一句没有 `saying`、`said` |
+| `runaway` | `round`、`steps`（LV-19 加的）：这一轮连着 `steps` 次模型的回答只有工具调用、没有任何要说的句子，宿主把它收住了（现在是 4 次；主人直接对 AI 说的轮不收）。紧接着是这一轮的 `round`（`state` 是 `interrupted`）。这一轮不算「它选择不说」，引起它的那几条不再回 |
 
 每条都带 `at`（Unix 毫秒）。
 

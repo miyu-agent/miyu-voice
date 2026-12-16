@@ -6,14 +6,19 @@
 #   {"tool": "say", "args": {"text": "…"}}                        叫这件工具，带这些参数（施工 LV-12）
 #   {"chunks": ["…"], "tool": "say", "args": {…}}                 先流式回这几段字，再叫工具（施工 LV-12）
 #   {"silent": true}                                              什么字都不回，直接结束
-# 最后一条消息是工具结果的请求不取控制文件，回空的（工具说了结束这一轮的，核心本来就不该再来问）；不带工具的请求是核心的旁务
-# （起标题），也不取控制文件。
+#   {"tool": "history", "args": {…}, "again": 9}                   叫这件工具；之后最后一条是工具结果的请求，照样再叫它，最多 9 次
+#                                                                 （施工 LV-19：一轮光调工具、不说话）；下一个不是工具结果的请求就不再接着叫
+#   "hold": 0.3                                                   叫工具时，交出工具调用以后等这么久再结束这次回答（模拟流式写参数）
+# 最后一条消息是工具结果（或者工具结果后面只跟着当前情况那一句）的请求不取控制文件，回空的（工具说了结束这一轮的，核心本来就不该再来问；带 again 的照它接着叫）；
+# 不带工具的请求是核心的旁务（起标题），也不取控制文件。
 import http.server, json, os, sys, threading, time
 
 LOG = sys.argv[2]
 PLAN = sys.argv[3]
 DEFAULT = {"chunks": ["好的，", "三点见。", "明天", "再聊！"], "pause": 0.1}
 LOCK = threading.Lock()
+# 带 again 的那一项：还要接着叫几次（施工 LV-19）。
+AGAIN = {"behavior": None, "left": 0}
 
 
 def next_behavior():
@@ -30,6 +35,20 @@ def next_behavior():
             json.dump(plan, f, ensure_ascii=False)
         os.replace(PLAN + ".tmp", PLAN)
         return first
+
+
+def after_tool_result(messages):
+    """最后一条是工具结果；或者工具结果后面只跟着当前情况那一句（`tail` 接在每次请求的最末尾，是一条不带 `[msg=` 的 user）。"""
+    if not messages:
+        return False
+    if messages[-1].get("role") == "tool":
+        return True
+    if len(messages) < 2 or messages[-2].get("role") != "tool" or messages[-1].get("role") != "user":
+        return False
+    content = messages[-1].get("content")
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+    return "[msg=" not in str(content)
 
 
 def sse(handler, chunk):
@@ -50,14 +69,22 @@ class H(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
         messages = body.get("messages") or []
         offered = [t["function"]["name"] for t in body.get("tools") or []]
-        after_tool = bool(messages) and messages[-1].get("role") == "tool"
+        after_tool = after_tool_result(messages)
         # 不带工具的是核心的旁务（起标题这类），不取控制文件，回一个固定的标题。
         if not offered:
             behavior = {"chunks": ["试用"], "side": True}
         elif after_tool:
-            behavior = {"silent": True}
+            with LOCK:
+                if AGAIN["left"] > 0:
+                    AGAIN["left"] -= 1
+                    behavior = dict(AGAIN["behavior"], again_left=AGAIN["left"])
+                else:
+                    behavior = {"silent": True}
         else:
             behavior = next_behavior()
+            with LOCK:
+                AGAIN["behavior"] = behavior if behavior.get("again") else None
+                AGAIN["left"] = int(behavior.get("again", 0))
         with LOCK, open(LOG, "a") as f:
             f.write(json.dumps({"t": round(time.time(), 3), "path": self.path, "messages": messages,
                                 "tools": offered, "behavior": behavior}, ensure_ascii=False) + "\n")
@@ -73,6 +100,7 @@ class H(http.server.BaseHTTPRequestHandler):
             call = {"index": 0, "id": f"call_{int(time.time() * 1000)}", "type": "function",
                     "function": {"name": tool, "arguments": json.dumps(behavior.get("args", {}), ensure_ascii=False)}}
             sse(self, chunk({"tool_calls": [call]}))
+            time.sleep(float(behavior.get("hold", 0)))
             sse(self, chunk({}, "tool_calls"))
         else:
             for piece in behavior.get("chunks", []) if not behavior.get("silent") else []:

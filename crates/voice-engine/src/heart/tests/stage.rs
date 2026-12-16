@@ -34,6 +34,7 @@ pub(crate) enum Call {
         round: u64,
         heard: Heard,
     },
+    Cancel(u64),
     Unsaid {
         round: u64,
         texts: Vec<String>,
@@ -98,6 +99,10 @@ impl Brain for FakeBrain {
             round,
             heard: heard.clone(),
         });
+    }
+
+    fn cancel(&mut self, round: u64) {
+        self.book.add(Call::Cancel(round));
     }
 
     fn unsaid(&mut self, round: u64, texts: &[String]) {
