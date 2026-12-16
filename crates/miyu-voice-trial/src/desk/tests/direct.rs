@@ -12,8 +12,14 @@ use crate::desk::Work;
 
 /// 记下这几行（主人是「阿青」），开始一轮回它们，交回 `session.respond` 的参数。
 fn respond(lines: &[Line], texts: &[&str], reason: Reason) -> Value {
+    respond_as(&["阿青"], lines, texts, reason)
+}
+
+/// 同 [`respond`]，标着主人的是 `owners`（施工 LV-33）。
+fn respond_as(owners: &[&str], lines: &[Line], texts: &[&str], reason: Reason) -> Value {
     let (core, client, _) = rig();
-    let (mut desk, _, _) = desk(&client);
+    let (mut desk, shared, _) = desk(&client);
+    *shared.owners.lock().unwrap() = owners.iter().map(ToString::to_string).collect();
     desk.handle(Work::Open);
     let mut ids = Vec::new();
     for (n, line) in lines.iter().enumerate() {
@@ -54,6 +60,28 @@ fn the_owner_speaking_to_it_with_certainty_is_direct() {
         Reason::Addressed,
     );
     assert_eq!(params["direct"], true, "{params}");
+}
+
+/// 施工 LV-33：标着主人的任何一个人确定认出、对 AI 说的都算；几个主人的行放在一起也算。
+#[test]
+fn every_owner_speaking_to_it_is_direct() {
+    let owners = ["阿青", "小林"];
+    let both = respond_as(
+        &owners,
+        &[owner("小满，在吗"), line("小林", "我也问")],
+        &[],
+        Reason::Addressed,
+    );
+    assert_eq!(both["direct"], true, "{both}");
+    let second = respond_as(&owners, &[line("小林", "看一下")], &[], Reason::Addressed);
+    assert_eq!(second["direct"], true, "{second}");
+}
+
+/// 施工 LV-33：一个主人都没有时谁说的都不算。
+#[test]
+fn nobody_is_direct_without_an_owner() {
+    let params = respond_as(&[], &[owner("小满，在吗")], &[], Reason::Addressed);
+    assert_eq!(params.get("direct"), None, "{params}");
 }
 
 #[test]

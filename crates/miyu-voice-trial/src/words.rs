@@ -5,6 +5,8 @@
 use voice_engine::Heard;
 use voice_floor::{Reason, Start};
 
+use crate::people::Person;
+
 /// 建会话时记一次（`session.note`）。
 pub const INTRO: &str = "Replies in this session are spoken aloud through text-to-speech; listeners hear them and do not see text. Several people may speak. Each line carries the speaker's name; a name ending in ? is uncertain, and # followed by a number is a voice that has not been named. Speech is transcribed by a recognizer and may contain wrong words.";
 
@@ -27,6 +29,11 @@ const INTERRUPTED: &str = "The person cut in while you were speaking. They heard
 
 /// 没说出来的句子。
 const UNSAID: &str = "These sentences were prepared but not spoken: {sentences}";
+
+/// 认识的人（施工 LV-33 丁）：有人写了描述（或者标着主人）时，建会话时跟着 [`INTRO`] 记一次（`session.note`，kind
+/// `people`）。`{people}` 见 [`people`]。
+pub const PEOPLE: &str =
+    "Some of the people here have their voices enrolled, with a note about each: {people}";
 
 /// 工具 `stay_silent` 的说明。
 pub const STAY_SILENT: &str = "Stay silent this turn.";
@@ -61,6 +68,39 @@ pub fn interrupted(heard: &Heard) -> String {
         format!("\u{201c}{said}\u{201d}")
     };
     INTERRUPTED.replace("{heard}", &heard)
+}
+
+/// 认识的人那一句：有描述的人一人一段（`{名字}: {描述}`），标着主人的名字后面加 ` (owner)`，标着主人但没有描述的写成
+/// `{名字} (owner)`；用 `; ` 隔开。没有描述的普通人不列；一个要列的人都没有时交回 `None`。名字、描述转成一行。
+#[must_use]
+pub fn people(list: &[Person]) -> Option<String> {
+    let parts: Vec<String> = list
+        .iter()
+        .filter_map(|person| {
+            let name = one_line(&person.name);
+            let note = one_line(&person.note);
+            let who = if person.owner {
+                format!("{name} (owner)")
+            } else {
+                name
+            };
+            match (note.is_empty(), person.owner) {
+                (false, _) => Some(format!("{who}: {note}")),
+                (true, true) => Some(who),
+                (true, false) => None,
+            }
+        })
+        .collect();
+    (!parts.is_empty()).then(|| PEOPLE.replace("{people}", &parts.join("; ")))
+}
+
+/// 人写的字转成一行：换行、制表符和别的控制字符、连着的空白都换成一个空格，去掉两头的空白。
+#[must_use]
+pub fn one_line(text: &str) -> String {
+    text.split(|c: char| c.is_control() || c.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// 没说出来的那几句：每句加引号，空格隔开。

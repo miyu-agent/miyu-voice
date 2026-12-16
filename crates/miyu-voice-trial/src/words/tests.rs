@@ -124,3 +124,5 @@ fn the_silence_seconds_come_from_the_floor() {
             .starts_with("Nobody has spoken for 41 seconds.")
     );
 }
+
+mod people;

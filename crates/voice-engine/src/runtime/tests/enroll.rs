@@ -1,4 +1,4 @@
-//! 施工 LV-5：[`crate::Handle::enroll`] 登记的人，耳朵在下一段话里就认得出来。
+//! 施工 LV-5：[`crate::Handle::enroll`] 登记的人，耳朵在下一段话里就认得出来；施工 LV-33：改名、忘掉也在下一段话里生效。
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -30,9 +30,9 @@ impl Brain for Speakers {
     fn unsaid(&mut self, _round: u64, _texts: &[String]) {}
 }
 
-/// 起一个引擎（花名册是空的），`enroll` 的先登记「阿青」（声纹同假的声纹提取交回的），再说 1 秒话、静 0.5 秒；
+/// 起一个引擎（花名册是空的），先对把手做 `before`（例如登记「阿青」，声纹同假的声纹提取交回的），再说 1 秒话、静 0.5 秒；
 /// 交回台本里记下的说话人。
-fn speakers(enroll: bool) -> Vec<String> {
+fn speakers(before: impl Fn(&crate::Handle)) -> Vec<String> {
     let journal: Journal = Arc::default();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let parts = Parts {
@@ -56,9 +56,7 @@ fn speakers(enroll: bool) -> Vec<String> {
     };
     let engine = Engine::start(parts).unwrap();
     let handle = engine.handle();
-    if enroll {
-        handle.enroll("阿青", vec![1.0, 0.0]);
-    }
+    before(&handle);
     for _ in 0..50 {
         handle.hear(vec![0.3; 320]);
     }
@@ -75,7 +73,26 @@ fn speakers(enroll: bool) -> Vec<String> {
 
 #[test]
 fn an_enrolled_voice_is_named_in_the_next_piece() {
-    assert_eq!(speakers(true), ["阿青"]);
+    assert_eq!(
+        speakers(|handle| handle.enroll("阿青", vec![1.0, 0.0])),
+        ["阿青"]
+    );
     // 没登记的：1 秒不够新开一个人，认不出。
-    assert_eq!(speakers(false), [crate::UNKNOWN]);
+    assert_eq!(speakers(|_| {}), [crate::UNKNOWN]);
+}
+
+#[test]
+fn a_renamed_voice_is_named_anew_and_a_forgotten_one_is_not_named() {
+    let renamed = speakers(|handle| {
+        handle.enroll("阿青", vec![1.0, 0.0]);
+        handle.rename("阿青", "小林");
+    });
+    assert_eq!(renamed, ["小林"]);
+    let forgotten = speakers(|handle| {
+        handle.enroll("阿青", vec![1.0, 0.0]);
+        handle.forget("阿青");
+    });
+    assert_eq!(forgotten.len(), 1);
+    assert_ne!(forgotten[0], "阿青");
+    assert!(forgotten[0].starts_with('#'), "{forgotten:?}");
 }

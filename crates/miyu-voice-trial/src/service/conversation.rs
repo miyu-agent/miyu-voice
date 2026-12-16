@@ -274,11 +274,11 @@ impl Service {
     /// `conversation.status`：现在的场景、「对它说」开没开、花名册、AI 的叫法、禁词的个数、普通的文字要等多久、一轮最多说多久
     /// （没有闸是 0）。
     fn conversation_status(&self) -> Value {
-        let owner = lock(&self.shared.owner).clone();
-        let people: Vec<Value> = lock(&self.people)
-            .list()
+        let people: Vec<Value> = self
+            .known
+            .people()
             .iter()
-            .map(|(name, _)| json!({"name": name, "owner": owner.as_deref() == Some(name)}))
+            .map(|person| json!({"name": person.name, "owner": person.owner}))
             .collect();
         json!({
             "scene": lock(&self.shared.scene).as_ref().map(|scene| scene.venue.clone()),

@@ -6,7 +6,9 @@
 
 mod capture;
 mod desk;
+mod enroll;
 mod journal;
+mod known;
 mod models;
 mod notify;
 mod parts;
@@ -21,11 +23,14 @@ use std::process::ExitCode;
 
 use miyu_ext::Extension;
 use serde_json::{Value, json};
+use voice_common::client::Client;
 
-const USAGE: &str = "usage: miyu talk [on|off]                    turn \"talk to it\" on or off (no argument: toggle)
-       miyu talk stop                       make it stop speaking
-       miyu talk enroll NAME [--wav FILE]   enroll a voice (no --wav: record 10 s from the microphone)
-       miyu talk status                     the switch, the enrolled voices, the session, the scene, the latest records";
+const USAGE: &str = "usage: miyu talk [on|off]       turn \"talk to it\" on or off (no argument: toggle)
+       miyu talk stop          make it stop speaking
+       miyu talk enroll NAME [--note TEXT] [--owner] [--wav FILE]
+                               enroll a voice, or record it again for someone already enrolled (no --wav: speak to the
+                               microphone until 10 seconds of voice are collected)
+       miyu talk status        the switch, the people enrolled, the session, the scene, the latest records";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -39,13 +44,18 @@ fn main() -> ExitCode {
         [to @ ("on" | "off")] => ("talk", json!({"to": to})),
         ["stop"] => ("stop", json!({})),
         ["status"] => ("status", json!({})),
-        ["enroll", name] => ("enroll", json!({"name": name})),
-        ["enroll", name, "--wav", wav] | ["enroll", "--wav", wav, name] => {
-            let wav = std::path::absolute(wav).unwrap_or_else(|_| PathBuf::from(wav));
-            (
-                "enroll",
-                json!({"name": name, "wav": wav.to_string_lossy()}),
-            )
+        ["enroll", rest @ ..] => {
+            let Some(params) = enroll_params(rest) else {
+                eprintln!("{USAGE}");
+                return ExitCode::FAILURE;
+            };
+            return match enroll(&params) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(why) => {
+                    eprintln!("miyu talk: {why}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         _ => {
             eprintln!("{USAGE}");
@@ -77,16 +87,99 @@ fn serve() {
     ext.run();
 }
 
-/// 连核心，调在跑的试用包的 `method`。
-fn ask(method: &str, params: &Value) -> Result<Value, String> {
+/// 连核心。
+fn connect() -> Result<Client, String> {
     let home = std::env::var_os("MIYU_HOME")
         .map(PathBuf::from)
         .ok_or("MIYU_HOME is not set; run it as `miyu talk`.")?;
-    let mut core = voice_common::client::Client::connect(&home, "miyu-talk")?;
+    Client::connect(&home, "miyu-talk")
+}
+
+/// 调在跑的试用包的 `method`。
+fn call(core: &mut Client, method: &str, params: &Value) -> Result<Value, String> {
     core.call(
         "package.call",
         &json!({"package": "voice-trial", "method": method, "params": params}),
     )
+}
+
+/// 连核心，调一次 `method`。
+fn ask(method: &str, params: &Value) -> Result<Value, String> {
+    call(&mut connect()?, method, params)
+}
+
+/// `enroll` 后面的参数：名字（头一个不是选项的），`--note TEXT`、`--owner`、`--wav FILE`。认不得的、少了名字的交回 `None`。
+fn enroll_params(words: &[&str]) -> Option<Value> {
+    let mut params = json!({});
+    let mut rest = words.iter();
+    while let Some(word) = rest.next() {
+        match *word {
+            "--owner" => params["owner"] = true.into(),
+            "--note" => params["note"] = (*rest.next()?).into(),
+            "--wav" => {
+                let wav = rest.next()?;
+                let wav = std::path::absolute(wav).unwrap_or_else(|_| PathBuf::from(wav));
+                params["wav"] = wav.to_string_lossy().into_owned().into();
+            }
+            name if !name.starts_with("--") && params.get("name").is_none() => {
+                params["name"] = name.into();
+            }
+            _ => return None,
+        }
+    }
+    params.get("name").is_some().then_some(params)
+}
+
+/// 登记（施工 LV-33：调页面用的同一套方法）：已经有这个名字的人就是给他重录；开始以后每秒印一行进度，直到录好或者失败。
+fn enroll(params: &Value) -> Result<(), String> {
+    let mut core = connect()?;
+    let mut params = params.clone();
+    let people = call(&mut core, "people.list", &json!({}))?;
+    if let Some(id) = people["people"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|person| person["name"] == params["name"])
+        .and_then(|person| person["id"].as_str())
+    {
+        params["id"] = id.into();
+    }
+    call(&mut core, "people.enroll.start", &params)?;
+    let seconds = |ms: &Value| ms.as_f64().unwrap_or_default() / 1000.0;
+    for _ in 0..=enroll::LIMIT_MS / 1000 + 10 {
+        let status = call(&mut core, "people.enroll.status", &json!({}))?;
+        match status["state"].as_str() {
+            Some("done") => {
+                let person = &status["person"];
+                let owner = if person["owner"] == true {
+                    " (owner)"
+                } else {
+                    ""
+                };
+                println!(
+                    "enrolled {}{owner} ({} ms of voice)",
+                    person["name"].as_str().unwrap_or_default(),
+                    status["voiced_ms"]
+                );
+                return Ok(());
+            }
+            Some("failed") => {
+                return Err(format!(
+                    "enrollment failed: {}",
+                    status["error"].as_str().unwrap_or_default()
+                ));
+            }
+            Some("recording") => println!(
+                "recording: {:.1} s of {:.1} s of voice, level {:.2}",
+                seconds(&status["voiced_ms"]),
+                seconds(&status["target_ms"]),
+                status["level"].as_f64().unwrap_or_default()
+            ),
+            _ => return Err("the enrollment was cancelled".to_string()),
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    Err("the enrollment did not finish".to_string())
 }
 
 /// 给人看的回答。
@@ -94,36 +187,28 @@ fn print(method: &str, answer: &Value) {
     match method {
         "talk" => println!("{}", if answer["on"] == true { "on" } else { "off" }),
         "stop" => println!("stopped"),
-        "enroll" => println!(
-            "enrolled {}{} ({} ms of voice)",
-            answer["name"].as_str().unwrap_or_default(),
-            if answer["owner"] == true {
-                " (owner)"
-            } else {
-                ""
-            },
-            answer["ms"]
-        ),
         _ => {
             println!("talk: {}", if answer["on"] == true { "on" } else { "off" });
             println!("running: {}", answer["running"] == true);
-            let people: Vec<String> = answer["people"]
-                .as_array()
-                .map(|people| {
-                    people
-                        .iter()
-                        .map(|person| {
-                            let name = person["name"].as_str().unwrap_or_default();
-                            if person["owner"] == true {
-                                format!("{name} (owner)")
-                            } else {
-                                name.to_string()
-                            }
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            println!("people: {}", people.join(", "));
+            let people = answer["people"].as_array().cloned().unwrap_or_default();
+            println!("people: {}", people.len());
+            for person in &people {
+                let owner = if person["owner"] == true {
+                    " (owner)"
+                } else {
+                    ""
+                };
+                let note = person["note"].as_str().unwrap_or_default();
+                let note = if note.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", words::one_line(note))
+                };
+                println!(
+                    "  {}{owner}{note}",
+                    person["name"].as_str().unwrap_or_default()
+                );
+            }
             println!("session: {}", answer["session"].as_str().unwrap_or("-"));
             println!("scene: {}", answer["scene"].as_str().unwrap_or("-"));
             println!("recent:");

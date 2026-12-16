@@ -16,8 +16,8 @@ upstream = "https://github.com/miyu-agent/miyu-voice"
 icon = "audio-lines"
 prefix = "voice-trial"
 
-# miyu talk：「对它说」的开关（也可以写 on、off）；miyu talk stop 让它停；miyu talk enroll <名字> [--wav <文件>] 登记一个人的声音；
-# miyu talk status 看现在的状态。
+# miyu talk：「对它说」的开关（也可以写 on、off）；miyu talk stop 让它停；miyu talk enroll <名字> [--note <描述>] [--owner] [--wav <文件>]
+# 登记一个人的声音（施工 LV-33：和页面调同一套 people.* 方法，每秒印一行进度）；miyu talk status 看现在的状态。
 [command]
 name = "talk"
 program = "miyu-voice-trial"
@@ -36,6 +36,11 @@ capabilities = ["audio.record", "audio.play", "packages.call", "act_for_external
 [connection]
 platform = ["talk", "live"]
 owner = "talk:owner"
+
+# 页面「认识的人」（施工 LV-33）：多个人，每人有名字、描述、是不是主人，在页面里录声纹。页面调的 people.* 方法只登记成这个包的
+# 方法（package.methods），不写进 [export]：页面经网页的 call（package.call，人的连接）调得到没导出的方法。
+[page]
+dir = "page"
 
 # 总线上的 conversation（施工 LV-9）：scene 把引擎切到别的包给的会话上，write 交来一条文字，status 给直播包的面板。
 [export]
@@ -74,9 +79,14 @@ layers = ["system"]
 name = { en = "Microphone", zh = "麦克风", ja = "マイク" }
 description = { en = "The device name. If you leave it empty, the system's default input is used.", zh = "麦克风的设备名。不填写时使用系统默认的输入设备。", ja = "デバイス名。空欄はシステムの既定。" }
 
+# 以前的「主人的声音」（owner_voice）从施工 LV-33 起删掉了：谁是主人在页面「认识的人」里标（可以有几个，也可以一个都没有）。
+
+# 这一项留着、不显示，只为了把以前填的值交给程序：旧的 people.json 头一次读进来时照它标出谁是主人（核心只把清单里声明的配置交给包）。
 [settings.owner_voice]
 type = "text"
 max = 64
+hidden = true
 layers = ["system"]
-name = { en = "Owner's voice", zh = "主人的声音", ja = "オーナーの声" }
-description = { en = "The enrolled name that is you. If you leave it empty, the first person enrolled is you.", zh = "登记的名字里哪一个是你。不填写时，第一个登记的人是你。", ja = "登録した名前のうち、どれがあなたか。空欄なら最初に登録した人。" }
+name = { en = "Owner's voice (no longer used)", zh = "主人的声音（不再使用）", ja = "オーナーの声（使用しません）" }
+description = { en = "Read once to mark the owner when an old list of enrolled people is upgraded. Owners are now marked on the People page.", zh = "只在升级旧的登记名单时读一次，用来标出谁是主人。现在在「认识的人」页面里标主人。", ja = "古い登録リストを更新するときに一度だけ読み、オーナーを決めます。現在は「知っている人」ページで設定します。" }
+# 配置里还留着的不再看。

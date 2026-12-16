@@ -40,8 +40,8 @@ pub struct Person {
     pub last: u64,
 }
 
-/// 花名册。登记的人只加不删；自动归出来的人满了上限以后，新开的人顶替最久没有出现的那一个，占它的下标。别的人的下标
-/// 一直不变。
+/// 花名册。登记的人只加不删（改名、忘掉名字都留在原来的下标，施工 LV-33）；自动归出来的人满了上限以后，新开的人顶替最久
+/// 没有出现的那一个，占它的下标。别的人的下标一直不变。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Roster {
     people: Vec<Person>,
@@ -86,6 +86,33 @@ impl Roster {
                 last,
             });
         }
+        true
+    }
+
+    /// 给登记的人改名（施工 LV-33）：声纹、下标不变。没有叫 `from` 的、已经有人叫 `to` 的不改，交回 `false`。`to` 超过
+    /// [`NAME_MAX`] 个字的截掉后面的。
+    pub fn rename(&mut self, from: &str, to: &str) -> bool {
+        let to: String = to.chars().take(NAME_MAX).collect();
+        let (from, to) = (Who::Named(from.to_string()), Who::Named(to));
+        if self.people.iter().any(|person| person.who == to) {
+            return false;
+        }
+        let Some(person) = self.people.iter_mut().find(|person| person.who == from) else {
+            return false;
+        };
+        person.who = to;
+        true
+    }
+
+    /// 忘掉登记的人的名字（施工 LV-33：删掉一个认识的人）：他成了一个自动归出来的人（新的编号），声纹和下标不变，所以
+    /// 正在听的那一段的投票不乱；以后他说话照没登记的人认。没有这个人交回 `false`。
+    pub fn forget(&mut self, name: &str) -> bool {
+        let who = Who::Named(name.to_string());
+        let Some(person) = self.people.iter_mut().find(|person| person.who == who) else {
+            return false;
+        };
+        self.next_auto += 1;
+        person.who = Who::Auto(self.next_auto);
         true
     }
 

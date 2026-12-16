@@ -2,7 +2,7 @@
 //!
 //! - 切过去以前先订阅那个会话；订阅不上就回错误，不切。
 //! - 同一时刻只有一个场景：打开它的那个包再来算换会话，别的包来回 `busy`；只有打开它的那个包能关。
-//! - 切过去以后，这个会话里（这个进程）还没有记过「回答是念出来的」就记一次。
+//! - 切过去以后，这个会话里（这个进程）还没有记过「回答是念出来的」就记一次（有要列的认识的人时跟着那一句，施工 LV-33 丁）。
 //! - 切回来是重新打开宿主自己的会话（`venue.plugins`、`venue.session`、订阅）。
 //! - 不再用的会话取消订阅。场景里的会话被删了（`session_not_found`），回到自己的会话，等那个包再交一个。
 //!
@@ -12,7 +12,6 @@ use miyu_ext::MethodError;
 use serde_json::json;
 
 use super::{Desk, Place, lock};
-use crate::words;
 
 /// 一次打开、换、关掉场景。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,7 +103,11 @@ impl Desk {
             banned: voice_engine::Banned::new(&request.banned).len(),
         });
         if !self.noted.contains(&request.session) {
-            self.note_in(Some(request.session.clone()), words::INTRO);
+            let facts = self.intro();
+            let _ = self.call(
+                "session.note",
+                json!({"session": request.session, "facts": facts}),
+            );
             self.noted(&request.session);
         }
         self.journal.note(

@@ -8,7 +8,7 @@
 //! 每喂一块看一次这个路径，文件出现以后，从下一块起把第二段叠进喂的声音里（两段的采样相加，夹在 -1 到 1）喂一遍，只喂一次。
 //! 两个变量要一起设，只设一个的报错退出。不用信号，不加依赖。
 //!
-//! 登记声纹要从麦克风录的（`miyu talk enroll` 不写 `--wav`），收到的声音同时抄一份进 [`Tap`]。
+//! 登记声纹（施工 LV-33 的 `people.enroll.start`，不带 `wav` 的）时，收到的每一块抄一份进 [`Tap`]，交给引擎的换成同样长的静音。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,11 +39,23 @@ pub const TAP_MAX: usize = RATE * 10;
 
 /// 收到的一块：交给引擎，抄一份。
 fn deliver(handle: &Handle, tap: &Tap, block: Vec<f32>) {
-    if let Some(copy) = tap.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
-        let room = TAP_MAX.saturating_sub(copy.len());
-        copy.extend(block.iter().take(room));
+    let enrolling = {
+        let mut tap = tap.lock().unwrap_or_else(PoisonError::into_inner);
+        match tap.as_mut() {
+            Some(copy) => {
+                let room = TAP_MAX.saturating_sub(copy.len());
+                copy.extend(block.iter().take(room));
+                true
+            }
+            None => false,
+        }
+    };
+    if enrolling {
+        // 登记当中这段声音是照着念的，不是对话：引擎听到的是同样长的静音，不识别、不记进会话、不为它开一轮（施工 LV-33）。
+        handle.hear(vec![0.0; block.len()]);
+    } else {
+        handle.hear(block);
     }
-    handle.hear(block);
 }
 
 /// wav 是不是 16 kHz 单声道：照文件头的 `fmt ` 块查（`voice_common::audio::read_wav` 会把几个声道合成一个，看不出来）。

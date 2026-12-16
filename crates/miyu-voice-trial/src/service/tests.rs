@@ -41,7 +41,7 @@ fn stay_silent_is_registered_for_the_talk_venue_and_ends_the_turn_silently() {
     assert_eq!(result["end_turn"], true);
 }
 
-/// 引擎没起来（模型没下好、测试里）：开关、让它停、登记都说不能用；状态照实说。名字写错的先被拒。
+/// 引擎没起来（模型没下好、测试里）：开关、让它停、登记都说不能用；状态、认识的人照实说。名字写错的先被拒。
 #[test]
 fn methods_say_so_when_the_engine_is_not_running() {
     let core = service();
@@ -54,12 +54,18 @@ fn methods_say_so_when_the_engine_is_not_running() {
     assert_eq!(status["running"], false);
     assert_eq!(status["people"], json!([]));
     for name in ["", "#2", "阿青?", "阿青？"] {
-        let refused = method(&core, "enroll", json!({"name": name}));
+        let refused = method(&core, "people.enroll.start", json!({"name": name}));
         assert_eq!(
-            refused["error"]["data"]["reason"], "bad_params",
+            refused["error"]["data"]["reason"], "bad_name",
             "{name}: {refused}"
         );
     }
+    let refused = method(&core, "people.enroll.start", json!({"name": "阿青"}));
+    assert_eq!(refused["error"]["data"]["reason"], "not_ready", "{refused}");
+    assert_eq!(
+        method(&core, "people.list", json!({})),
+        json!({"people": []})
+    );
     let refused = method(&core, "talk", json!({"to": "sideways"}));
     assert_eq!(
         refused["error"]["data"]["reason"], "bad_params",

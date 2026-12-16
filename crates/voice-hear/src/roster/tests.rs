@@ -16,6 +16,25 @@ fn rank_reports_a_runner_up_only_when_there_are_two_people() {
     assert!((two.runner_up.expect("runner-up") - 0.6).abs() < 1e-6);
 }
 
+/// 施工 LV-33：改名、忘掉都不动声纹和下标；改成别人已经用的名字不改，没有这个人的不改。
+#[test]
+fn rename_and_forget_keep_the_voice_and_the_place() {
+    let mut roster = Roster::new();
+    assert!(roster.enroll("老王", &[1.0, 0.0]));
+    assert!(roster.enroll("小林", &[0.0, 1.0]));
+    assert!(roster.rename("老王", "王哥"));
+    assert!(!roster.rename("王哥", "小林"), "重名的不改");
+    assert!(!roster.rename("没有这个人", "阿青"));
+    assert_eq!(roster.people()[0].who, Who::Named("王哥".to_string()));
+    assert_eq!(roster.people()[0].voice, [1.0, 0.0]);
+    assert!(roster.forget("小林"));
+    assert!(!roster.forget("小林"));
+    assert_eq!(roster.people()[1].who, Who::Auto(1));
+    assert_eq!(roster.people()[1].voice, [0.0, 1.0]);
+    // 自动新开的人接着往后编号。
+    assert_eq!(roster.open(&[0.6, 0.8], 16), Some(Who::Auto(2)));
+}
+
 #[test]
 fn add_voice_moves_the_average_and_counts_how_many_times() {
     let mut roster = Roster::new();

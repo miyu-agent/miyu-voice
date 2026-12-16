@@ -1,0 +1,136 @@
+/* 「认识的人」后台页（施工 LV-33 丙）。颜色：网页在 context 里给了的，app.js 写进 --accent、--surface、--surface-2、--text、
+   --text-soft、--line、--danger；没给的照 <html data-theme> 用下面两套（同表情包、赞助记录的后台页）。卡片、圆角、按钮照网页的
+   设置页：控件不画描边，底色加聚焦时的一圈影。 */
+
+:root {
+  color-scheme: light;
+  --surface: #faf9f7;
+  --surface-2: #efece7;
+  --text: #1d1c1a;
+  --text-soft: #625d56;
+  --line: #e7e3dc;
+  --accent: #3a63c9;
+  --danger: #c2413b;
+  --scrim: rgba(28, 24, 18, 0.32);
+  --sans: Inter, "Adwaita Sans", "Noto Sans", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --radius: 8px;
+  --step-1: color-mix(in srgb, var(--text) 5%, var(--surface));
+  --step-2: color-mix(in srgb, var(--text) 10%, var(--surface));
+  --field: color-mix(in srgb, var(--surface-2) 70%, var(--surface));
+  --card: color-mix(in srgb, var(--surface-2) 45%, var(--surface));
+  --focus: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
+  --text-faint: color-mix(in srgb, var(--text-soft) 62%, var(--surface));
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface: #1a1b26;
+  --surface-2: #262a3d;
+  --text: #c0caf5;
+  --text-soft: #9aa3c7;
+  --line: #272b3e;
+  --accent: #7aa2f7;
+  --danger: #f7768e;
+  --scrim: rgba(6, 7, 12, 0.5);
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--surface); color: var(--text); font: 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+button, input { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
+
+.button {
+  padding: 6px 14px; border: 0; border-radius: var(--radius); background: var(--field); cursor: pointer; white-space: nowrap;
+  transition: background-color 0.15s ease;
+}
+.button:hover { background: var(--step-2); }
+.button.primary { background: var(--accent); color: var(--surface); }
+.button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
+.button.danger { color: var(--danger); }
+.button:disabled { opacity: 0.5; cursor: default; }
+input { border: 0; border-radius: var(--radius); background: var(--field); padding: 7px 10px; outline: 0; min-width: 0; }
+input:hover { background: var(--step-2); }
+button:focus-visible, input:focus-visible { outline: 0; box-shadow: var(--focus); }
+
+#app.boot { display: grid; min-height: 100vh; place-content: center; justify-items: center; gap: 12px; padding: 16px; }
+.boot-wait { margin: 0; color: var(--text-faint); }
+.error { color: var(--danger); }
+
+.bar { display: flex; align-items: center; gap: 10px; max-width: 880px; margin: 0 auto; padding: 18px 24px 6px; }
+.bar h1 { margin: 0; font-size: 19px; font-weight: 600; }
+.spacer { flex: 1; }
+.page { max-width: 880px; margin: 0 auto; padding: 12px 24px 40px; }
+
+/* 每人一张卡片 */
+.cards { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.card {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 14px 18px; border-radius: 14px; background: var(--card);
+}
+.who { display: grid; gap: 2px; flex: 1 1 240px; min-width: 0; }
+.who .line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.who .name { overflow: hidden; font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.badge {
+  flex: none; padding: 0 8px; border-radius: 999px; font-size: 12px; line-height: 20px;
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface)); color: var(--accent);
+}
+.who .note { margin: 0; color: var(--text-soft); overflow-wrap: anywhere; }
+.who .meta { margin: 0; color: var(--text-faint); font-size: 12px; }
+.card-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.empty { display: grid; justify-items: center; gap: 12px; margin: 48px 0; color: var(--text-soft); text-align: center; }
+.empty p { margin: 0; max-width: 420px; }
+
+/* 浮动卡片 */
+dialog.sheet { width: min(460px, calc(100% - 32px)); border: 0; border-radius: 16px; background: var(--surface); color: var(--text); padding: 20px 22px; }
+dialog.sheet::backdrop { background: var(--scrim); backdrop-filter: blur(3px); }
+dialog.sheet h2 { margin: 0 0 14px; font-size: 16px; font-weight: 600; }
+dialog.confirm { width: min(400px, calc(100% - 32px)); }
+dialog.confirm p { margin: 0; line-height: 1.6; }
+.form { display: grid; gap: 12px; }
+.field { display: grid; gap: 4px; }
+.field > span { color: var(--text-soft); font-size: 13px; }
+.field > small { color: var(--text-faint); font-size: 12px; }
+.field input { width: 100%; }
+.toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; }
+.toggle > span { color: var(--text-soft); font-size: 13px; }
+input.switch {
+  appearance: none; position: relative; flex: none; width: 38px; height: 22px; margin: 0; padding: 0; border-radius: 999px;
+  background: var(--step-2); cursor: pointer; transition: background-color 0.15s ease;
+}
+input.switch::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--surface);
+  transition: transform 0.15s var(--ease);
+}
+input.switch:checked { background: var(--accent); }
+input.switch:checked::after { transform: translateX(16px); }
+.note.error { min-height: 1.5em; margin: 10px 0 0; font-size: 13px; }
+.note.error:empty { min-height: 0; margin: 0; }
+.actions { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
+
+/* 录制 */
+.read-hint { margin: 0 0 6px; color: var(--text-soft); font-size: 13px; }
+.passage { margin: 0; padding: 12px 14px; border-radius: 12px; background: var(--card); font-size: 15px; line-height: 1.8; }
+.ring-box { position: relative; display: grid; width: 132px; height: 132px; margin: 18px auto 10px; place-items: center; }
+.ring { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); }
+.ring circle { fill: none; stroke-width: 8; }
+.ring-track { stroke: var(--field); }
+.ring-arc { stroke: var(--accent); stroke-linecap: round; transition: stroke-dashoffset 0.2s linear; }
+.ring.done { transform: none; }
+.ring-check { fill: none; stroke: var(--accent); stroke-width: 8; stroke-linecap: round; stroke-linejoin: round; }
+.ring-text { position: relative; font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.level { height: 6px; border-radius: 999px; background: var(--field); overflow: hidden; }
+.level-fill { display: block; width: 0; height: 100%; border-radius: 999px; background: var(--accent); transition: width 0.15s linear; }
+.result { margin: 0; text-align: center; font-size: 15px; font-weight: 500; }
+
+@media (max-width: 720px) {
+  .bar { padding: 14px 16px 4px; }
+  .page { padding: 10px 16px 32px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.sheet[open] { animation: pop 0.18s var(--ease); }
+  .card { animation: rise 0.2s var(--ease) both; }
+}
+@keyframes pop { from { opacity: 0; transform: scale(0.97); } }
+@keyframes rise { from { opacity: 0; transform: translateY(4px); } }

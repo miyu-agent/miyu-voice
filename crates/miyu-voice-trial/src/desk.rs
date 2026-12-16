@@ -2,8 +2,9 @@
 //! 一条队列；[`Desk`] 在自己的一个线程上照先后做。所以开始一轮时它回的那几行一定已经记进会话、序号已经拿到。
 //!
 //! 会话：平台 `talk`，场所 `talk:local`，群，沙盒关掉，不显示图片（`venue.session`）。新造的会话记一次「回答是念出来的」
-//! （[`crate::words::INTRO`]）。听到的每一句记成旁听（`session.send` 带 `as`、`venue.msg`、`ambient: true`），身份是
-//! `talk:owner`（主人）或者 `talk:<花名册里的写法>`；说话人的写法（`venue.name`）照建会话时那一句说明：认人的把握是「可能」的，
+//! （[`crate::words::INTRO`]），有要告诉 AI 的认识的人时同一次跟着记那一句（[`crate::words::PEOPLE`]，kind `people`，施工 LV-33
+//! 丁；核心的 `session.note` 只往后加、不换掉旧的，所以只在新造会话时记）。听到的每一句记成旁听（`session.send` 带 `as`、
+//! `venue.msg`、`ambient: true`），身份是 `talk:owner`（标着主人的任何一个人，施工 LV-33）或者 `talk:<花名册里的写法>`；说话人的写法（`venue.name`）照建会话时那一句说明：认人的把握是「可能」的，
 //! 名字后面加 `?`（施工 LV-6），身份不加。开始一轮、并进调 `session.respond`；打断调 `session.interrupt`
 //! （排着的留着）再记「听到了哪里」；收住一轮（施工 LV-19）也调 `session.interrupt`，不记别的；没说出来的句子记一笔。
 //! 会话被删了（`session_not_found`）重开一个、这一句重发一次，照语音助手（施工 VO-54）。
@@ -110,15 +111,17 @@ pub enum Work {
 /// 头脑的事件交到哪里（引擎的 [`voice_engine::Handle::brain`]；测试里换成记下来）。
 pub type Sink = Box<dyn Fn(Thought) + Send + Sync>;
 
-/// 两边共用的：会话编号、会话的人格、主人是谁、跟着的轮、头脑的事件交到哪里、现在的场景。
+/// 两边共用的：会话编号、会话的人格、主人是谁、认识的人那一句、跟着的轮、头脑的事件交到哪里、现在的场景。
 #[derive(Default)]
 pub struct Shared {
     /// 现在的会话。
     pub session: Mutex<Option<String>>,
     /// 会话的人格（订阅时核心交回的）：合成时带上。
     pub persona: Mutex<Option<String>>,
-    /// 主人在花名册里的写法。
-    pub owner: Mutex<Option<String>>,
+    /// 标着主人的人在花名册里的写法（施工 LV-33：可以有几个，也可以一个都没有）。
+    pub owners: Mutex<Vec<String>>,
+    /// 新造会话时跟着「回答是念出来的」记的认识的人那一句（施工 LV-33 丁）；没有要列的人是 `None`。
+    pub people: Mutex<Option<String>>,
     /// 跟着的轮。
     pub turns: Mutex<Turns>,
     /// 头脑的事件交到哪里（引擎起来以后才有）。
@@ -314,7 +317,7 @@ impl Desk {
         if opened["created"] == true {
             self.call(
                 "session.note",
-                json!({"session": session, "facts": [{"kind": "voice", "text": words::INTRO}]}),
+                json!({"session": session, "facts": self.intro()}),
             )
             .map_err(|error| format!("session.note: {error}"))?;
             self.noted(&session);
@@ -328,6 +331,22 @@ impl Desk {
         Ok(())
     }
 
+    /// 新会话里头一回记的几块事实：「回答是念出来的」，有要列的认识的人时再加那一句（kind `people`，施工 LV-33 丁）。
+    fn intro(&self) -> Value {
+        let mut facts = vec![json!({"kind": "voice", "text": words::INTRO})];
+        if let Some(people) = lock(&self.shared.people).clone() {
+            facts.push(json!({"kind": "people", "text": people}));
+        }
+        Value::Array(facts)
+    }
+
+    /// 是不是标着主人的人（施工 LV-33）。
+    fn is_owner(&self, speaker: &str) -> bool {
+        lock(&self.shared.owners)
+            .iter()
+            .any(|owner| owner == speaker)
+    }
+
     /// 换到 `place` 的会话 `session`：跟着的轮、行号的表跟着换。
     fn switch(&mut self, place: Place, session: &str) {
         lock(&self.shared.turns).follow(session);
@@ -338,7 +357,7 @@ impl Desk {
 
     /// 平台上的身份：主人是这个场所里主人的身份，别人是 `<前缀>:<写法>`。
     fn identity(&self, speaker: &str) -> String {
-        if lock(&self.shared.owner).as_deref() == Some(speaker) {
+        if self.is_owner(speaker) {
             self.place.owner.clone()
         } else {
             format!("{}:{speaker}", self.place.prefix)
@@ -375,7 +394,7 @@ impl Desk {
         let Some(seq) = sent.ok().and_then(|answer| answer["events"][0].as_u64()) else {
             return;
         };
-        let direct = lock(&self.shared.owner).as_deref() == Some(line.speaker.as_str())
+        let direct = self.is_owner(&line.speaker)
             && line.confidence == Confidence::Sure
             && line.to == To::Ai;
         self.book(Booked {

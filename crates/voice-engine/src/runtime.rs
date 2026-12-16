@@ -69,8 +69,8 @@ struct Shared {
     play: Bounded<(u64, Clip, u64)>,
     /// 让耳朵就地结束这一句。
     end_utterance: AtomicBool,
-    /// 要登记进花名册的人（名字、声纹），耳朵下一次醒来时登记（施工 LV-5）。
-    enrolls: Mutex<Vec<(String, Vec<f32>)>>,
+    /// 花名册要改的（登记、改名、忘掉），耳朵下一次醒来时照先后改（施工 LV-5、LV-33）。
+    enrolls: Mutex<Vec<Enroll>>,
     gate: Gate,
     mouth: Arc<dyn Mouth + Send + Sync>,
 }
@@ -103,6 +103,16 @@ impl Shared {
         self.synth.close();
         self.play.close();
     }
+}
+
+/// 花名册要改的一件（施工 LV-33）。
+enum Enroll {
+    /// 登记（同名的换成新的声纹）。
+    Add(String, Vec<f32>),
+    /// 改名。
+    Rename(String, String),
+    /// 忘掉名字。
+    Forget(String),
 }
 
 /// 心脏叫了几次停、嘴的线程正在播的那一段是第几次停以后排的。锁只在读写这两个数时拿着。
@@ -211,11 +221,25 @@ impl Handle {
     /// 往耳朵的花名册里登记一个人（施工 LV-5：试用包的 `miyu talk enroll`）：`voice` 是声纹向量，同名的换成新的
     /// （`voice_hear::Roster::enroll`）。耳朵在下一块声音以前登记；这里交一块空的声音叫醒它。
     pub fn enroll(&self, name: &str, voice: Vec<f32>) {
+        self.roster(Enroll::Add(name.to_string(), voice));
+    }
+
+    /// 给登记的人改名（施工 LV-33，`voice_hear::Roster::rename`）：声纹不变，之后他说的话记成新的名字。
+    pub fn rename(&self, from: &str, to: &str) {
+        self.roster(Enroll::Rename(from.to_string(), to.to_string()));
+    }
+
+    /// 忘掉登记的人的名字（施工 LV-33，`voice_hear::Roster::forget`）：之后他说的话照没登记的人认。
+    pub fn forget(&self, name: &str) {
+        self.roster(Enroll::Forget(name.to_string()));
+    }
+
+    fn roster(&self, change: Enroll) {
         self.shared
             .enrolls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((name.to_string(), voice));
+            .push(change);
         self.shared.audio.send(Vec::new());
     }
 }
@@ -347,8 +371,13 @@ fn ear<V: Vad, E: Embedder>(shared: &Shared, mut hearer: Hearer<V, E>) {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
         );
-        for (name, voice) in enrolls {
-            hearer.roster_mut().enroll(&name, &voice);
+        let roster = hearer.roster_mut();
+        for change in enrolls {
+            match change {
+                Enroll::Add(name, voice) => roster.enroll(&name, &voice),
+                Enroll::Rename(from, to) => roster.rename(&from, &to),
+                Enroll::Forget(name) => roster.forget(&name),
+            };
         }
         let mut events = Vec::new();
         if shared.end_utterance.swap(false, Ordering::SeqCst) {

@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- 「认识的人」后台页（施工 LV-33 丙）：网页的「软件后台」打开它，放在隔离的框里，经交来的通道调包的 people.* 方法。字由 app.js 照
+     texts.js 填；卡片列表在 app.js，添加、编辑、重录的浮动卡片在 sheet.js。只用这个目录里的文件，不联网。 -->
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title></title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<div id="app" class="boot"></div>
+<!-- 录制时的进度环和录好以后的对勾（sheet.js 拷一份用；半径 52，周长在 sheet.js 里算）。 -->
+<template id="ring"><svg class="ring" viewBox="0 0 120 120" aria-hidden="true"><circle class="ring-track" cx="60" cy="60" r="52"/><circle class="ring-arc" cx="60" cy="60" r="52"/></svg></template>
+<template id="check"><svg class="ring done" viewBox="0 0 120 120" aria-hidden="true"><circle class="ring-arc" cx="60" cy="60" r="52"/><path class="ring-check" d="M40 62 L54 76 L82 46"/></svg></template>
+</body>
+</html>

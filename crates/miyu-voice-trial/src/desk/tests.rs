@@ -15,6 +15,7 @@ use super::{Desk, Shared, TalkBrain, Work};
 use crate::journal::Journal;
 
 mod direct;
+mod people;
 mod scene;
 
 /// 一个假核心和连着它的 `Core`：`venue.session` 先交 `s1`，`session.send` 交递增的序号（从 10 起）。
@@ -50,7 +51,7 @@ fn rig() -> (FakeCore, Core, Arc<AtomicU64>) {
 /// 起一个会话那一层，主人是「阿青」，头脑的事件记进交回的列表。
 fn desk(core: &Core) -> (Desk, Arc<Shared>, Arc<Mutex<Vec<Thought>>>) {
     let shared = Arc::new(Shared::default());
-    *shared.owner.lock().unwrap() = Some("阿青".to_string());
+    *shared.owners.lock().unwrap() = vec!["阿青".to_string()];
     let thoughts = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&thoughts);
     let _ = shared
