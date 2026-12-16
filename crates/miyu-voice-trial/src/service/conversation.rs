@@ -4,7 +4,8 @@
 //! `scene` 的切换由调核心的那一头（`desk`）照先后做，这里等它做完（最多 [`SCENE_WAIT`]）；切成了再告诉引擎换了会话
 //! （`Control::Switch`，施工 LV-11）：打断正在跑的一轮、丢掉排着的句子、关掉「对它说」，不带「让它停」之后那 30 秒。
 //! 场景给的 `plain_after_ms`（施工 LV-17）放在同一个 `Control::Switch` 里，和换会话同一时刻进场控；关场景、没给的回到宿主的
-//! 默认值。`status` 交回最近一次切换交给引擎的数。
+//! 默认值。`status` 交回最近一次切换交给引擎的数。场景给的 `speak_max_ms`（施工 LV-23，一轮最多说多久）也在同一个
+//! `Control::Switch` 里；关场景、没给、0 都是没有闸，`status` 回 0。
 //! `write` 先把行号和序号交给调核心的那一头，再交给引擎，所以引擎因为它开始一轮时，
 //! 那一头一定已经对上了。
 
@@ -37,6 +38,8 @@ pub const BANNED_MAX: usize = voice_engine::BANNED_MAX;
 pub const BANNED_WORD_MAX: usize = 64;
 /// `plain_after_ms` 最大多少（总线约定，施工 LV-17）：10 分钟。
 pub const PLAIN_AFTER_MAX: u64 = 600_000;
+/// `speak_max_ms` 最大多少（总线约定，施工 LV-23）：10 分钟。
+pub const SPEAK_MAX_MAX: u64 = 600_000;
 /// 场所编号、身份最多多少字节（同核心的场所编号）。
 const ID_BYTES: usize = 128;
 
@@ -90,18 +93,18 @@ pub fn plain_after_default() -> u64 {
     voice_engine::EngineConfig::default().floor.plain_after
 }
 
-/// `conversation.scene` 的 `plain_after_ms`（施工 LV-17）：不写是 `None`（用宿主的默认值）；写了必须是 0 到
-/// [`PLAIN_AFTER_MAX`] 的整数。
-fn plain_after(value: &Value) -> Result<Option<u64>, MethodError> {
+/// `conversation.scene` 里的毫秒数 `field`（`plain_after_ms`，施工 LV-17；`speak_max_ms`，施工 LV-23）：不写是 `None`；写了
+/// 必须是 0 到 `max` 的整数。
+fn millis(value: &Value, field: &str, max: u64) -> Result<Option<u64>, MethodError> {
     match value {
         Value::Null => Ok(None),
         _ => value
             .as_u64()
-            .filter(|ms| *ms <= PLAIN_AFTER_MAX)
+            .filter(|ms| *ms <= max)
             .map(Some)
             .ok_or_else(|| {
                 bad(&format!(
-                    "plain_after_ms must be a whole number of milliseconds from 0 to {PLAIN_AFTER_MAX}."
+                    "{field} must be a whole number of milliseconds from 0 to {max}."
                 ))
             }),
     }
@@ -151,6 +154,7 @@ impl Service {
             .as_bool()
             .ok_or_else(|| bad("on must be true or false."))?;
         let mut pace = None;
+        let mut cap = None;
         let mut request = SceneRequest {
             on,
             venue: String::new(),
@@ -174,7 +178,8 @@ impl Service {
                 _ => return Err(bad("notify must be a bus name.")),
             };
             request.banned = banned(&params["banned"])?;
-            pace = plain_after(&params["plain_after_ms"])?;
+            pace = millis(&params["plain_after_ms"], "plain_after_ms", PLAIN_AFTER_MAX)?;
+            cap = millis(&params["speak_max_ms"], "speak_max_ms", SPEAK_MAX_MAX)?;
         }
         let request_banned = request.banned.clone();
         let work = self
@@ -189,16 +194,21 @@ impl Service {
             .recv_timeout(SCENE_WAIT)
             .map_err(|_| MethodError::new("timeout", "Switching took too long."))??;
         // 切成了：引擎换会话（打断、丢掉排着的、关掉「对它说」，施工 LV-11），普通的文字要等多久跟着一起换（关场景、没给的
-        // 回到默认，施工 LV-17）；禁词换成这一份，关场景的作废（施工 LV-14）。
-        self.control(Control::Switch { plain_after: pace })?;
+        // 回到默认，施工 LV-17），一轮最多说多久也一起换（关场景、没给的没有闸，施工 LV-23）；禁词换成这一份，关场景的作废
+        // （施工 LV-14）。
+        self.control(Control::Switch {
+            plain_after: pace,
+            speak_max: cap,
+        })?;
         self.plain_after
             .store(pace.unwrap_or_else(plain_after_default), Ordering::SeqCst);
+        self.speak_max.store(cap.unwrap_or(0), Ordering::SeqCst);
         let words = if on { request_banned } else { Vec::new() };
         self.handle()?.banned(words);
         self.address.store(false, Ordering::SeqCst);
         self.journal.note(
             "scene",
-            json!({"on": on, "from": from, "venue": params["venue"], "plain_after_ms": pace}),
+            json!({"on": on, "from": from, "venue": params["venue"], "plain_after_ms": pace, "speak_max_ms": cap}),
         );
         if on {
             Ok(json!({"plugins": [PLUGIN], "names": lock(&self.settings).names}))
@@ -261,7 +271,8 @@ impl Service {
         Ok(json!({}))
     }
 
-    /// `conversation.status`：现在的场景、「对它说」开没开、花名册、AI 的叫法、禁词的个数、普通的文字要等多久。
+    /// `conversation.status`：现在的场景、「对它说」开没开、花名册、AI 的叫法、禁词的个数、普通的文字要等多久、一轮最多说多久
+    /// （没有闸是 0）。
     fn conversation_status(&self) -> Value {
         let owner = lock(&self.shared.owner).clone();
         let people: Vec<Value> = lock(&self.people)
@@ -276,6 +287,7 @@ impl Service {
             "names": lock(&self.settings).names,
             "banned": lock(&self.shared.scene).as_ref().map_or(0, |scene| scene.banned),
             "plain_after_ms": self.plain_after.load(Ordering::SeqCst),
+            "speak_max_ms": self.speak_max.load(Ordering::SeqCst),
         })
     }
 }

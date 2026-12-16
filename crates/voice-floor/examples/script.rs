@@ -13,7 +13,7 @@
 //! `written`（`id`、`kind`: plain / named / paid、`words`，可以写 `from`、`text`）、`mode`（`mode`: active / cautious）、
 //! `round_started`、`tool_started`、`tool_returned`、`round_ended`（`round`）、`sentence`（`round`、`id`、`text`、
 //! `duration`）、`play_started`、`play_ended`（`id`）、`play_stopped`（`id`、`played`）、`address`（`on`）、`hush`、`switch`（可以写
-//! `plain_after`，施工 LV-17）。
+//! `plain_after`，施工 LV-17；`speak_max`，施工 LV-23）、`direct`（`round`，施工 LV-23）。
 //!
 //! 输出默认一行一条 JSON（`{"at", "in"}` 是交进去的事件，`{"at", "out"}` 是动作）；`--text` 写成给人看的时间线。
 
@@ -227,6 +227,10 @@ fn event(value: &Value) -> Result<Event, String> {
         "hush" => Event::Hush,
         "switch" => Event::Switch {
             plain_after: value.get("plain_after").and_then(Value::as_u64),
+            speak_max: value.get("speak_max").and_then(Value::as_u64),
+        },
+        "direct" => Event::Direct {
+            round: uint(value, "round")?,
         },
         other => return Err(format!("unknown event {other}")),
     })

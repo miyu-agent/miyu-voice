@@ -19,6 +19,8 @@ pub(super) enum Cause {
     Switch,
     /// 后端一直不说话，收住这一轮（施工 LV-19）。
     Cancel,
+    /// 一轮说到了最多说多久（施工 LV-23）：只在没有在播的句子时用。
+    Cap,
 }
 
 impl Floor {
@@ -192,6 +194,7 @@ impl Floor {
             Cause::Address => (Why::AddressOn, 0),
             Cause::Switch => (Why::Switch, 0),
             Cause::Cancel => (Why::Cancel, 0),
+            Cause::Cap => (Why::Capped, 0),
         };
         let current = self.round.as_ref().map(|round| round.id);
         let mut reached = Reached {
@@ -229,6 +232,7 @@ impl Floor {
             self.previous = match cause {
                 Cause::Hush => Previous::Hushed,
                 Cause::Cancel => Previous::Cancelled,
+                Cause::Cap => Previous::Capped,
                 _ => Previous::Interrupted,
             };
             self.close(now, &round, super::round::Closing::Cut, out);

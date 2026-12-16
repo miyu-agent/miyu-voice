@@ -14,7 +14,7 @@
 //! - `at`：离 `zero`（Unix 毫秒；没写时是程序连上核心的那一刻）多少毫秒做这一步；照先后一步步做，早到了就等。`after`：至少
 //!   先等这么多毫秒再做（从上一步做完算）。
 //! - `open`：造群场所 `venue` 的会话（沙盒关掉，不显示图片），把 `venue.plugins` 报成空的。
-//! - `scene`：调 `conversation.scene`（`notify` 是 `fake-stage`，写了 `banned`、`plain_after_ms` 的照样带上），没就绪的每 500 毫秒重试，最多 `retry` 秒（默认 60）；
+//! - `scene`：调 `conversation.scene`（`notify` 是 `fake-stage`，写了 `banned`、`plain_after_ms`、`speak_max_ms` 的照样带上），没就绪的每 500 毫秒重试，最多 `retry` 秒（默认 60）；
 //!   打开成功以后把回应里的 `plugins` 报进 `venue.plugins`。
 //! - `post`：往会话里记一条旁听的文字（`as` 是 `id`，`venue.ambient` 是真），再调 `conversation.write`。
 //! - `call`：调核心的任意方法（`method`、`params`，`save` 记下回应），`wait`：等别人调到自己的方法 `method`（`save` 记下参数），
@@ -184,8 +184,8 @@ fn scene(
     if on {
         params = json!({"on": true, "venue": venue, "session": session,
                         "owner": step["owner"].as_str().unwrap_or("live:owner"), "notify": "fake-stage"});
-        // 念之前的禁词（施工 LV-14）、普通的文字要等多久（施工 LV-17）：步子里写了就照样带上。
-        for field in ["banned", "plain_after_ms"] {
+        // 念之前的禁词（施工 LV-14）、普通的文字要等多久（施工 LV-17）、一轮最多说多久（施工 LV-23）：步子里写了就照样带上。
+        for field in ["banned", "plain_after_ms", "speak_max_ms"] {
             if let Some(value) = step.get(field) {
                 params[field] = value.clone();
             }

@@ -216,6 +216,8 @@ pub enum Control {
     Switch {
         /// 换过去的会话里普通的文字要离 AI 上次说完多久（毫秒，施工 LV-17），和换会话一起交给场控；`None` 用场控配置里的。
         plain_after: Option<u64>,
+        /// 换过去的会话里一轮最多说多久（毫秒，施工 LV-23），和换会话一起交给场控；`None`、0 没有这道闸。
+        speak_max: Option<u64>,
     },
 }
 

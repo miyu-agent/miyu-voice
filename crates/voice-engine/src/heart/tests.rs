@@ -3,6 +3,7 @@
 mod aside;
 mod banned;
 mod bounds;
+mod capped;
 mod listen;
 mod real;
 mod runaway;

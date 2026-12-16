@@ -1,5 +1,6 @@
 //! 给场景的调用方推字幕用的事件（施工 LV-9 第二节「调用的一方提供方法 `event`」）：引擎的记录里挑出几种（听到并记下的一句、
-//! AI 的一句开始播、这一句播完或者被停、一轮的开始和结束，LV-14 加了带禁词没念的一句，LV-19 加了收住的一轮），换成 `{"kind", …, "at"}`，经一条有上限的队列（[`QUEUE_MAX`]，
+//! AI 的一句开始播、这一句播完或者被停、一轮的开始和结束，LV-14 加了带禁词没念的一句，LV-19 加了收住的一轮，LV-23 加了说够了
+//! 的一轮），换成 `{"kind", …, "at"}`，经一条有上限的队列（[`QUEUE_MAX`]，
 //! 满了丢最旧的）在单独的线程上 `bus.call` 到场景的 `notify` 名字的 `event` 方法，一次最多带 [`BATCH_MAX`] 条。尽力而为：
 //! 对方出错、超时只记一笔，引擎的心脏只往队列里放，不等。没有场景、场景没给 `notify` 的时候不推。
 
@@ -61,6 +62,14 @@ pub fn event(entry: &Entry, at: u64) -> Option<Value> {
         // 光调工具、一直不说话，收住了（施工 LV-19）：接着是这一轮的 `round interrupted`。
         Entry::Runaway { round, steps } => {
             json!({"kind": "runaway", "round": round, "steps": steps})
+        }
+        // 说到了场景定的一轮最多说多久，收住了（施工 LV-23）：接着是这一轮的 `round interrupted`。
+        Entry::Capped {
+            round,
+            spoken,
+            dropped,
+        } => {
+            json!({"kind": "capped", "round": round, "spoken_ms": spoken, "dropped": dropped})
         }
         Entry::Round { round, state } => {
             let state = match state {

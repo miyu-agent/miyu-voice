@@ -78,6 +78,17 @@ impl World {
         (at, self.seq)
     }
 
+    /// 换会话：有时带一个「普通的文字要离 AI 上次说完多久」（施工 LV-17），0 到 60 秒；有时带「一轮最多说多久」（施工 LV-23），
+    /// 0 到 12 秒。
+    fn switch(&mut self) -> Event {
+        let plain_after = self.chance(50).then(|| self.range(0, 60_000));
+        let speak_max = self.chance(50).then(|| self.range(0, 12_000));
+        Event::Switch {
+            plain_after,
+            speak_max,
+        }
+    }
+
     /// 写好剧本：人、文字参与者、控制，到 `end` 为止。
     fn script(&mut self, end: u64) {
         let mut at = 0;
@@ -136,9 +147,8 @@ impl World {
                     self.schedule(at, Event::Hush);
                 }
                 87 => {
-                    // 切换有时带一个「普通的文字要离 AI 上次说完多久」（施工 LV-17），0 到 60 秒。
-                    let plain_after = self.chance(50).then(|| self.range(0, 60_000));
-                    self.schedule(at, Event::Switch { plain_after });
+                    let switch = self.switch();
+                    self.schedule(at, switch);
                 }
                 88..=89 => {
                     let mode = if self.chance(50) {
@@ -302,6 +312,10 @@ impl World {
         let mut keys = Vec::new();
         let mut when = at + self.range(0, 500);
         keys.push(self.schedule(when, Event::RoundStarted { round }));
+        if self.chance(20) {
+            // 主人直接说的轮（施工 LV-23）：不受一轮最多说多久的闸管。
+            keys.push(self.schedule(when, Event::Direct { round }));
+        }
         when += self.range(200, 3_000);
         let count = self.range(0, 4);
         let tool_after = if self.chance(25) {
@@ -342,6 +356,7 @@ fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
     let mut plays = 0;
     let mut cross_round = 0;
     let mut switches = 0;
+    let mut capped = 0;
     for seed in 0..1_000 {
         let mut world = World::new(seed);
         world.script(300_000);
@@ -356,6 +371,11 @@ fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
             .record
             .iter()
             .filter(|(_, item)| matches!(item, Item::In(Event::Switch { .. })))
+            .count();
+        capped += world
+            .record
+            .iter()
+            .filter(|(_, item)| matches!(item, Item::Out(Action::Capped { .. })))
             .count();
         plays += world
             .record
@@ -372,4 +392,5 @@ fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
     assert!(plays > 10_000, "plays {plays}");
     assert!(cross_round > 10_000, "rounds {cross_round}");
     assert!(switches > 1_000, "switches {switches}");
+    assert!(capped > 100, "capped {capped}");
 }

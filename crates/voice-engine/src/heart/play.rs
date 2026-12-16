@@ -109,8 +109,10 @@ impl Heart {
             reached_text(&given.text, played, given.duration)
         });
         self.cut_at = None;
-        if self.cancelling(round) {
-            // 光调工具、一直不说话，收住的（施工 LV-19）：没有人打断它。
+        let capped = self.capping(round);
+        let cancelled = self.cancelling(round);
+        if capped.is_some() || cancelled {
+            // 光调工具、一直不说话（施工 LV-19），或者说够了（施工 LV-23），收住的：没有人打断它。
             self.brain.cancel(round);
         } else {
             self.brain.interrupt(round, &Heard { done, cut });
@@ -125,6 +127,14 @@ impl Heart {
         }
         if let Some(speech) = self.speech.take_if(|speech| speech.round == round) {
             unsaid.extend(self.drain(speech));
+        }
+        if let Some(spoken) = capped {
+            let dropped = unsaid.len();
+            self.log.record(&Entry::Capped {
+                round,
+                spoken,
+                dropped,
+            });
         }
         self.unsaid_merged(round, unsaid);
     }

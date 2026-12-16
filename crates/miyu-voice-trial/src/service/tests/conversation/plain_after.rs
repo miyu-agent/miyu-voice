@@ -47,7 +47,7 @@ fn plain_after_is_checked_handed_with_the_switch_and_reported() {
     assert_eq!(status(), 4000);
     assert_eq!(open(Some(json!(12_000)))["plugins"], json!(["voice-trial"]));
     assert_eq!(status(), 12_000);
-    assert!(last_switch().contains("Switch { plain_after: Some(12000) }"));
+    assert!(last_switch().contains("Switch { plain_after: Some(12000), speak_max: None }"));
     let before = service.journal.recent();
     for bad in [json!(-1), json!(600_001), json!("12"), json!(1.5)] {
         let refused = open(Some(bad.clone()));
@@ -69,7 +69,9 @@ fn plain_after_is_checked_handed_with_the_switch_and_reported() {
         assert_eq!(status(), effective);
         let switch = last_switch();
         assert!(
-            switch.contains(&format!("Switch {{ plain_after: {sent} }}")),
+            switch.contains(&format!(
+                "Switch {{ plain_after: {sent}, speak_max: None }}"
+            )),
             "{switch}"
         );
     }
@@ -81,7 +83,7 @@ fn plain_after_is_checked_handed_with_the_switch_and_reported() {
     );
     assert_eq!(off, json!({}));
     assert_eq!(status(), 4000);
-    assert!(last_switch().contains("Switch { plain_after: None }"));
+    assert!(last_switch().contains("Switch { plain_after: None, speak_max: None }"));
     assert_eq!(*scenes.lock().unwrap(), 6);
     desk.join().unwrap();
 }

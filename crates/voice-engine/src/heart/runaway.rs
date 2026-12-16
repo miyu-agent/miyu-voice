@@ -8,6 +8,10 @@
 //! [`crate::Entry::Runaway`]，交给场控「收住这一轮」（`voice_floor::Event::Cancel`）。场控走打断的路交回「打断这一轮」，
 //! 这时叫头脑的是 [`crate::Brain::cancel`]（没有人打断它，不记「听到了哪里」），没说出来的句子照常告诉头脑。场控那边已经
 //! 没有这一轮了（例如等工具太久、当作结束了）的，自己收住。
+//!
+//! 一轮说够了（施工 LV-23）：场控在一句播完、还没交出下一句时交 `Capped`（带这一轮说了多少毫秒），紧接着是「打断这一轮」。
+//! 这时同样叫头脑收住（[`crate::Brain::cancel`]），排在场控里的、还在流水线上的句子照常告诉头脑没说出来，再记一笔
+//! [`crate::Entry::Capped`]（没念的有几句）。主人直接说的轮（[`crate::Thought::Direct`]）告诉了场控，场控不收它。
 
 use voice_floor::Event;
 
@@ -82,5 +86,12 @@ impl Heart {
     /// 场控说打断的这一轮是不是正在收住的那一轮（是的话叫头脑收住，不是打断）。
     pub(super) fn cancelling(&mut self, round: u64) -> bool {
         self.runaway.take_if(|of| *of == round).is_some()
+    }
+
+    /// 场控说打断的这一轮是不是刚说够了的那一轮（施工 LV-23）：是的话交回它说了多少毫秒。
+    pub(super) fn capping(&mut self, round: u64) -> Option<u64> {
+        self.capped
+            .take_if(|(of, _)| *of == round)
+            .map(|(_, spoken)| spoken)
     }
 }

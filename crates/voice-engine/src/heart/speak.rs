@@ -119,7 +119,11 @@ impl Heart {
                 speech.gate.returned();
                 self.mark(Event::ToolReturned { round });
             }
-            Thought::Direct { .. } => speech.gate.direct = true,
+            Thought::Direct { .. } => {
+                // 主人直接说的轮：光调工具不收住（施工 LV-19），也不受一轮最多说多久的闸管（施工 LV-23，场控那边）。
+                speech.gate.direct = true;
+                self.feed_floor(Event::Direct { round });
+            }
             Thought::Ended { .. } => {
                 let rest = speech.splitter.finish();
                 self.sentences(round, rest);

@@ -252,3 +252,17 @@ fn a_runaway_round_is_pushed_with_its_steps() {
         Some(json!({"kind": "runaway", "round": 2, "steps": 4, "at": 9}))
     );
 }
+
+/// 施工 LV-23：说到了一轮最多说多久，收住的一轮推 `capped`，带说了多少毫秒、没念的有几句。
+#[test]
+fn a_capped_round_is_pushed_with_what_was_spoken_and_dropped() {
+    let capped = Entry::Capped {
+        round: 2,
+        spoken: 6_000,
+        dropped: 2,
+    };
+    assert_eq!(
+        event(&capped, 9),
+        Some(json!({"kind": "capped", "round": 2, "spoken_ms": 6000, "dropped": 2, "at": 9}))
+    );
+}

@@ -47,6 +47,8 @@ pub(super) struct Round {
     pub(super) seen: Vec<PaidPost>,
     /// 播出去的句子连起来（只有要致谢、或者进行当中来了付费文字的一轮才留，后者从文字来的时候起留）。
     pub(super) text: String,
+    /// 主人直接对 AI 说的（施工 LV-23）：不受一轮最多说多久的闸管。
+    pub(super) direct: bool,
 }
 
 /// 排着的一句。
@@ -109,6 +111,7 @@ impl Round {
             owed,
             seen: Vec::new(),
             text: String::new(),
+            direct: false,
         }
     }
 }

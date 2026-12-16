@@ -52,6 +52,8 @@ pub struct Service {
     address: AtomicBool,
     /// 最近一次切换交给引擎的「普通的文字要离 AI 上次说完多久」（毫秒，施工 LV-17）；没给的是宿主的默认值。
     plain_after: AtomicU64,
+    /// 最近一次切换交给引擎的「一轮最多说多久」（毫秒，施工 LV-23）；没有闸是 0。
+    speak_max: AtomicU64,
     quit: Arc<AtomicBool>,
     engine: Mutex<Option<Engine>>,
     handle: OnceLock<Handle>,
@@ -81,6 +83,7 @@ impl Service {
             tap: Arc::default(),
             address: AtomicBool::new(false),
             plain_after: AtomicU64::new(conversation::plain_after_default()),
+            speak_max: AtomicU64::new(0),
             quit: Arc::new(AtomicBool::new(false)),
             engine: Mutex::new(None),
             handle: OnceLock::new(),

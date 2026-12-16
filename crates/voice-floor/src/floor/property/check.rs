@@ -124,6 +124,12 @@ pub(super) fn check(record: &[(u64, Item)]) -> Vec<String> {
                 to_person.insert(*round, true);
             }
             Item::Out(Action::Stop) => end_playing(&mut playing, at, &mut ai_end, &mut spoken),
+            // 一轮说够了（施工 LV-23）只在没有在播的句子时收住，不在一句中间切。
+            Item::Out(Action::Capped { round, .. }) if playing.is_some() => {
+                problems.push(format!(
+                    "{at}: round {round} capped while a sentence was playing"
+                ));
+            }
             Item::Out(Action::Log(note))
                 if note.why == crate::Why::Odd(crate::Odd::PlayTimeout) =>
             {

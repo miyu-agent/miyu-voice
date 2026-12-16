@@ -7,7 +7,13 @@ use crate::{Event, Kind, Reason};
 /// 切换在 0（带 `plain_after`），点名的文字引起一轮，后端说一句 1 秒。交回舞台和 AI 说完的时刻。
 fn spoken(seed: u64, plain_after: Option<u64>) -> (Stage, u64) {
     let mut stage = Stage::new(seed).player().backend(100, 1_000, 1);
-    stage.at(0, Event::Switch { plain_after });
+    stage.at(
+        0,
+        Event::Switch {
+            plain_after,
+            speak_max: None,
+        },
+    );
     stage.at(1_000, written("n1", Kind::Named));
     stage.until(6_000);
     let end = stage
@@ -82,7 +88,13 @@ fn named_paid_and_silence_keep_their_own_rules() {
 #[test]
 fn a_switch_without_the_number_goes_back_to_four_seconds() {
     let (mut stage, end) = spoken(34, Some(12_000));
-    stage.at(end + 1_000, Event::Switch { plain_after: None });
+    stage.at(
+        end + 1_000,
+        Event::Switch {
+            plain_after: None,
+            speak_max: None,
+        },
+    );
     stage.at(end + 2_000, written("p1", Kind::Plain));
     stage.until(end + 20_000);
     assert_eq!(starts(&stage)[1], (end + 4_000, Reason::Plain));
@@ -96,6 +108,7 @@ fn the_new_number_counts_from_the_ai_end_before_the_switch() {
         end + 1_000,
         Event::Switch {
             plain_after: Some(12_000),
+            speak_max: None,
         },
     );
     stage.at(end + 2_000, written("p1", Kind::Plain));

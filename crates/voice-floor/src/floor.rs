@@ -7,7 +7,9 @@
 //!
 //! 「播这一句」只有一个出口（`gap.rs` 的 `release`），间隔在那里按间隔表统一算：打断、「让它停」、过期、不说话之后都一样，
 //! 没有绕过去的路径。一轮里排着的句子在场控里，到了时候才一句一句交给播放，所以播放那一头同一时刻最多只有一句。
+//! 一轮最多说多久的闸（施工 LV-23，`cap.rs`）也在交出下一句以前看：一句播完、这一轮说够了，排着的不再播。
 
+mod cap;
 mod config;
 mod gap;
 mod rng;
@@ -106,6 +108,8 @@ pub struct Floor {
     old_ids: VecDeque<u64>,
     /// 最近一次换会话时给的「普通的文字要离 AI 上次说完多久」（施工 LV-17）；`None` 用配置里的。
     plain_after: Option<u64>,
+    /// 最近一次换会话时给的「一轮最多说多久」（施工 LV-23）；`None`、0 没有闸。
+    speak_max: Option<u64>,
 }
 
 /// 正在说的人声（一个人声区间，开口到结束）。时刻都是人声真实的（施工 LV-6）。
@@ -223,6 +227,7 @@ impl Floor {
             switched: 0,
             old_ids: VecDeque::new(),
             plain_after: None,
+            speak_max: None,
         }
     }
 
@@ -323,20 +328,25 @@ impl Floor {
             Event::PlayStopped { id, .. } => self.play_ended(now, id, true, out),
             Event::Address { on } => self.address(now, on, out),
             Event::Hush => self.hush(now, out),
-            Event::Switch { plain_after } => self.switch(now, plain_after, out),
+            Event::Switch {
+                plain_after,
+                speak_max,
+            } => self.switch(now, plain_after, speak_max, out),
+            Event::Direct { round } => self.direct(round, out),
             Event::Cancel { round } => self.cancel(now, round, out),
             Event::Tick => {}
         }
     }
 
-    /// 到了时候的事按先后推下去，直到没有变化：播放超时、人声攒够 `cut_after` 和开口 8 秒、一轮超时、句子过期、一轮收尾、播下一句、
-    /// 开始下一轮。
+    /// 到了时候的事按先后推下去，直到没有变化：播放超时、人声攒够 `cut_after` 和开口 8 秒、一轮超时、句子过期、一轮说够了
+    /// （施工 LV-23）、一轮收尾、播下一句、开始下一轮。
     fn pump(&mut self, now: u64, out: &mut Vec<Action>) {
         for _ in 0..PUMP_MAX {
             let changed = self.watch_play(now, out)
                 || self.watch_voice(now, out)
                 || self.watch_round(now, out)
                 || self.expire(now, out)
+                || self.cap(now, out)
                 || self.finish(now, out)
                 || self.release(now, out)
                 || self.begin(now, out);

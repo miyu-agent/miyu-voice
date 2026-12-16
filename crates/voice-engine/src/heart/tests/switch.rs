@@ -7,7 +7,13 @@ use super::stage::{Call, Stage, named_config};
 use crate::{Control, Entry, Msg, Thought};
 
 fn switch(stage: &mut Stage, at: u64) {
-    stage.at(at, Msg::Control(Control::Switch { plain_after: None }));
+    stage.at(
+        at,
+        Msg::Control(Control::Switch {
+            plain_after: None,
+            speak_max: None,
+        }),
+    );
 }
 
 /// 最后一句话的判断：对谁说、依据。
@@ -126,7 +132,13 @@ fn old_lines_stay_in_the_book_but_start_nothing() {
 fn a_switch_hands_its_plain_after_to_the_floor() {
     let run = |first: Option<u64>, second: Option<u64>| {
         let mut stage = Stage::new(named_config());
-        stage.at(0, Msg::Control(Control::Switch { plain_after: first }));
+        stage.at(
+            0,
+            Msg::Control(Control::Switch {
+                plain_after: first,
+                speak_max: None,
+            }),
+        );
         stage.at(
             100,
             Msg::Written(Written {
@@ -153,6 +165,7 @@ fn a_switch_hands_its_plain_after_to_the_floor() {
         if second != first {
             let switch = Control::Switch {
                 plain_after: second,
+                speak_max: None,
             };
             stage.at(end + 1_000, Msg::Control(switch));
         }
