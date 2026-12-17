@@ -9,12 +9,26 @@ use crate::writing::{Class, Do, Fact, In, Refused, Why, Writing};
 fn three() -> Writing {
     let mut writing = writing();
     post(&mut writing, 0, 10, Class::Plain);
-    writing.handle(1, In::Responded { job: 1, ok: true });
+    writing.handle(
+        1,
+        In::Responded {
+            job: 1,
+            ok: true,
+            events: Vec::new(),
+        },
+    );
     event(&mut writing, 2, MAIN, started(20, &[10]));
     say(&mut writing, 3, MAIN, 20, "写好了。没");
     post(&mut writing, 4, 11, Class::Plain);
     open_lane(&mut writing, 5, 2, "lane2", 20, 100);
-    writing.handle(6, In::Responded { job: 2, ok: true });
+    writing.handle(
+        6,
+        In::Responded {
+            job: 2,
+            ok: true,
+            events: Vec::new(),
+        },
+    );
     event(&mut writing, 7, "lane2", started(30, &[11]));
     tool(&mut writing, 8, "lane2", 30);
     post(&mut writing, 9, 12, Class::Named);

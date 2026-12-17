@@ -138,12 +138,14 @@ pub enum In {
         /// 事件。
         event: Value,
     },
-    /// 开轮（[`Do::Respond`]）的结果。
+    /// 开轮（[`Do::Respond`]）的结果：成了的带回应的 `events`（认只带事实的那一轮用，施工 LV-43）。
     Responded {
         /// 哪件活。
         job: u64,
         /// 成了没有。
         ok: bool,
+        /// 回应的 `events`。
+        events: Vec<u64>,
     },
     /// 分叉成了。
     Forked {
@@ -260,6 +262,8 @@ pub enum Do {
         msgs: Vec<String>,
         /// 为什么开。
         ask: Ask,
+        /// 场控开的轮的编号（调用者照它找回这一轮的当前情况）；文字的活没有。
+        round: Option<u64>,
         /// 主人直接说的。
         direct: bool,
         /// 并进。
@@ -296,6 +300,11 @@ pub enum Do {
     /// `unsubscribe {session, stream: "events"}`。
     Unsubscribe {
         /// 哪个会话。
+        session: String,
+    },
+    /// `session.delete {session}`：没开过轮就不用了的支线（施工 LV-43，探针第 3 条：删得了，主线不受影响）。
+    Delete {
+        /// 哪条支线。
         session: String,
     },
     /// 往主线记一块事实（`session.note`）。

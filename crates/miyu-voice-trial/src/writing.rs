@@ -45,6 +45,14 @@ pub struct Writing {
     lanes: Vec<Lane>,
     facts: VecDeque<Fact>,
     hush_until: Option<u64>,
+    /// 认不上、在等开轮的回应来定的 `turn.started`（施工 LV-43）。
+    parked: Vec<events::Park>,
+}
+
+impl Default for Writing {
+    fn default() -> Writing {
+        Writing::new(Limits::default())
+    }
 }
 
 impl Writing {
@@ -61,6 +69,7 @@ impl Writing {
             lanes: Vec::new(),
             facts: VecDeque::new(),
             hush_until: None,
+            parked: Vec::new(),
         }
     }
 
@@ -114,7 +123,7 @@ impl Writing {
                 direct,
             } => self.merge(round, seqs, direct, &mut out),
             In::Event { session, event } => self.event(now, &session, &event, &mut out),
-            In::Responded { job, ok } => self.responded(job, ok, &mut out),
+            In::Responded { job, ok, events } => self.responded(now, job, ok, events, &mut out),
             In::Forked { job, lane, upto } => self.forked(job, lane, upto, &mut out),
             In::ForkFailed { job } => self.retry(job, &mut out),
             In::Subscribed { job, ok } => self.subscribed(job, ok, &mut out),
@@ -139,6 +148,12 @@ impl Writing {
         }
         self.settle(now, &mut out);
         out
+    }
+
+    /// 正在写的线有几条（主线算一条，`conversation.status` 的 `writing`，施工 LV-43）。
+    #[must_use]
+    pub fn writing(&self) -> usize {
+        usize::from(self.main_busy()) + self.lanes_writing()
     }
 
     /// 没播完的文字单位有几件：还没让出场的，或者手里有报好了、开了轮的段的（让出场、手里没有待播句子的不算）。
@@ -264,16 +279,26 @@ impl Writing {
                     self.facts.push_back(Fact::Unsaid(unsaid));
                 }
             }
-            if let Origin::Text(text) = &job.origin {
+            // 推 `dropped` 的：还没开过轮的、在后台跑的（让出场以后）；正在播的那一段被打断，字幕上有它那一轮的 `interrupted`。
+            if let Origin::Text(text) = &job.origin
+                && (!job.had_round() || job.yielded.is_some())
+            {
                 out.push(Do::Dropped { seq: text.seq, why });
             }
         }
         for lane in std::mem::take(&mut self.lanes) {
             self.turns.remove(&lane.session);
             out.push(Do::Unsubscribe {
-                session: lane.session,
+                session: lane.session.clone(),
             });
+            // 没开过轮的支线核心不会封存：删掉（探针第 3 条）。
+            if !lane.opened {
+                out.push(Do::Delete {
+                    session: lane.session,
+                });
+            }
         }
+        self.parked.clear();
         // 主线的认轮也重来：打断的那几轮推来的结束不再对上任何一件活。
         if let Some(main) = &self.main {
             let mut turns = Turns::default();

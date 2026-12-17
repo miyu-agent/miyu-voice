@@ -5,8 +5,9 @@
 //!    正在跑的是文字单位的轮或者补上名字的轮时不并进（它播的是宿主存好的句子，那一轮模型往往早写完了），排着等它播完
 //!    （施工 LV-36）。
 //!
-//! 文字是一个个单位（施工 LV-36，`units.rs`）：交来时排进它那一类的队尾，宿主报好了才能开，一个单位一轮。两类各自只看队头，
-//! 队头没好就等，不越过它开同一类后面的；不过期。
+//! 文字是一个个单位（施工 LV-36，`units.rs`）：交来时排进它那一类的队尾，宿主报好了才能开，一个单位一轮。各类各自只看队头，
+//! 队头没好就等，不越过它开同一类后面的；不过期。主人的单位（施工 LV-43，宿主建的后续）一个队，排在补谢和所有文字单位前面，
+//! 队头好了就开（不看人声静够、聊得正热、「让它停」以后那段时间）。
 //!
 //! 2. 付费队的队头：下一个空档；聊得正热时等着，最多等到它报好以后 20 秒（这个上限不压过「人声静够」）。
 //! 3. 文字队（点名和普通照交来的先后）的队头：下一个空档、不在聊得正热。队头是普通的，另外要离 AI 上次说完已经过了
@@ -30,8 +31,9 @@ use crate::{Action, ID_MAX, Judged, Kind, Mode, Odd, Reason, Situation, Start, T
 /// 最短间隔最多翻几次倍（再多也会被 [`crate::FloorConfig::silent_cap`] 截住）。
 pub(super) const DOUBLE_MAX: u32 = 20;
 
-/// 空档时找的先后（第 1 种不在这里：它不等空档）。
-const ORDER: [Reason; 6] = [
+/// 空档时找的先后（第 1 种不在这里：它不等空档）。主人的单位排在补谢前面（施工 LV-43）。
+const ORDER: [Reason; 7] = [
+    Reason::Owner,
     Reason::Thanks,
     Reason::Paid,
     Reason::Named,
@@ -58,6 +60,8 @@ pub(super) struct Pending {
     pub(super) paid: VecDeque<Unit>,
     /// 点名和普通的单位（含它们的后续），照交来的先后（施工 LV-36）。
     pub(super) texts: VecDeque<Unit>,
+    /// 主人的单位，照交来的先后（施工 LV-43）。
+    pub(super) owners: VecDeque<Unit>,
     /// 最近一句不确定是对谁说的语音：行的编号和结束的时间。
     pub(super) unsure: Option<(String, u64)>,
 }
@@ -67,6 +71,7 @@ impl Pending {
         Held {
             paid: self.paid.len(),
             texts: self.texts.len(),
+            owners: self.owners.len(),
             addressed: self.addressed.len(),
             owed: self.owed.len(),
             ..Held::default()
@@ -160,6 +165,8 @@ impl Floor {
             .voice_end
             .map_or(0, |end| end.saturating_add(config.settle));
         match reason {
+            // 主人的单位：队头好了就开，不等人声静够、聊得正热、「让它停」以后那段时间（它就是主人的话，施工 LV-43）。
+            Reason::Owner => self.pending.owners.front()?.ready.map(|_| 0),
             Reason::Thanks => (!self.pending.owed.is_empty()).then_some(settled),
             Reason::Paid => {
                 // 队头没好就等，不越过它（施工 LV-36）；聊得正热最多等到报好以后 `paid_wait`。
@@ -265,6 +272,10 @@ impl Floor {
                 }
                 None => (Vec::new(), Vec::new(), None),
             },
+            Reason::Owner => match pending.owners.pop_front() {
+                Some(unit) => (vec![unit.id], Vec::new(), unit.ready),
+                None => (Vec::new(), Vec::new(), None),
+            },
             Reason::Named | Reason::Plain => match pending.texts.pop_front() {
                 Some(unit) => (vec![unit.id], Vec::new(), unit.ready),
                 None => (Vec::new(), Vec::new(), None),
@@ -322,7 +333,7 @@ impl Floor {
                 self.voice_end
                     .map(|end| now.saturating_sub(end.max(self.switched_at.unwrap_or(0))))
             },
-            waiting: self.pending.paid.len() + self.pending.texts.len(),
+            waiting: self.pending.paid.len() + self.pending.texts.len() + self.pending.owners.len(),
             quiet: self.silent_for(now),
         }
     }

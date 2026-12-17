@@ -113,6 +113,17 @@ impl Segment {
     }
 }
 
+/// 一件活的工具到哪了。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tools {
+    /// 没有在调。
+    Idle,
+    /// 这一批开始了，还不知道调的是什么。
+    Pending,
+    /// 这一批开着，还没回来。
+    Open,
+}
+
 /// 一件活。
 #[derive(Debug, Clone)]
 pub(super) struct Job {
@@ -131,8 +142,6 @@ pub(super) struct Job {
     pub(super) yielded: Option<u64>,
     /// 让出场以后调了几批工具。
     steps: u32,
-    /// 有一批工具开始了、还没回来。
-    tools_open: bool,
     /// 被打断、收住了：之后的字不要了。
     pub(super) cut: bool,
     /// 最近一次和它有关的事件。
@@ -145,6 +154,10 @@ pub(super) struct Job {
     pub(super) retries: u32,
     /// 等抄完再并进的几行（主线序号）和是不是主人直接说的。
     pub(super) merge: Option<(Vec<u64>, bool)>,
+    /// 开轮回应的 `events`（认只带事实的那一轮，施工 LV-43）。
+    pub(super) answer: Vec<u64>,
+    /// 工具：这一批开始了、调的是什么还不知道（等这一批的 `message.assistant`，施工 LV-43），或者开着还没回来。
+    tools: Tools,
 }
 
 impl Job {
@@ -186,13 +199,14 @@ impl Job {
             follows: 0,
             yielded: None,
             steps: 0,
-            tools_open: false,
             cut: false,
             last_event: now,
             reported: false,
             turn: None,
             retries: 0,
             merge: None,
+            answer: Vec::new(),
+            tools: Tools::Idle,
         }
     }
 
@@ -259,6 +273,11 @@ impl Job {
                 .segments
                 .iter()
                 .any(|seg| matches!(seg.play, Play::Reported | Play::Bound(_)))
+    }
+
+    /// 有过一段开了轮（场控为它开过一轮）。
+    pub(super) fn had_round(&self) -> bool {
+        self.segments.iter().any(|seg| seg.round.is_some())
     }
 
     pub(super) fn bound(&self, round: u64) -> bool {
@@ -372,12 +391,30 @@ impl Job {
         self.reported |= reported;
     }
 
-    /// 一批工具开始了：让出场（开着的段收尾）；让出场以后再来的数批数，不是主人直接说的超过 `limit` 交回要收住。
-    pub(super) fn tool_started(&mut self, now: u64, limit: u32, out: &mut Vec<Do>) -> Option<Why> {
-        if self.cut || self.tools_open {
+    /// 一批工具开始了：还不知道调的是什么，先记下（施工 LV-43：朗读工具 `say` 不算让出场，要等这一批的 `message.assistant`）。
+    pub(super) fn tool_started(&mut self) {
+        if self.cut || self.tools != Tools::Idle {
+            return;
+        }
+        self.tools = Tools::Pending;
+    }
+
+    /// 这一批的 `message.assistant` 到了：调的全是 `say` 的不让出场（它交来的语音是这一段自己的话）；别的让出场（开着的段
+    /// 收尾），让出场以后再来的数批数，不是主人直接说的超过 `limit` 交回要收住。
+    pub(super) fn tools_named(
+        &mut self,
+        all_say: bool,
+        now: u64,
+        limit: u32,
+        out: &mut Vec<Do>,
+    ) -> Option<Why> {
+        if self.tools != Tools::Pending {
             return None;
         }
-        self.tools_open = true;
+        self.tools = Tools::Open;
+        if all_say {
+            return None;
+        }
         match self.yielded {
             Some(_) => {
                 self.steps = self.steps.saturating_add(1);
@@ -392,7 +429,7 @@ impl Job {
     }
 
     pub(super) fn tool_returned(&mut self) {
-        self.tools_open = false;
+        self.tools = Tools::Idle;
     }
 
     /// 核心那一轮结束了：开着的段收尾。
@@ -400,7 +437,7 @@ impl Job {
         if !matches!(self.write, Write::Failed(_)) {
             self.write = Write::Ended;
         }
-        self.tools_open = false;
+        self.tools = Tools::Idle;
         self.close_open(out);
     }
 

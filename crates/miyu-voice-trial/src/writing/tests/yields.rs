@@ -12,7 +12,14 @@ use crate::writing::{Class, Do, In, Limits, Why, Writing};
 fn running() -> Writing {
     let mut writing = writing();
     post(&mut writing, 0, 10, Class::Plain);
-    writing.handle(1, In::Responded { job: 1, ok: true });
+    writing.handle(
+        1,
+        In::Responded {
+            job: 1,
+            ok: true,
+            events: Vec::new(),
+        },
+    );
     event(&mut writing, 2, MAIN, started(20, &[10]));
     writing
 }
@@ -232,7 +239,14 @@ fn after_yielding_more_than_40_tool_batches_cancels_but_not_a_direct_round() {
             direct: true,
         },
     );
-    writing.handle(1, In::Responded { job: 1, ok: true });
+    writing.handle(
+        1,
+        In::Responded {
+            job: 1,
+            ok: true,
+            events: Vec::new(),
+        },
+    );
     event(&mut writing, 2, MAIN, started(40, &[30]));
     for step in 0..100 {
         let out = tool(&mut writing, 3 + step, MAIN, 40);
@@ -357,7 +371,14 @@ fn the_limits_can_be_changed() {
     };
     let mut writing = with(limits);
     post(&mut writing, 0, 10, Class::Plain);
-    writing.handle(1, In::Responded { job: 1, ok: true });
+    writing.handle(
+        1,
+        In::Responded {
+            job: 1,
+            ok: true,
+            events: Vec::new(),
+        },
+    );
     event(&mut writing, 2, MAIN, started(20, &[10]));
     tool(&mut writing, 3, MAIN, 20);
     assert!(tool(&mut writing, 4, MAIN, 20).is_empty());
@@ -376,7 +397,14 @@ fn follow_ups_take_the_class_of_their_job() {
     // 付费的文字的后续照付费（场控那边不再查致谢）。
     let mut writing = super::writing();
     post(&mut writing, 0, 10, Class::Paid);
-    writing.handle(1, In::Responded { job: 1, ok: true });
+    writing.handle(
+        1,
+        In::Responded {
+            job: 1,
+            ok: true,
+            events: Vec::new(),
+        },
+    );
     event(&mut writing, 2, MAIN, started(20, &[10]));
     tool(&mut writing, 3, MAIN, 20);
     let out = say(&mut writing, 4, MAIN, 20, "谢谢。嗯");
@@ -405,8 +433,16 @@ fn follow_ups_take_the_class_of_their_job() {
                 direct: false,
             },
         );
-        writing.handle(1, In::Responded { job: 1, ok: true });
-        event(&mut writing, 2, MAIN, started(40, &[]));
+        // 只带事实的一轮照开轮回应的 `events` 认（施工 LV-43）。
+        writing.handle(
+            1,
+            In::Responded {
+                job: 1,
+                ok: true,
+                events: vec![39, 40],
+            },
+        );
+        event(&mut writing, 2, MAIN, super::started_by(40, 39));
         tool(&mut writing, 3, MAIN, 40);
         let out = say(&mut writing, 4, MAIN, 40, "好了。嗯");
         assert_eq!(

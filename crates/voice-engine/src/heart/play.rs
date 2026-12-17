@@ -110,9 +110,8 @@ impl Heart {
         });
         self.cut_at = None;
         let capped = self.capping(round);
-        let cancelled = self.cancelling(round);
-        if capped.is_some() || cancelled {
-            // 光调工具、一直不说话（施工 LV-19），或者说够了（施工 LV-23），收住的：没有人打断它。
+        if capped.is_some() {
+            // 说够了（施工 LV-23），收住的：没有人打断它。
             self.brain.cancel(round);
         } else {
             self.brain.interrupt(round, &Heard { done, cut });

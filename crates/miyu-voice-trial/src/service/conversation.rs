@@ -6,8 +6,8 @@
 //! 场景给的 `plain_after_ms`（施工 LV-17）放在同一个 `Control::Switch` 里，和换会话同一时刻进场控；关场景、没给的回到宿主的
 //! 默认值。`status` 交回最近一次切换交给引擎的数。场景给的 `speak_max_ms`（施工 LV-23，一轮最多说多久）也在同一个
 //! `Control::Switch` 里；关场景、没给、0 都是没有闸，`status` 回 0。
-//! `write` 先把行号和序号交给调核心的那一头，再交给引擎，所以引擎因为它开始一轮时，
-//! 那一头一定已经对上了。
+//! `write` 交给在写的回答（施工 LV-43）：收不下回 `busy`；收下了先把行号和序号交给调核心的那一头、交给引擎（场控建单位），
+//! 再开轮或者分叉。`status` 另报 `units`（还没播完的文字单位）、`writing`（正在写的线，主线算一条）。
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -18,6 +18,8 @@ use miyu_ext::{Extension, Method, MethodError};
 use serde_json::{Value, json};
 use voice_engine::Control;
 use voice_floor::{Kind, Written};
+
+use crate::writing::{Class, Text};
 
 use super::{Service, lock};
 use crate::desk::{PLUGIN, SceneRequest, Work};
@@ -87,10 +89,11 @@ fn banned(value: &Value) -> Result<Vec<String>, MethodError> {
         .collect()
 }
 
-/// 宿主自己的「普通的文字要离 AI 上次说完多久」（毫秒）：引擎的场控配置里的那个数（现在是 4000）。
+/// 宿主自己的「普通的文字要离 AI 上次说完多久」（毫秒）：0（施工 LV-43，设计 LV-34 第九节第 12 条：两条回答之间只有间隔表那一段
+/// 停顿）。起引擎时交给场控，场景没给 `plain_after_ms` 时也用它。
 #[must_use]
 pub fn plain_after_default() -> u64 {
-    voice_engine::EngineConfig::default().floor.plain_after
+    0
 }
 
 /// `conversation.scene` 里的毫秒数 `field`（`plain_after_ms`，施工 LV-17；`speak_max_ms`，施工 LV-23）：不写是 `None`；写了
@@ -107,6 +110,23 @@ fn millis(value: &Value, field: &str, max: u64) -> Result<Option<u64>, MethodErr
                     "{field} must be a whole number of milliseconds from 0 to {max}."
                 ))
             }),
+    }
+}
+
+/// `conversation.write` 的 `msg`、`external`（施工 LV-43）：不写是 `None`；写了必须是非空、不超过 128 字节、不带控制字符的字符串。
+fn optional_id(value: &Value, field: &str) -> Result<Option<String>, MethodError> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(text)
+            if !text.is_empty()
+                && text.len() <= ID_BYTES
+                && !text.chars().any(char::is_control) =>
+        {
+            Ok(Some(text.clone()))
+        }
+        _ => Err(bad(&format!(
+            "{field} must be a non-empty string of at most {ID_BYTES} bytes."
+        ))),
     }
 }
 
@@ -197,7 +217,7 @@ impl Service {
         // 回到默认，施工 LV-17），一轮最多说多久也一起换（关场景、没给的没有闸，施工 LV-23）；禁词换成这一份，关场景的作废
         // （施工 LV-14）。
         self.control(Control::Switch {
-            plain_after: pace,
+            plain_after: Some(pace.unwrap_or_else(plain_after_default)),
             speak_max: cap,
         })?;
         self.plain_after
@@ -217,7 +237,9 @@ impl Service {
         }
     }
 
-    /// `conversation.write`。
+    /// `conversation.write`：交给在写的回答（施工 LV-43）。收不下（不付费的、没播完的太多或者在「让它停」以后的那段时间里）回
+    /// `busy`，什么都不建；收下了先把行号和序号交给调核心的那一头、交给引擎（场控建单位，「对谁说」记下），再做在写的回答交回的事
+    /// （主线空着就开轮，忙着就分叉）。
     fn write(&self, params: &Value, from: Option<&str>) -> Result<Value, MethodError> {
         let opened = lock(&self.shared.scene)
             .as_ref()
@@ -241,39 +263,73 @@ impl Service {
             .ok_or_else(|| bad("text must not be empty."))?
             .to_string();
         let kind = kind(params)?;
+        let msg = optional_id(&params["msg"], "msg")?;
+        let external = optional_id(&params["external"], "external")?;
         let words = match &kind {
             Kind::Paid { words } => words.clone(),
             _ => Vec::new(),
         };
+        let class = match kind {
+            Kind::Paid { .. } => Class::Paid,
+            Kind::Named => Class::Named,
+            Kind::Plain | Kind::Owner => Class::Plain,
+        };
         let handle = self.handle()?.clone();
+        let work = self
+            .work
+            .get()
+            .ok_or_else(|| MethodError::new("not_ready", "The voice engine is not running."))?;
         let id = format!("T{seq}");
-        if let Some(work) = self.work.get() {
-            let text = Work::Text {
+        let unit = Text {
+            seq,
+            class,
+            content: text.clone(),
+            name: sender.clone(),
+            external,
+            msg,
+        };
+        let core = {
+            let mut writing = lock(&self.shared.writing);
+            let todos = writing.text(crate::desk::now_ms(), unit).map_err(|_| {
+                MethodError::new(
+                    "busy",
+                    "Too many replies are waiting; this text was not taken.",
+                )
+            })?;
+            // 行号的表在调核心的那一头先对上（补谢时要它带的词），再交引擎：场控先有这个单位，之后的报好才认得出。
+            let booked = Work::Text {
                 id: id.clone(),
                 seq,
                 from: sender.clone(),
                 words,
             };
-            if work.try_send(text).is_err() {
+            if work.try_send(booked).is_err() {
                 self.journal.note("write", json!({"dropped": seq}));
             }
-        }
+            handle.write(Written {
+                id,
+                from: sender.clone(),
+                text,
+                kind,
+            });
+            self.shared.apply(todos)
+        };
+        self.shared.queue(core);
         self.journal.note(
             "write",
             json!({"seq": seq, "from": sender, "kind": params["kind"]}),
         );
-        handle.write(Written {
-            id,
-            from: sender,
-            text,
-            kind,
-        });
         Ok(json!({}))
     }
 
     /// `conversation.status`：现在的场景、「对它说」开没开、花名册、AI 的叫法、禁词的个数、普通的文字要等多久、一轮最多说多久
     /// （没有闸是 0）。
     fn conversation_status(&self) -> Value {
+        let (units, lines) = {
+            let writing = lock(&self.shared.writing);
+            (writing.unfinished(), writing.writing())
+        };
+
         let people: Vec<Value> = self
             .known
             .people()
@@ -288,6 +344,8 @@ impl Service {
             "banned": lock(&self.shared.scene).as_ref().map_or(0, |scene| scene.banned),
             "plain_after_ms": self.plain_after.load(Ordering::SeqCst),
             "speak_max_ms": self.speak_max.load(Ordering::SeqCst),
+            "units": units,
+            "writing": lines,
         })
     }
 }

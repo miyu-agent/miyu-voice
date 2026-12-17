@@ -44,7 +44,8 @@ fn plain_after_is_checked_handed_with_the_switch_and_reported() {
         }
         call(core, "conversation.scene", &params, Some("fake-live"))
     };
-    assert_eq!(status(), 4000);
+    // 施工 LV-43：宿主的默认值是 0（原来 4000），切换时也明着交 0。
+    assert_eq!(status(), 0);
     assert_eq!(open(Some(json!(12_000)))["plugins"], json!(["voice-trial"]));
     assert_eq!(status(), 12_000);
     assert!(last_switch().contains("Switch { plain_after: Some(12000), speak_max: None }"));
@@ -62,7 +63,7 @@ fn plain_after_is_checked_handed_with_the_switch_and_reported() {
     for (ms, effective, sent) in [
         (Some(json!(0)), 0, "Some(0)"),
         (Some(json!(600_000)), 600_000, "Some(600000)"),
-        (None, 4000, "None"),
+        (None, 0, "Some(0)"),
         (Some(json!(12_000)), 12_000, "Some(12000)"),
     ] {
         open(ms);
@@ -82,8 +83,8 @@ fn plain_after_is_checked_handed_with_the_switch_and_reported() {
         Some("fake-live"),
     );
     assert_eq!(off, json!({}));
-    assert_eq!(status(), 4000);
-    assert!(last_switch().contains("Switch { plain_after: None, speak_max: None }"));
+    assert_eq!(status(), 0);
+    assert!(last_switch().contains("Switch { plain_after: Some(0), speak_max: None }"));
     assert_eq!(*scenes.lock().unwrap(), 6);
     desk.join().unwrap();
 }

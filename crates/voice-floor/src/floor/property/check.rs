@@ -117,7 +117,11 @@ pub(super) fn check(record: &[(u64, Item)]) -> Vec<String> {
                 }
             }
             Item::Out(Action::Start(start)) => {
-                to_person.insert(start.round, start.reason == Reason::Addressed);
+                // 主人的单位（施工 LV-43）和人对 AI 说话一样照「回应说话的人」那一行。
+                to_person.insert(
+                    start.round,
+                    matches!(start.reason, Reason::Addressed | Reason::Owner),
+                );
                 check_settled(at, start.reason, voice_end, &mut problems);
             }
             Item::Out(Action::Merge { round, .. }) => {
@@ -297,6 +301,7 @@ pub(super) fn check_switch(record: &[(u64, Item)]) -> Vec<String> {
 pub(super) struct Queues {
     paid: VecDeque<(String, bool)>,
     texts: VecDeque<(String, bool)>,
+    owners: VecDeque<(String, bool)>,
     /// 开了轮的单位有几个。
     pub(super) started: usize,
     /// 撤掉的单位有几个。
@@ -305,22 +310,26 @@ pub(super) struct Queues {
 
 impl Queues {
     /// 两类队各有几个。
-    pub(super) fn lengths(&self) -> (usize, usize) {
-        (self.paid.len(), self.texts.len())
+    pub(super) fn lengths(&self) -> (usize, usize, usize) {
+        (self.paid.len(), self.texts.len(), self.owners.len())
     }
 
     fn has(&self, id: &str) -> bool {
-        self.paid.iter().chain(&self.texts).any(|(of, _)| of == id)
+        self.paid
+            .iter()
+            .chain(&self.texts)
+            .chain(&self.owners)
+            .any(|(of, _)| of == id)
     }
 
     fn add(&mut self, id: &str, kind: &Kind) {
         if self.has(id) {
             return;
         }
-        let queue = if matches!(kind, Kind::Paid { .. }) {
-            &mut self.paid
-        } else {
-            &mut self.texts
+        let queue = match kind {
+            Kind::Paid { .. } => &mut self.paid,
+            Kind::Owner => &mut self.owners,
+            Kind::Plain | Kind::Named => &mut self.texts,
         };
         while queue.len() >= POSTS_MAX {
             queue.pop_front();
@@ -338,7 +347,12 @@ pub(super) fn check_units(record: &[(u64, Item)], queues: &mut Queues) -> Vec<St
             Item::In(Event::Written(written)) => queues.add(&written.id, &written.kind),
             Item::In(Event::Follow { id, kind }) => queues.add(id, kind),
             Item::In(Event::Ready { id }) => {
-                for unit in queues.paid.iter_mut().chain(queues.texts.iter_mut()) {
+                for unit in queues
+                    .paid
+                    .iter_mut()
+                    .chain(queues.texts.iter_mut())
+                    .chain(queues.owners.iter_mut())
+                {
                     if unit.0 == *id {
                         unit.1 = true;
                     }
@@ -350,15 +364,18 @@ pub(super) fn check_units(record: &[(u64, Item)], queues: &mut Queues) -> Vec<St
                 }
                 queues.paid.retain(|(of, _)| of != id);
                 queues.texts.retain(|(of, _)| of != id);
+                queues.owners.retain(|(of, _)| of != id);
             }
             Item::In(Event::Hush | Event::Switch { .. }) => {
                 queues.paid.clear();
                 queues.texts.clear();
+                queues.owners.clear();
             }
             Item::Out(Action::Start(start)) => {
                 let queue = match start.reason {
                     Reason::Paid => &mut queues.paid,
                     Reason::Named | Reason::Plain => &mut queues.texts,
+                    Reason::Owner => &mut queues.owners,
                     _ => continue,
                 };
                 let head = queue.pop_front();

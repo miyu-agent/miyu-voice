@@ -8,7 +8,7 @@ use serde_json::json;
 use voice_engine::{Brain, Heard, Line};
 use voice_floor::Start;
 
-use super::Work;
+use super::{STARTS_MAX, Shared, Work, lock};
 use crate::journal::Journal;
 
 /// 交给引擎的头脑：马上回，事情排给 [`super::Desk`]。
@@ -16,16 +16,18 @@ pub struct TalkBrain {
     work: SyncSender<Work>,
     next: u64,
     journal: Arc<Journal>,
+    shared: Arc<Shared>,
 }
 
 impl TalkBrain {
-    /// 往 `work` 里排事。
+    /// 往 `work` 里排事；场控开的每一轮回的是哪几条文字记进 `shared`（字幕用，施工 LV-43）。
     #[must_use]
-    pub fn new(work: SyncSender<Work>, journal: Arc<Journal>) -> TalkBrain {
+    pub fn new(work: SyncSender<Work>, journal: Arc<Journal>, shared: Arc<Shared>) -> TalkBrain {
         TalkBrain {
             work,
             next: 0,
             journal,
+            shared,
         }
     }
 
@@ -51,6 +53,13 @@ impl Brain for TalkBrain {
     }
 
     fn start(&mut self, start: &Start) {
+        // 记在引擎记下「这一轮开始了」以前（同一个线程上紧接着），字幕的 `round started` 就带得上。
+        let mut seqs = lock(&self.shared.round_seqs);
+        seqs.push_back((start.round, text_seqs(&start.lines)));
+        while seqs.len() > STARTS_MAX {
+            seqs.pop_front();
+        }
+        drop(seqs);
         self.send(Work::Start(start.clone()));
     }
 
@@ -78,4 +87,16 @@ impl Brain for TalkBrain {
             texts: texts.to_vec(),
         });
     }
+}
+
+/// 行号里文字的序号：`T<序号>`、后续 `T<序号>+<n>`（施工 LV-37）；语音的行、场控开的轮、外来的轮的不算。
+#[must_use]
+pub fn text_seqs(lines: &[String]) -> Vec<u64> {
+    lines
+        .iter()
+        .filter_map(|line| {
+            let rest = line.strip_prefix('T')?;
+            rest.split('+').next()?.parse().ok()
+        })
+        .collect()
 }

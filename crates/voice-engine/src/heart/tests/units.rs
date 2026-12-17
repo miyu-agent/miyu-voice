@@ -1,5 +1,5 @@
-//! 施工 LV-37：宿主的三个口子（报好、撤掉、建后续）交到场控、场控照做；「文字一到马上报好」的开关；宿主判第一句用的
-//! `speaks`。
+//! 施工 LV-37：宿主的三个口子（报好、撤掉、建后续）交到场控、场控照做；宿主判第一句用的 `speaks`。施工 LV-43 起引擎不再
+//! 替宿主报好（原来的开关 `ready_on_write` 拿掉了）：文字一到只建单位。
 
 use voice_floor::{Kind, Reason, Written};
 
@@ -15,12 +15,8 @@ fn written(id: &str, kind: Kind) -> Msg {
     })
 }
 
-/// 开关关着（宿主自己报好）。
 fn waiting() -> EngineConfig {
-    EngineConfig {
-        ready_on_write: false,
-        ..named_config()
-    }
+    named_config()
 }
 
 fn starts(stage: &Stage) -> Vec<(u64, Reason, Vec<String>)> {
@@ -35,11 +31,11 @@ fn starts(stage: &Stage) -> Vec<(u64, Reason, Vec<String>)> {
 }
 
 #[test]
-fn with_the_switch_off_a_written_line_waits_until_it_is_reported_ready() {
+fn a_written_line_waits_until_it_is_reported_ready() {
     let mut stage = Stage::new(waiting());
     stage.at(1_000, written("T1", Kind::Plain));
     stage.advance(20_000);
-    assert!(starts(&stage).is_empty(), "开关关着：文字一到不自动报好");
+    assert!(starts(&stage).is_empty(), "文字一到不自动报好");
     stage.at(
         20_000,
         Msg::Ready {
@@ -49,16 +45,6 @@ fn with_the_switch_off_a_written_line_waits_until_it_is_reported_ready() {
     assert_eq!(
         starts(&stage),
         [(20_000, Reason::Plain, vec!["T1".to_string()])]
-    );
-}
-
-#[test]
-fn with_the_switch_on_a_written_line_is_ready_at_once() {
-    let mut stage = Stage::new(named_config());
-    stage.at(1_000, written("T1", Kind::Plain));
-    assert_eq!(
-        starts(&stage),
-        [(1_000, Reason::Plain, vec!["T1".to_string()])]
     );
 }
 
@@ -119,4 +105,63 @@ fn speaks_is_false_for_a_sentence_that_is_only_an_aside() {
     assert!(speaks("（笑）好的。"));
     assert!(speaks("好的。"));
     assert!(speaks("(也就是那个)可以"));
+}
+
+/// 施工 LV-43：两个单位连着播，字幕的记录里后一个单位的 `Saying` 不排在前一个单位的 `Said` 前面（一次只播一轮）。
+#[test]
+fn the_next_unit_starts_saying_only_after_the_previous_one_said_its_last() {
+    use crate::Entry;
+    let mut stage = Stage::new(waiting());
+    stage.at(1_000, written("T1", Kind::Named));
+    stage.at(1_000, written("T2", Kind::Named));
+    stage.at(
+        1_000,
+        Msg::Ready {
+            id: "T1".to_string(),
+        },
+    );
+    stage.at(
+        1_000,
+        Msg::Ready {
+            id: "T2".to_string(),
+        },
+    );
+    let first = stage.round();
+    for (round, text) in [
+        (first, "第一个单位的一句。"),
+        (first + 1, "第二个单位的一句。"),
+    ] {
+        let at = stage.now.max(1_100);
+        stage.think(at, crate::Thought::Started { round });
+        stage.think(
+            at,
+            crate::Thought::Text {
+                round,
+                text: text.to_string(),
+            },
+        );
+        stage.think(at + 10, crate::Thought::Ended { round });
+        stage.synth_all(at + 20, 1_000);
+        stage.advance(at + 10_000);
+    }
+    let captions: Vec<(u64, &str)> = stage
+        .entries
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Saying { round, .. } => Some((*round, "saying")),
+            Entry::Said { round, .. } => Some((*round, "said")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        captions,
+        [
+            (first, "saying"),
+            (first, "said"),
+            (first + 1, "saying"),
+            (first + 1, "said")
+        ]
+    );
 }

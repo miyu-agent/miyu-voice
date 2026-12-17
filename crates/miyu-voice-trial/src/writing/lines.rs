@@ -2,7 +2,10 @@
 //! 序号对照、并进。
 //!
 //! 探针（附二第 2 条）：继承来的旁听（序号不大于分叉点）直接用主线序号开轮，分叉点以后才记的先抄进支线、用抄回来的支线序号；
-//! 认轮看推来的 `turn.started` 的 `triggers`（每条线自己的序号），不看开轮回应的 `events[0]`。
+//! 认轮看推来的 `turn.started` 的 `triggers`（每条线自己的序号），不看开轮回应的 `events[0]`。只带事实的一轮没有 `triggers`，
+//! 照开轮回应的 `events` 认（施工 LV-43，探针第 4 条，`events.rs`）。没开过轮就不用了的支线删掉（`session.delete`）。
+
+mod merge;
 
 use voice_engine::Thought;
 
@@ -18,6 +21,8 @@ pub(super) struct Lane {
     upto: u64,
     /// 抄进去的：主线序号 → 支线序号。
     map: Vec<(u64, u64)>,
+    /// 开过轮（推来过它的 `turn.started`）：没开过的不用了要删（核心不会封存它）。
+    pub(super) opened: bool,
 }
 
 /// 一件活要回的主线序号。
@@ -139,25 +144,28 @@ impl Writing {
             to,
             msgs,
             ask,
+            round,
             direct,
             join: false,
         });
     }
 
-    /// 开轮以前在那条线的认轮里登记（核心的 `turn.started` 可能比回应先到）。
+    /// 开轮以前在那条线的认轮里登记（核心的 `turn.started` 可能比回应先到）。只带事实的不登记：它的 `turn.started` 只有
+    /// `trigger`，和别人开的一轮长得一样，照开轮回应的 `events` 认（施工 LV-43，`events.rs`）。
     fn expect(&mut self, session: &str, id: u64, to: &[u64], fresh: bool) {
+        if to.is_empty() {
+            return;
+        }
         if let Some(turns) = self.turns.get_mut(session) {
-            if to.is_empty() {
-                turns.expect_facts(id);
-            } else {
-                turns.expect(id, to.to_vec(), fresh);
-            }
+            turns.expect(id, to.to_vec(), fresh);
         }
     }
 
     /// 分叉成了：记下支线、订阅它。
     pub(super) fn forked(&mut self, id: u64, lane: String, upto: u64, out: &mut Vec<Do>) {
         let Some(job) = self.job_mut(id).filter(|job| job.write == Write::Forking) else {
+            // 活已经拿掉了（让它停、换场景以后才回的分叉成了）：这条支线没人用、不会封存，删掉（施工 LV-43，探针第 3 条）。
+            out.push(Do::Delete { session: lane });
             return;
         };
         job.place = Place::Lane(Some(lane.clone()));
@@ -169,6 +177,7 @@ impl Writing {
             session: lane.clone(),
             upto,
             map: Vec::new(),
+            opened: false,
         });
         out.push(Do::Subscribe {
             job: id,
@@ -330,46 +339,71 @@ impl Writing {
             to,
             msgs,
             ask,
+            round,
             direct,
             join: false,
         });
     }
 
-    /// 开轮的结果：成了算在跑；没成的（支线的退订）重来。
-    pub(super) fn responded(&mut self, id: u64, ok: bool, out: &mut Vec<Do>) {
+    /// 开轮的结果：成了算在跑，记下回应的 `events`，压着的 `turn.started` 照它认（施工 LV-43）；没成的（支线的退订、没开过轮的
+    /// 删掉）重来。
+    pub(super) fn responded(
+        &mut self,
+        now: u64,
+        id: u64,
+        ok: bool,
+        events: Vec<u64>,
+        out: &mut Vec<Do>,
+    ) {
+        let main = self.main.clone();
         let Some(job) = self
             .job_mut(id)
             .filter(|job| job.write == Write::Responding)
         else {
             return;
         };
+        let session = job.session(main.as_deref());
         if ok {
             job.write = Write::Running;
+            job.answer = events;
+            if let Some(session) = session {
+                self.settle_parked(now, &session, out);
+            }
             return;
         }
-        let session = job.session(None);
+        let lane = !job.on_main();
         if let Some(turns) = session
             .as_ref()
-            .or(self.main.as_ref())
             .and_then(|session| self.turns.get_mut(session))
         {
             turns.forget(id);
         }
-        if session.is_some() {
+        if lane {
             self.drop_lane(id, true, out);
         }
         self.retry(id, out);
+        if let Some(session) = session {
+            self.settle_parked(now, &session, out);
+        }
     }
 
-    /// 去掉这件活的支线（订阅过的退订）。
+    /// 去掉这件活的支线：订阅过的退订；没开过轮的删掉（核心不会封存它，施工 LV-43，探针第 3 条）。
     fn drop_lane(&mut self, id: u64, subscribed: bool, out: &mut Vec<Do>) {
-        let Some(session) = self.lane_of(id).map(|lane| lane.session.clone()) else {
+        let Some((session, opened)) = self
+            .lane_of(id)
+            .map(|lane| (lane.session.clone(), lane.opened))
+        else {
             return;
         };
         self.lanes.retain(|lane| lane.session != session);
         self.turns.remove(&session);
         if subscribed {
-            out.push(Do::Unsubscribe { session });
+            out.push(Do::Unsubscribe {
+                session: session.clone(),
+            });
+        }
+        if !opened {
+            out.push(Do::Delete { session });
         }
     }
 
@@ -389,76 +423,5 @@ impl Writing {
             job.write = Write::Waiting;
             job.place = Place::None;
         }
-    }
-
-    /// 场控说并进：那件活在主线上跑的直接并进；在支线上的先抄分叉点以后的几行，抄完再并进。
-    pub(super) fn merge(&mut self, round: u64, seqs: Vec<u64>, direct: bool, out: &mut Vec<Do>) {
-        let main = self.main.clone();
-        let Some(job) = self
-            .jobs
-            .iter()
-            .find(|job| job.bound(round) && job.write == Write::Running)
-        else {
-            return;
-        };
-        let id = job.id;
-        match job.place.clone() {
-            Place::Main => {
-                let Some(main) = main else {
-                    return;
-                };
-                let msgs = self.msgs(job, &seqs);
-                let ask = ask(job);
-                self.expect(&main, id, &seqs, false);
-                out.push(Do::Respond {
-                    job: id,
-                    session: main,
-                    to: seqs,
-                    msgs,
-                    ask,
-                    direct,
-                    join: true,
-                });
-            }
-            Place::Lane(Some(lane)) => {
-                let lines = self.to_copy(id, &seqs, false);
-                if lines.is_empty() {
-                    self.join_lane(id, &seqs, direct, out);
-                } else if let Some(job) = self.job_mut(id) {
-                    job.merge = Some((seqs, direct));
-                    out.push(Do::Copy {
-                        job: id,
-                        lane,
-                        lines,
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn join_lane(&mut self, id: u64, seqs: &[u64], direct: bool, out: &mut Vec<Do>) {
-        let to = self.lane_seqs(id, seqs);
-        let (Some(lane), Some(job)) = (
-            self.lane_of(id).map(|lane| lane.session.clone()),
-            self.jobs.iter().find(|job| job.id == id),
-        ) else {
-            return;
-        };
-        if to.is_empty() {
-            return;
-        }
-        let msgs = self.msgs(job, seqs);
-        let ask = ask(job);
-        self.expect(&lane, id, &to, false);
-        out.push(Do::Respond {
-            job: id,
-            session: lane,
-            to,
-            msgs,
-            ask,
-            direct,
-            join: true,
-        });
     }
 }

@@ -95,7 +95,7 @@ impl Round {
             id,
             reason,
             lines,
-            to_person: reason == Reason::Addressed,
+            to_person: matches!(reason, Reason::Addressed | Reason::Owner),
             queue: VecDeque::new(),
             done: Vec::new(),
             produced: 0,
@@ -118,7 +118,7 @@ impl Round {
     pub(super) fn keeps(&self) -> bool {
         matches!(
             self.reason,
-            Reason::Paid | Reason::Named | Reason::Plain | Reason::Thanks
+            Reason::Paid | Reason::Named | Reason::Plain | Reason::Thanks | Reason::Owner
         )
     }
 }

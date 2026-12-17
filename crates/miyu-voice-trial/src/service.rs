@@ -32,6 +32,7 @@ use crate::parts::{self, SpeakerMouth, Stt, Tts};
 use crate::people::People;
 use crate::settings::Settings;
 use crate::words;
+use crate::writing::{Do, In};
 
 /// 静多久算一句说完（Silero 的 `min_silence_duration`，秒）：同 LV-1 回放工具的默认。
 const VAD_SILENCE: f32 = 0.6;
@@ -103,7 +104,7 @@ impl Service {
         });
         let service = Arc::clone(self);
         ext.method_with(Method::new("stop"), move |_, _, _| {
-            service.control(Control::Hush)?;
+            service.hush()?;
             Ok(json!({"stopped": true}))
         });
         let service = Arc::clone(self);
@@ -118,46 +119,61 @@ impl Service {
             journal.note("stay_silent", json!({"session": call.session()}));
             Reply::blocks(Vec::new()).end_turn()
         });
-        let shared = Arc::clone(&self.shared);
         let service = Arc::clone(self);
         ext.on("event", move |params, core| {
-            let session = params["session"].as_str().unwrap_or_default();
-            let (thoughts, voices) = {
-                let mut turns = lock(&shared.turns);
-                let thoughts = turns.event(session, &params["event"]);
-                (thoughts, turns.take_voices())
+            let session = params["session"].as_str().unwrap_or_default().to_string();
+            let input = In::Event {
+                session,
+                event: params["event"].clone(),
             };
-            for thought in thoughts {
-                shared.think(thought);
-            }
-            // 朗读工具交出的语音（施工 LV-12）：就在这里取回、解好再交给引擎，所以排在这一轮后面的事件（结束）前头。
-            for sent in voices {
-                service.voice(core, session, sent);
-            }
+            let core_todos = service.shared.input(crate::desk::now_ms(), input);
+            service.carry(core, core_todos);
             Value::Null
         });
     }
 
-    /// 朗读工具交出的一段语音：取回、解好，作为那一轮的一句交给引擎；取不回、解不了的不播，记一笔原因码。
-    fn voice(&self, core: &Core, session: &str, sent: crate::turns::Sent) {
-        let Some(handle) = self.handle.get() else {
-            return;
-        };
-        match parts::fetch_voice(core, session, &sent.blob) {
-            Ok(clip) => {
-                self.journal.note(
-                    "voice",
-                    json!({"round": sent.round, "ms": clip.duration, "chars": sent.text.chars().count()}),
-                );
-                handle.voice(sent.round, sent.text, clip);
-            }
-            Err((reason, detail)) => {
-                self.journal.note(
-                    "voice",
-                    json!({"round": sent.round, "code": reason, "why": detail}),
-                );
+    /// 推送的线程上交回的调核心的事：朗读工具的语音（施工 LV-12）就在这里取回、解好再交回去（所以排在这一轮后面的事件
+    /// 前头）；别的排给调核心的那一头。
+    fn carry(&self, core: &Core, todos: Vec<Do>) {
+        let mut rest = Vec::new();
+        let mut todos: std::collections::VecDeque<Do> = todos.into();
+        while let Some(todo) = todos.pop_front() {
+            let Do::Fetch {
+                job,
+                session,
+                blob,
+                text,
+            } = todo
+            else {
+                rest.push(todo);
+                continue;
+            };
+            match parts::fetch_voice(core, &session, &blob) {
+                Ok(clip) => {
+                    self.journal.note(
+                        "voice",
+                        json!({"job": job, "ms": clip.duration, "chars": text.chars().count()}),
+                    );
+                    let more = self
+                        .shared
+                        .input(crate::desk::now_ms(), In::Voice { job, text, clip });
+                    todos.extend(more);
+                }
+                Err((reason, detail)) => {
+                    self.journal
+                        .note("voice", json!({"job": job, "code": reason, "why": detail}));
+                }
             }
         }
+        self.shared.queue(rest);
+    }
+
+    /// 「让它停」：先在在写的回答里全部收掉（之后推来的都对不上、不会再报好），再交引擎（场控清队、打断正在播的）。
+    fn hush(&self) -> Result<(), MethodError> {
+        self.handle()?;
+        let core_todos = self.shared.input(crate::desk::now_ms(), In::Hush);
+        self.shared.queue(core_todos);
+        self.control(Control::Hush)
     }
 
     /// 起来以后：读配置、查测试的麦克风、下模型、开会话、起引擎、收音。起不来的说一声，留着不动（方法照常回）。
@@ -198,6 +214,7 @@ impl Service {
         let (work, queue) = sync_channel(QUEUE_MAX);
         let _ = work.try_send(Work::Open);
         let _ = self.work.set(work.clone());
+        let _ = self.shared.work.set(work.clone());
         let desk = Desk::new(
             core.clone(),
             Arc::clone(&self.shared),
@@ -217,29 +234,32 @@ impl Service {
         let parts = Parts {
             hearer: Hearer::new(vad, embedder, voice_hear::Config::default(), roster),
             recognizer: Box::new(Stt(core.clone())),
-            brain: Box::new(TalkBrain::new(work, Arc::clone(&self.journal))),
+            brain: Box::new(TalkBrain::new(
+                work.clone(),
+                Arc::clone(&self.journal),
+                Arc::clone(&self.shared),
+            )),
             synthesizer: Box::new(Tts {
                 core: core.clone(),
                 shared: Arc::clone(&self.shared),
             }),
             mouth: Arc::new(SpeakerMouth(Speaker::default())),
-            log: Box::new(EngineLog(
+            log: Box::new(EngineLog::new(
                 Arc::clone(&self.journal),
                 Arc::clone(&self.notifier),
+                Some(work),
             )),
             speakable: Box::new(parts::speakable),
-            config: EngineConfig {
-                names: settings.names.clone(),
-                ..EngineConfig::default()
-            },
+            config: engine_config(settings),
         };
         let engine = Engine::start(parts).map_err(|error| error.to_string())?;
         let handle = engine.handle();
-        let sink = handle.clone();
+        let _ = self.shared.engine.set(Box::new(handle.clone()));
+        let notifier = Arc::clone(&self.notifier);
         let _ = self
             .shared
-            .sink
-            .set(Box::new(move |thought| sink.brain(thought)));
+            .notice
+            .set(Box::new(move |event| notifier.push(event)));
         let unban = handle.clone();
         let _ = self
             .shared
@@ -312,6 +332,16 @@ impl Service {
             "recent": self.journal.recent(),
         })
     }
+}
+
+/// 引擎的配置：AI 的叫法照设置；普通的文字离 AI 上次说完不等（施工 LV-43：宿主的 `plain_after` 默认 0）。
+fn engine_config(settings: &Settings) -> EngineConfig {
+    let mut config = EngineConfig {
+        names: settings.names.clone(),
+        ..EngineConfig::default()
+    };
+    config.floor.plain_after = conversation::plain_after_default();
+    config
 }
 
 /// 登记声纹用的人声检测、声纹提取：同引擎用的模型（Silero、wespeaker），每次登记另载一份。

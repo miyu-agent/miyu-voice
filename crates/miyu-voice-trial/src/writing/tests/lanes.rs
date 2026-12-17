@@ -61,6 +61,7 @@ fn an_inherited_line_is_answered_by_its_main_number_after_copying_the_later_ones
             to: vec![12],
             msgs: vec!["m12".to_string()],
             ask: Ask::Text(Class::Plain),
+            round: None,
             direct: false,
             join: false,
         }]
@@ -155,10 +156,14 @@ fn a_line_that_could_not_be_copied_drops_the_lane_and_forks_again() {
             pairs: Vec::new(),
         },
     );
+    // 没开过轮的支线核心不会封存：退订以后删掉（施工 LV-43）。
     assert_eq!(
         out,
         [
             Do::Unsubscribe {
+                session: "lane2".to_string()
+            },
+            Do::Delete {
                 session: "lane2".to_string()
             },
             Do::Fork { job }
@@ -183,15 +188,30 @@ fn a_failed_fork_subscribe_or_respond_forks_again() {
     );
     assert_eq!(
         writing.handle(4, In::Subscribed { job, ok: false }),
-        [Do::Fork { job }],
-        "没订阅上的不用退订"
+        [
+            Do::Delete {
+                session: "lane2".to_string()
+            },
+            Do::Fork { job }
+        ],
+        "没订阅上的不用退订，但要删（施工 LV-43）"
     );
     let out = open_lane(&mut writing, 5, job, "lane3", 20, 100);
     assert_eq!(respond(&out), Some((job, "lane3".to_string(), vec![12])));
     assert_eq!(
-        writing.handle(6, In::Responded { job, ok: false }),
+        writing.handle(
+            6,
+            In::Responded {
+                job,
+                ok: false,
+                events: Vec::new()
+            }
+        ),
         [
             Do::Unsubscribe {
+                session: "lane3".to_string()
+            },
+            Do::Delete {
                 session: "lane3".to_string()
             },
             Do::Fork { job }
@@ -218,7 +238,14 @@ fn a_lane_turn_is_matched_by_the_lane_numbers_and_a_sealed_lane_is_unsubscribed(
             pairs: vec![(21, 101), (25, 102)],
         },
     );
-    writing.handle(5, In::Responded { job, ok: true });
+    writing.handle(
+        5,
+        In::Responded {
+            job,
+            ok: true,
+            events: Vec::new(),
+        },
+    );
     // 支线里的 `triggers` 是抄进去的支线序号（探针第 2 条）。
     event(&mut writing, 6, "lane2", started(103, &[102]));
     let out = say(&mut writing, 7, "lane2", 103, "你好。再见");
@@ -253,7 +280,14 @@ fn speech_merged_into_a_floor_round_on_the_main_line_joins_it() {
         direct: true,
     };
     writing.handle(0, start);
-    writing.handle(1, In::Responded { job: 1, ok: true });
+    writing.handle(
+        1,
+        In::Responded {
+            job: 1,
+            ok: true,
+            events: Vec::new(),
+        },
+    );
     let out = writing.handle(
         2,
         In::Merge {
@@ -262,14 +296,17 @@ fn speech_merged_into_a_floor_round_on_the_main_line_joins_it() {
             direct: true,
         },
     );
+    // 主人直接说的并进先告诉引擎（施工 LV-43）。
+    assert_eq!(out[0], Do::Think(Thought::Direct { round: 1 }));
     assert_eq!(
-        out,
+        out[1..],
         [Do::Respond {
             job: 1,
             session: MAIN.to_string(),
             to: vec![31],
             msgs: Vec::new(),
             ask: Ask::Floor(Reason::Addressed),
+            round: Some(1),
             direct: true,
             join: true,
         }]
@@ -290,7 +327,14 @@ fn speech_merged_into_a_floor_round_on_a_lane_is_copied_first() {
     assert_eq!(writing.handle(1, start), [Do::Fork { job: 2 }]);
     let out = open_lane(&mut writing, 2, 2, "lane2", 20, 100);
     assert_eq!(out[0], Do::Think(Thought::Direct { round: 1 }));
-    writing.handle(3, In::Responded { job: 2, ok: true });
+    writing.handle(
+        3,
+        In::Responded {
+            job: 2,
+            ok: true,
+            events: Vec::new(),
+        },
+    );
     event(
         &mut writing,
         4,

@@ -31,13 +31,6 @@ pub struct EngineConfig {
     pub pieces_max: usize,
     /// 合成连着失败几句，这一轮剩下的就不合成：3。
     pub failures_max: u32,
-    /// 一轮里连着几次模型的回答只有工具调用、没有任何要说的句子，就收住这一轮：4（施工 LV-19）。交过一句要说的话（包括被禁词
-    /// 拿掉的、朗读工具交来的）清零；主人直接对它说的轮（[`crate::Thought::Direct`]）不收。不是用户设置。
-    pub runaway: u32,
-    /// 文字参与者来了一条时，紧接着替宿主报好（施工 LV-36 的临时做法，施工 LV-37 改成开关）：开着时文字一到就算有话可播，
-    /// 场控开轮时宿主才去请求模型；关着时等宿主写出第一句再报好（`crate::Handle::ready`）。默认开着；宿主接上「写好了再报」
-    /// （施工 D 步）以后关掉，再拿掉这个开关。
-    pub ready_on_write: bool,
     /// 场控的配置。
     pub floor: FloorConfig,
     /// 「对谁说」的配置。
@@ -53,8 +46,6 @@ impl Default for EngineConfig {
             duck: 0.25,
             pieces_max: 8,
             failures_max: 3,
-            runaway: 4,
-            ready_on_write: true,
             floor: FloorConfig::default(),
             whom: voice_floor::Config::default(),
             seed: 0,

@@ -19,6 +19,7 @@ fn a_text_on_an_idle_main_line_is_answered_on_the_main_line() {
             to: vec![7],
             msgs: vec!["m7".to_string()],
             ask: Ask::Text(Class::Plain),
+            round: None,
             direct: false,
             join: false,
         }]
@@ -38,7 +39,14 @@ fn a_text_while_the_main_line_is_busy_forks_a_lane_and_the_fifth_waits() {
     assert!(out.is_empty(), "主线和三条支线都占着：等着 {out:?}");
     assert_eq!(writing.lanes_writing(), 3);
     // 主线这一轮结束：放出来，等着的那一件在主线上开轮。
-    writing.handle(1, In::Responded { job: 1, ok: true });
+    writing.handle(
+        1,
+        In::Responded {
+            job: 1,
+            ok: true,
+            events: Vec::new(),
+        },
+    );
     event(&mut writing, 2, MAIN, started(20, &[10]));
     let out = event(&mut writing, 3, MAIN, ended(20));
     assert_eq!(respond(&out), Some((5, MAIN.to_string(), vec![14])));
@@ -112,6 +120,7 @@ fn a_direct_floor_round_on_an_idle_main_line_tells_the_engine_first() {
                 to: vec![30],
                 msgs: Vec::new(),
                 ask: Ask::Floor(Reason::Addressed),
+                round: Some(3),
                 direct: true,
                 join: false,
             }
@@ -144,8 +153,16 @@ fn a_facts_only_floor_round_responds_without_to() {
         },
     );
     assert_eq!(respond(&out), Some((1, MAIN.to_string(), Vec::new())));
-    // 只有事实的一轮：`turn.started` 没有 `triggers`，认最早登记的那一个（不看开轮回应的 `events[0]`）。
-    let out = event(&mut writing, 6, MAIN, started(41, &[]));
+    // 只有事实的一轮：照开轮回应的 `events` 认（施工 LV-43，另见 `claim.rs`）。
+    writing.handle(
+        5,
+        In::Responded {
+            job: 1,
+            ok: true,
+            events: vec![40, 41],
+        },
+    );
+    let out = event(&mut writing, 6, MAIN, super::started_by(41, 40));
     assert_eq!(out, [Do::Think(Thought::Started { round: 4 })]);
 }
 
@@ -154,14 +171,28 @@ fn a_refused_respond_is_retried_and_after_three_retries_withdrawn() {
     let mut writing = writing();
     post(&mut writing, 0, 10, Class::Plain);
     for attempt in 1..=3 {
-        let out = writing.handle(attempt, In::Responded { job: 1, ok: false });
+        let out = writing.handle(
+            attempt,
+            In::Responded {
+                job: 1,
+                ok: false,
+                events: Vec::new(),
+            },
+        );
         assert_eq!(
             respond(&out),
             Some((1, MAIN.to_string(), vec![10])),
             "retry {attempt}"
         );
     }
-    let out = writing.handle(4, In::Responded { job: 1, ok: false });
+    let out = writing.handle(
+        4,
+        In::Responded {
+            job: 1,
+            ok: false,
+            events: Vec::new(),
+        },
+    );
     assert_eq!(
         out,
         [
@@ -182,7 +213,14 @@ fn a_refused_respond_is_retried_and_after_three_retries_withdrawn() {
 fn a_responded_job_is_running_and_keeps_the_main_line_until_its_turn_ends() {
     let mut writing = writing();
     post(&mut writing, 0, 10, Class::Plain);
-    writing.handle(1, In::Responded { job: 1, ok: true });
+    writing.handle(
+        1,
+        In::Responded {
+            job: 1,
+            ok: true,
+            events: Vec::new(),
+        },
+    );
     assert!(writing.main_busy());
     event(&mut writing, 2, MAIN, started(20, &[10]));
     assert!(writing.main_busy());
@@ -194,7 +232,14 @@ fn a_responded_job_is_running_and_keeps_the_main_line_until_its_turn_ends() {
 fn a_job_with_no_events_for_60_seconds_before_yielding_is_cancelled() {
     let mut writing = writing();
     post(&mut writing, 0, 10, Class::Plain);
-    writing.handle(1, In::Responded { job: 1, ok: true });
+    writing.handle(
+        1,
+        In::Responded {
+            job: 1,
+            ok: true,
+            events: Vec::new(),
+        },
+    );
     assert!(writing.handle(59_999, In::Tick).is_empty());
     let out = writing.handle(60_000, In::Tick);
     assert_eq!(

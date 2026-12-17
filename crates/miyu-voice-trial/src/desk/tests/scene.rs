@@ -8,8 +8,9 @@ use serde_json::{Value, json};
 use voice_engine::{Heard, Thought};
 use voice_floor::Reason;
 
-use super::{calls, desk, line, rig, start};
+use super::{calls, desk, line, post, push, rig, start};
 use crate::desk::{Desk, SceneRequest, Work};
+use crate::writing::Class;
 
 fn request(on: bool, session: &str, from: &str) -> SceneRequest {
     SceneRequest {
@@ -157,35 +158,47 @@ fn only_the_opener_changes_or_closes_the_scene() {
     );
 }
 
-/// 文字的行：行号直接对上交进来的序号，不再记一遍；开始一轮带「文字来了」；补上名字回的是回过的那一条，只作为事实。
+/// 文字的行：行号直接对上交进来的序号，不再记一遍；文字一交来就开轮（施工 LV-43），带「只回这几条」和「文字来了」；场控为它
+/// 开的轮不再开轮（绑上写好的那一段）；补上名字回的是回过的那一条，只作为事实。
 #[test]
 fn text_lines_map_to_their_numbers_and_thanks_go_in_as_a_fact() {
     let (core, client) = live_rig();
-    let (mut desk, _, _) = desk(&client);
+    let (mut desk, shared, _) = desk(&client);
     desk.handle(Work::Open);
     scene(&mut desk, request(true, "live-1", "fake-live")).unwrap();
-    desk.handle(Work::Text {
-        id: "T40".to_string(),
-        seq: 40,
-        from: "样本观众".to_string(),
-        words: vec!["样本观众".to_string()],
-    });
+    post(&mut desk, &shared, 40, Class::Paid);
+    // 这一件的那一轮跑完了（主线空了），场控才为它开轮、之后开补谢。
+    push(
+        &mut desk,
+        &shared,
+        "live-1",
+        json!({"kind": "turn.started", "seq": 50, "turn": 50, "body": {"triggers": [40]}}),
+    );
+    push(
+        &mut desk,
+        &shared,
+        "live-1",
+        json!({"kind": "turn.ended", "seq": 60, "turn": 50, "body": {"reason": "completed"}}),
+    );
     desk.handle(Work::Start(start(1, Reason::Paid, &["T40"])));
     desk.handle(Work::Start(start(2, Reason::Thanks, &["T40"])));
     assert!(params(&core, "session.send").is_empty());
     assert_eq!(
         params(&core, "session.respond"),
         [
-            json!({"session": "live-1", "to": [40], "tail": "Text messages arrived."}),
+            json!({"session": "live-1", "to": [40], "tail": "Text messages arrived.",
+                   "facts": [{"kind": "another-line", "text":
+                   "<another-line>You are replying to msg=m40 only. Other messages are handled separately.</another-line>"}]}),
             json!({"session": "live-1", "facts": [{"kind": "voice",
                    "text": "Your last reply did not say the name of the sender of a gift or paid message: 样本观众."}]}),
         ]
     );
 }
 
-/// 每一轮记在开始它的会话里：切换以后才到的打断、没说出来的记进旧的会话；回的行都在旧会话里的轮不开始。
+/// 换场景时旧会话里在跑的一轮当场打断（施工 LV-43：换场景收掉以前的活），以后才到的打断、没说出来不再记（旧会话的「没说出来」
+/// 不记，LV-37 决定第 5 条）；回的行都在旧会话里的轮不开始。
 #[test]
-fn a_round_stays_with_the_session_it_started_in() {
+fn a_switch_stops_the_old_round_and_late_news_about_it_is_dropped() {
     let (core, client) = live_rig();
     let (mut desk, _, thoughts) = desk(&client);
     desk.handle(Work::Open);
@@ -214,7 +227,8 @@ fn a_round_stays_with_the_session_it_started_in() {
         .collect();
     assert_eq!(
         notes,
-        [json!("s1"), json!("live-1"), json!("s1"), json!("s1")]
+        [json!("s1"), json!("live-1")],
+        "只有两个会话头一回的说明"
     );
     assert_eq!(params(&core, "session.respond").len(), 1);
     assert_eq!(

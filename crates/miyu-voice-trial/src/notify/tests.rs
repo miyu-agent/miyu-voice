@@ -198,9 +198,9 @@ fn events_go_out_by_bus_and_a_failure_is_only_noted() {
         calls,
         [
             json!({"name": "fake-stage", "method": "event", "params": {"events": [
-                {"kind": "round", "round": 1, "state": "started", "at": 5}]}}),
+                {"kind": "round", "round": 1, "state": "started", "at": 5, "seqs": []}]}}),
             json!({"name": "fake-stage", "method": "event", "params": {"events": [
-                {"kind": "round", "round": 2, "state": "started", "at": 6}]}}),
+                {"kind": "round", "round": 2, "state": "started", "at": 6, "seqs": []}]}}),
         ]
     );
     assert!(
@@ -218,7 +218,8 @@ fn the_engine_log_feeds_the_notifier() {
     let shared = Arc::new(Shared::default());
     *shared.scene.lock().unwrap() = Some(scene(Some("fake-stage")));
     let notifier = Arc::new(Notifier::new(shared));
-    let mut log = crate::journal::EngineLog(Arc::new(Journal::new(None)), Arc::clone(&notifier));
+    let mut log =
+        crate::journal::EngineLog::new(Arc::new(Journal::new(None)), Arc::clone(&notifier), None);
     log.record(&Entry::Unclear { piece: 1 });
     log.record(&round(4));
     let (target, batch, _) = notifier.next();
@@ -244,15 +245,6 @@ fn a_withheld_sentence_is_pushed_without_its_text() {
     assert_eq!(event(&Entry::Banned { words: 2 }, 9), None);
 }
 
-/// 施工 LV-19：光调工具、一直不说话，收住的一轮推 `runaway`，带连着几次。
-#[test]
-fn a_runaway_round_is_pushed_with_its_steps() {
-    assert_eq!(
-        event(&Entry::Runaway { round: 2, steps: 4 }, 9),
-        Some(json!({"kind": "runaway", "round": 2, "steps": 4, "at": 9}))
-    );
-}
-
 /// 施工 LV-23：说到了一轮最多说多久，收住的一轮推 `capped`，带说了多少毫秒、没念的有几句。
 #[test]
 fn a_capped_round_is_pushed_with_what_was_spoken_and_dropped() {
@@ -265,4 +257,35 @@ fn a_capped_round_is_pushed_with_what_was_spoken_and_dropped() {
         event(&capped, 9),
         Some(json!({"kind": "capped", "round": 2, "spoken_ms": 6000, "dropped": 2, "at": 9}))
     );
+}
+
+/// 施工 LV-43：`round` 事件带这一轮回的是哪几条文字（`seqs`，头脑开轮时记下的，后续 `T<序号>+<n>` 也认）；没回成的一条推
+/// `dropped`（带 `at`）；没有场景的不推。
+#[test]
+fn rounds_carry_their_seqs_and_dropped_texts_are_pushed() {
+    let shared = Arc::new(Shared::default());
+    *shared.scene.lock().unwrap() = Some(scene(Some("fake-stage")));
+    shared.round_seqs.lock().unwrap().push_back((
+        4,
+        crate::desk::brain::text_seqs(&["T40+1".to_string(), "L3".to_string()]),
+    ));
+    let notifier = Arc::new(Notifier::new(Arc::clone(&shared)));
+    notifier.entry(&round(4), 9);
+    notifier.push(json!({"kind": "dropped", "seq": 41, "why": "silent"}));
+    let (target, batch, _) = notifier.next();
+    assert_eq!(target, "fake-stage");
+    assert_eq!(
+        batch[0],
+        json!({"kind": "round", "round": 4, "state": "started", "at": 9, "seqs": [40]})
+    );
+    assert_eq!(batch[1]["kind"], "dropped");
+    assert_eq!(
+        (batch[1]["seq"].clone(), batch[1]["why"].clone()),
+        (json!(41), json!("silent"))
+    );
+    assert!(batch[1]["at"].as_u64().is_some());
+    assert_eq!(super::why(crate::writing::Why::Runaway), "runaway");
+    let quiet = Notifier::new(Arc::new(Shared::default()));
+    quiet.push(json!({"kind": "dropped", "seq": 1, "why": "silent"}));
+    assert!(quiet.queue.lock().unwrap().items.is_empty());
 }

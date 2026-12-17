@@ -126,3 +126,26 @@ fn the_silence_seconds_come_from_the_floor() {
 }
 
 mod people;
+
+/// 施工 LV-43：「只回这几条」和施工单（`docs/construction/LV-43-宿主接上核心.md` 丁）引的原文逐字一样；平台编号照先后、用
+/// `, ` 隔开，一条都没有不带。
+#[test]
+fn the_another_line_fact_is_the_quoted_text_word_for_word() {
+    let doc = include_str!("../../../../docs/construction/LV-43-宿主接上核心.md");
+    let section = doc.split("### 丁").nth(1).unwrap_or_default();
+    let quoted = section
+        .split("```text\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n```").next())
+        .unwrap_or_default();
+    assert_eq!(quoted, super::ANOTHER_LINE);
+    assert_eq!(
+        super::another_line(&["a1".to_string(), "b2".to_string()]).as_deref(),
+        Some(
+            "<another-line>You are replying to msg=a1, msg=b2 only. Other messages are handled separately.</another-line>"
+        )
+    );
+    assert_eq!(super::another_line(&[]), None);
+    assert_eq!(super::another_line(&[String::new()]), None);
+    assert_eq!(super::ANOTHER_LINE_KIND, "another-line");
+}

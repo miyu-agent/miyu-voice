@@ -35,6 +35,13 @@ const UNSAID: &str = "These sentences were prepared but not spoken: {sentences}"
 pub const PEOPLE: &str =
     "Some of the people here have their voices enrolled, with a note about each: {people}";
 
+/// 「只回这几条」（施工 LV-43）：开轮时带的一块事实（kind `another-line`），`{msgs}` 照先后写 `msg=<平台编号>`、用 `, ` 隔开。
+/// 原文照 im 仓库的 `im/data/facts/another-line.txt`，一字不改。
+pub const ANOTHER_LINE: &str = "<another-line>You are replying to {msgs} only. Other messages are handled separately.</another-line>";
+
+/// 「只回这几条」那块事实的 kind（照 im 的 `crates/miyu-im/src/core/route/lanes.rs`）。
+pub const ANOTHER_LINE_KIND: &str = "another-line";
+
 /// 工具 `stay_silent` 的说明。
 pub const STAY_SILENT: &str = "Stay silent this turn.";
 
@@ -52,7 +59,27 @@ pub fn tail(start: &Start, speaker: Option<&str>, words: &[String]) -> Option<St
             Some(SILENCE.replace("{n}", &(quiet / 1000).to_string()))
         }
         Reason::Thanks => (!words.is_empty()).then(|| THANKS.replace("{words}", &words.join(", "))),
+        // 主人的单位（施工 LV-43）播的是写好了的话，不开轮，没有当前情况那一句。
+        Reason::Owner => None,
     }
+}
+
+/// 「只回这几条」那一块：`msgs` 是这一轮回的几条的平台编号（照先后）；一条都没有交回 `None`（不带这块事实）。
+#[must_use]
+pub fn another_line(msgs: &[String]) -> Option<String> {
+    let ids: Vec<String> = msgs
+        .iter()
+        .filter(|msg| !msg.is_empty())
+        .map(|msg| format!("msg={msg}"))
+        .collect();
+    (!ids.is_empty()).then(|| ANOTHER_LINE.replace("{msgs}", &ids.join(", ")))
+}
+
+/// 文字引起的一轮的「当前情况」（`tail`）：同 [`tail`] 给文字的那一句（施工 LV-43：文字的单位一交来就开轮，那时还没有场控的
+/// 一轮）。
+#[must_use]
+pub fn text_arrived() -> &'static str {
+    TEXT
 }
 
 /// 打断以后记的那一句：听到的最后一截是完整播完的最后一句，后面接上被停的那一句播到的地方；什么都没听到的写 `nothing.`

@@ -16,7 +16,9 @@
 //! - `open`：造群场所 `venue` 的会话（沙盒关掉，不显示图片），把 `venue.plugins` 报成空的。
 //! - `scene`：调 `conversation.scene`（`notify` 是 `fake-stage`，写了 `banned`、`plain_after_ms`、`speak_max_ms` 的照样带上），没就绪的每 500 毫秒重试，最多 `retry` 秒（默认 60）；
 //!   打开成功以后把回应里的 `plugins` 报进 `venue.plugins`。
-//! - `post`：往会话里记一条旁听的文字（`as` 是 `id`，`venue.ambient` 是真），再调 `conversation.write`。
+//! - `post`：往会话里记一条旁听的文字（`as` 是 `id`，`venue.ambient` 是真），再调 `conversation.write`（施工 LV-43 起带 `msg`、
+//!   `external`，回 `busy` 的照样记进 `calls.jsonl`）。写 `"ambient": false` 的记成不旁听的一句（核心当场开一轮：「别人开的
+//!   轮」）；写 `"write": false` 的不调 `conversation.write`。
 //! - `call`：调核心的任意方法（`method`、`params`，`save` 记下回应），`wait`：等别人调到自己的方法 `method`（`save` 记下参数），
 //!   `method` 写成 `event:<种类>` 的等会话推来的那一种事件（`save` 记下推送的参数）。
 //!   参数里写成 `$名字.路径` 的字符串换成记下的值（例如 `$open.session`、`$w.events.0`）。这两种给探针用（验收第 1 条）。
@@ -232,10 +234,20 @@ fn post(
         .map_or(Value::Null, |open| open["session"].clone());
     let from = step["from"].clone();
     let text = step["text"].clone();
-    let params = json!({"session": session, "text": text, "as": {"external": step["id"]},
-                        "venue": {"msg": format!("fake-live-{}-{sent}", now()), "ambient": true, "name": from}});
+    let msg = format!("fake-live-{}-{sent}", now());
+    let ambient = step["ambient"].as_bool().unwrap_or(true);
+    let mut venue = json!({"msg": msg, "name": from});
+    if ambient {
+        venue["ambient"] = true.into();
+    }
+    let params =
+        json!({"session": session, "text": text, "as": {"external": step["id"]}, "venue": venue});
     let seq = call(core, out, "session.send", &params).ok()?["events"][0].clone();
-    let mut write = json!({"seq": seq, "from": from, "text": text, "kind": step["kind"].as_str().unwrap_or("plain")});
+    if step["write"].as_bool() == Some(false) {
+        return Some(seq);
+    }
+    let mut write = json!({"seq": seq, "from": from, "text": text, "kind": step["kind"].as_str().unwrap_or("plain"),
+                           "msg": msg, "external": step["id"]});
     if let Some(words) = step.get("words") {
         write["words"] = words.clone();
     }
@@ -254,7 +266,7 @@ fn call(core: &Core, out: &Path, method: &str, params: &Value) -> Result<Value, 
     let line = match &answer {
         Ok(result) => json!({"at": now(), "method": method, "params": params, "result": result}),
         Err(error) => json!({"at": now(), "method": method, "params": params,
-                             "error": {"reason": error.reason, "message": error.message}}),
+                             "error": {"reason": error.reason, "message": error.message, "data": error.data}}),
     };
     append(out, "calls.jsonl", &line);
     answer.map_err(|_| ())

@@ -9,28 +9,63 @@
 #   {"tool": "history", "args": {…}, "again": 9}                   叫这件工具；之后最后一条是工具结果的请求，照样再叫它，最多 9 次
 #                                                                 （施工 LV-19：一轮光调工具、不说话）；下一个不是工具结果的请求就不再接着叫
 #   "hold": 0.3                                                   叫工具时，交出工具调用以后等这么久再结束这次回答（模拟流式写参数）
+#   "match": "第二条"                                              施工 LV-43：只给「这一轮的那几行」（最后一条人话里「只回这几条」
+#                                                                 点到的 msg 所在的行；没有这块的是最后一条带 [msg= 的人话加上最后一条
+#                                                                 人话）里含这几个字的请求用；不写 match 的照旧给最早来的
+#                                                                 请求（只带 match 的项不会被不含它的请求取走）
+#   "again_delay": 2                                              带 again 的：之后每次接着叫以前等这么久（秒）
+#   "then": {"chunks": ["…"]}                                     带 again 的：叫完了以后（最后一次工具结果之后）照这一项回字，不写的回空
 # 最后一条消息是工具结果（或者工具结果后面只跟着当前情况那一句）的请求不取控制文件，回空的（工具说了结束这一轮的，核心本来就不该再来问；带 again 的照它接着叫）；
-# 不带工具的请求是核心的旁务（起标题），也不取控制文件。
-import http.server, json, os, sys, threading, time
+# 不带工具的请求是核心的旁务（起标题），也不取控制文件。几条线同时在问时，带 again 的那一项照它的 match 认是哪一条线的。
+import http.server, json, os, re, sys, threading, time
 
 LOG = sys.argv[2]
 PLAN = sys.argv[3]
 DEFAULT = {"chunks": ["好的，", "三点见。", "明天", "再聊！"], "pause": 0.1}
 LOCK = threading.Lock()
-# 带 again 的那一项：还要接着叫几次（施工 LV-19）。
-AGAIN = {"behavior": None, "left": 0}
+# 带 again 的那几项：还要接着叫几次（施工 LV-19；LV-43 起几条线可能同时在叫，照 match 分开记）。
+AGAINS = []
 
 
-def next_behavior():
+def text_of(message):
+    content = message.get("content")
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+    return str(content or "")
+
+
+def current_lines(messages):
+    """这一轮的那几行：最后一条人话里有「只回这几条」（another-line）的，是它点到的那几条 msg 所在的行；没有的是最后一条带
+    [msg= 的人话加上最后一条人话（只带事实开的轮，事实在最后一条）。"""
+    users = [text_of(m) for m in messages if m.get("role") == "user"]
+    last = users[-1] if users else ""
+    if "<another-line>" in last:
+        block = last.split("<another-line>", 1)[1].split("</another-line>", 1)[0]
+        ids = re.findall(r"msg=([^,\s]+)", block)
+        rows = [row for u in users for row in u.splitlines() if any(f"[msg={i}]" in row for i in ids)]
+        if rows:
+            return "\n".join(rows)
+    with_msg = [u for u in users if "[msg=" in u]
+    lines = (with_msg or users or [""])[-1]
+    return lines if lines == last else lines + "\n" + last
+
+
+def next_behavior(lines):
     with LOCK:
         try:
             with open(PLAN) as f:
                 plan = json.load(f)
         except (OSError, ValueError):
             plan = []
-        if not plan:
+        pick = None
+        for i, item in enumerate(plan):
+            match = item.get("match")
+            if match is None or match in lines:
+                pick = i
+                break
+        if pick is None:
             return DEFAULT
-        first = plan.pop(0)
+        first = plan.pop(pick)
         with open(PLAN + ".tmp", "w") as f:
             json.dump(plan, f, ensure_ascii=False)
         os.replace(PLAN + ".tmp", PLAN)
@@ -74,17 +109,28 @@ class H(http.server.BaseHTTPRequestHandler):
         if not offered:
             behavior = {"chunks": ["试用"], "side": True}
         elif after_tool:
+            whole = "".join(text_of(m) for m in messages if m.get("role") == "user")
             with LOCK:
-                if AGAIN["left"] > 0:
-                    AGAIN["left"] -= 1
-                    behavior = dict(AGAIN["behavior"], again_left=AGAIN["left"])
+                entry = next((a for a in AGAINS if a["match"] and a["match"] in whole), None) \
+                    or next((a for a in AGAINS if not a["match"]), None)
+                if entry and entry["left"] > 0:
+                    entry["left"] -= 1
+                    behavior = dict(entry["behavior"], again_left=entry["left"],
+                                    delay=entry["behavior"].get("again_delay", 0), chunks=[])
+                elif entry and entry["behavior"].get("then"):
+                    behavior = dict(entry["behavior"]["then"])
+                    AGAINS.remove(entry)
                 else:
                     behavior = {"silent": True}
+                    if entry:
+                        AGAINS.remove(entry)
         else:
-            behavior = next_behavior()
-            with LOCK:
-                AGAIN["behavior"] = behavior if behavior.get("again") else None
-                AGAIN["left"] = int(behavior.get("again", 0))
+            behavior = next_behavior(current_lines(messages))
+            if behavior.get("again"):
+                with LOCK:
+                    match = behavior.get("match") or ""
+                    AGAINS[:] = [a for a in AGAINS if a["match"] != match]
+                    AGAINS.append({"match": match, "behavior": behavior, "left": int(behavior["again"])})
         with LOCK, open(LOG, "a") as f:
             f.write(json.dumps({"t": round(time.time(), 3), "path": self.path, "messages": messages,
                                 "tools": offered, "behavior": behavior}, ensure_ascii=False) + "\n")

@@ -11,7 +11,7 @@
 //! 剧本一行一条：`{"at": 毫秒, "event": 名字, ...}`；空行和 `//` 开头的行跳过。`at` 是事件到场控的时刻。事件的名字和字段：
 //! `onset`、`pause`、`resume`、`quiet`（`real`：人声真实的时刻，施工 LV-6；不写就等于 `at`）、`judged`（`line`、`to`: ai / unsure / other / post、`end`，可以写 `speaker`）、
 //! `written`（`id`、`kind`: plain / named / paid、`words`，可以写 `from`、`text`；施工 LV-36 起只建单位，要再写 `ready` 才能开轮）、
-//! `follow`（`id`、`kind`、`words`，施工 LV-36）、`ready`、`withdraw`（`id`，施工 LV-36）、`mode`（`mode`: active / cautious）、
+//! `follow`（`id`、`kind`（多一种 `owner`，施工 LV-43）、`words`，施工 LV-36）、`ready`、`withdraw`（`id`，施工 LV-36）、`mode`（`mode`: active / cautious）、
 //! `round_started`、`tool_started`、`tool_returned`、`round_ended`（`round`）、`sentence`（`round`、`id`、`text`、
 //! `duration`）、`play_started`、`play_ended`（`id`）、`play_stopped`（`id`、`played`）、`address`（`on`）、`hush`、`switch`（可以写
 //! `plain_after`，施工 LV-17；`speak_max`，施工 LV-23）、`direct`（`round`，施工 LV-23）。
@@ -235,6 +235,7 @@ fn event(value: &Value) -> Result<Event, String> {
 fn kind(value: &Value) -> Kind {
     match string(value, "kind", "plain").as_str() {
         "named" => Kind::Named,
+        "owner" => Kind::Owner,
         "paid" => Kind::Paid {
             words: value
                 .get("words")

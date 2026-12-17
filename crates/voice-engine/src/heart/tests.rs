@@ -6,7 +6,6 @@ mod bounds;
 mod capped;
 mod listen;
 mod real;
-mod runaway;
 mod speak;
 pub(crate) mod stage;
 mod switch;

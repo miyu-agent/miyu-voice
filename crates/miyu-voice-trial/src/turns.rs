@@ -2,9 +2,9 @@
 //! 工具回来了、这一轮结束了。
 //!
 //! 核心的一轮（`turn`，值是那一轮 `turn.started` 的序号）和引擎的一轮（`round`）对上的办法：开始一轮、并进以前先登记
-//! 「等哪几行开的轮」（[`Turns::expect`]），核心推来 `turn.started` 时照它的 `triggers` 认是哪一轮；只有事实、没有行的
-//! 轮（`turn.started` 只带 `trigger`）认最早登记的那一个（[`Turns::expect_facts`]）。核心的 `turn.started` 可能比
-//! `session.respond` 的回应先到，所以登记在调用以前。
+//! 「等哪几行开的轮」（[`Turns::expect`]），核心推来 `turn.started` 时照它的 `triggers` 认是哪一轮。核心的 `turn.started` 可能比
+//! `session.respond` 的回应先到，所以登记在调用以前。只有事实、没有行的轮（`turn.started` 只带 `trigger`）这里不认：它和别人
+//! 开的一轮（一句不旁听的话开的）长得一样（施工 LV-43 探针第 4 条），由调用者照开轮回应的 `events` 认了再 [`Turns::adopt`]。
 //!
 //! 并进来得晚的：模型那一步已经在出字（`message.assistant` 的 `seen` 比 `turn.joined` 的序号小），核心先把这一轮结束，
 //! 再另开一轮回并进来的那几行（`turn.started` 的 `trigger` 是 `turn.joined` 的序号；2026-12-15 在装好的 2026.12.1 上试出来的）。
@@ -49,8 +49,6 @@ pub struct Sent {
 enum Expect {
     /// 由这几行（`message.user` 的序号）开的。
     Lines(Vec<u64>),
-    /// 只有事实。
-    Facts,
 }
 
 #[derive(Debug)]
@@ -107,15 +105,6 @@ impl Turns {
         });
     }
 
-    /// 引擎开始了一轮，没有行可回，只有事实。
-    pub fn expect_facts(&mut self, round: u64) {
-        self.push(Pending {
-            round,
-            expect: Expect::Facts,
-            fresh: true,
-        });
-    }
-
     /// `session.respond` 被拒了：登记的不等了。
     pub fn forget(&mut self, round: u64) {
         self.pending.retain(|pending| pending.round != round);
@@ -165,7 +154,6 @@ impl Turns {
                     .unwrap_or_default();
                 self.pending.retain(|pending| match &pending.expect {
                     Expect::Lines(seqs) => !seqs.iter().any(|seq| triggers.contains(seq)),
-                    Expect::Facts => true,
                 });
                 if let (Some(seq), Some(running)) = (event["seq"].as_u64(), self.running_mut(turn))
                 {
@@ -195,12 +183,6 @@ impl Turns {
                 let round = self.joined[at].1;
                 self.joined.remove(at);
                 (round, false)
-            } else if let Some(at) = self.pending.iter().position(|p| p.expect == Expect::Facts) {
-                let pending = self.pending.remove(at);
-                match pending {
-                    Some(pending) => (pending.round, pending.fresh),
-                    None => return Vec::new(),
-                }
             } else {
                 return Vec::new();
             }
@@ -210,7 +192,6 @@ impl Turns {
                 .iter()
                 .position(|pending| match &pending.expect {
                     Expect::Lines(seqs) => seqs.iter().any(|seq| triggers.contains(seq)),
-                    Expect::Facts => false,
                 });
             match matched.and_then(|at| self.pending.remove(at)) {
                 Some(pending) => (pending.round, pending.fresh),
@@ -310,16 +291,17 @@ impl Turns {
 
     /// 核心的轮 `turn` 是不是跟着的（对上了登记、或者 [`Turns::adopt`] 收下的）。宿主的「在写的回答」用它认出主线上不是宿主
     /// 开的轮（施工 LV-37）。
-    // 只有在写的回答（施工 LV-37）用，D 步接上以后去掉 `allow`。
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn running(&self, turn: u64) -> bool {
         self.running.iter().any(|running| running.turn == turn)
     }
 
+    /// 核心的轮 `turn` 跟着的是哪一轮（调用者给的编号；施工 LV-43：宿主照它找这一批工具是哪件活的）。
+    pub fn round_for(&self, turn: u64) -> Option<u64> {
+        self.round_of(turn)
+    }
+
     /// 收下一个不是宿主登记过的核心的轮（主线上别人开的，施工 LV-37）：之后它的事件照样换成头脑的事件，`round` 是调用者给的。
     /// 已经跟着的不变。
-    // 只有在写的回答（施工 LV-37）用，D 步接上以后去掉 `allow`。
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn adopt(&mut self, turn: u64, round: u64) {
         if self.running(turn) {
             return;

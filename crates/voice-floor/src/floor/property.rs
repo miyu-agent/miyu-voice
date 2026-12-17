@@ -181,9 +181,11 @@ impl World {
 
     /// 一条文字或者一个后续（施工 LV-36），连同宿主那一头怎么对待它。
     fn text(&mut self, at: u64) {
-        let kind = match self.range(0, 9) {
+        let kind = match self.range(0, 10) {
             0..=5 => Kind::Plain,
             6..=7 => Kind::Named,
+            // 施工 LV-43：主人的单位（宿主照后续建；这里文字、后续两种都造，场控一样对待）。
+            10 => Kind::Owner,
             _ => Kind::Paid {
                 words: vec!["阿青".to_string()],
             },
@@ -420,7 +422,7 @@ fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
         assert!(problems.is_empty(), "seed {seed}: {problems:?}");
         let held = world.floor.held();
         assert_eq!(
-            (held.paid, held.texts),
+            (held.paid, held.texts, held.owners),
             queues.lengths(),
             "seed {seed}: 场控里留着的单位和照规则另记的不一样多"
         );

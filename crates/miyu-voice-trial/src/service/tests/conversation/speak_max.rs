@@ -48,7 +48,7 @@ fn speak_max_is_checked_handed_with_the_switch_and_reported() {
     assert_eq!(open(Some(json!(5_000)))["plugins"], json!(["voice-trial"]));
     assert_eq!(status(), 5_000);
     assert!(
-        last_switch().contains("Switch { plain_after: None, speak_max: Some(5000) }"),
+        last_switch().contains("Switch { plain_after: Some(0), speak_max: Some(5000) }"),
         "{}",
         last_switch()
     );
@@ -85,7 +85,7 @@ fn speak_max_is_checked_handed_with_the_switch_and_reported() {
     );
     assert_eq!(off, json!({}));
     assert_eq!(status(), 0);
-    assert!(last_switch().contains("Switch { plain_after: None, speak_max: None }"));
+    assert!(last_switch().contains("Switch { plain_after: Some(0), speak_max: None }"));
     assert_eq!(*scenes.lock().unwrap(), 6);
     desk.join().unwrap();
 }

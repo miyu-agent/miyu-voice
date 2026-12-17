@@ -51,7 +51,7 @@ fn captions(stage: &Stage) -> Vec<Entry> {
 #[test]
 fn a_written_line_is_booked_under_its_sender_and_starts_a_plain_round() {
     let mut stage = Stage::new(named_config());
-    stage.at(1_000, written("T5", "样本观众", "今天玩什么", Kind::Plain));
+    stage.post(1_000, written("T5", "样本观众", "今天玩什么", Kind::Plain));
     assert_eq!(stage.heart.speaker_of("T5").as_deref(), Some("样本观众"));
     assert_eq!(stage.heart.held().whom.0, 1);
     stage.advance(20_000);
@@ -63,7 +63,7 @@ fn a_written_line_is_booked_under_its_sender_and_starts_a_plain_round() {
 fn a_paid_line_keeps_its_words_and_a_reply_without_them_is_followed_up() {
     let mut stage = Stage::new(named_config());
     let words = vec!["样本观众".to_string()];
-    stage.at(
+    stage.post(
         1_000,
         written("T7", "样本观众", "加油", Kind::Paid { words }),
     );
@@ -93,7 +93,7 @@ fn a_paid_line_keeps_its_words_and_a_reply_without_them_is_followed_up() {
 #[test]
 fn reading_a_written_line_aloud_is_said_to_the_post() {
     let mut stage = Stage::new(named_config());
-    stage.at(
+    stage.post(
         1_000,
         written("T3", "样本观众", "这游戏叫什么", Kind::Plain),
     );

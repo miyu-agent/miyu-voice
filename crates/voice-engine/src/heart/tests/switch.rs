@@ -60,7 +60,7 @@ fn a_switch_forgets_the_switch_the_reply_window_and_the_texts_but_not_the_voices
         stage.think(1_400, Thought::Ended { round });
         stage.synth_all(1_500, 1_000);
         stage.advance(3_000);
-        stage.at(
+        stage.post(
             3_100,
             Msg::Written(Written {
                 id: "T1".to_string(),
@@ -139,7 +139,7 @@ fn a_switch_hands_its_plain_after_to_the_floor() {
                 speak_max: None,
             }),
         );
-        stage.at(
+        stage.post(
             100,
             Msg::Written(Written {
                 id: "T1".to_string(),
@@ -169,7 +169,7 @@ fn a_switch_hands_its_plain_after_to_the_floor() {
             };
             stage.at(end + 1_000, Msg::Control(switch));
         }
-        stage.at(
+        stage.post(
             end + 5_000,
             Msg::Written(Written {
                 id: "T2".to_string(),

@@ -157,20 +157,24 @@ fn a_merge_the_model_saw_or_an_interruption_ends_the_round() {
 }
 
 #[test]
-fn a_facts_only_turn_is_the_registered_one() {
+fn a_facts_only_turn_is_left_to_the_caller() {
+    // 施工 LV-43（探针第 4 条）：只带 `trigger` 的一轮和别人开的一轮长得一样，这里不认（原来认最早登记的那一个）；调用者照开轮
+    // 回应的 `events` 认了再 `adopt`，之后的事件照常换。
     let mut turns = following();
-    turns.expect_facts(3);
+    assert!(feed(&mut turns, &[started(38, json!({"trigger": 37}))]).is_empty());
+    assert!(!turns.running(38));
+    turns.adopt(38, 3);
     let got = feed(
         &mut turns,
-        &[
-            started(38, json!({"trigger": 37})),
-            ev("turn.ended", Some(41), 38, json!({"reason": "completed"})),
-        ],
+        &[ev(
+            "turn.ended",
+            Some(41),
+            38,
+            json!({"reason": "completed"}),
+        )],
     );
-    assert_eq!(
-        got,
-        [Thought::Started { round: 3 }, Thought::Ended { round: 3 }]
-    );
+    assert_eq!(got, [Thought::Ended { round: 3 }]);
+    assert_eq!(turns.round_for(38), None, "结束了不再跟着");
 }
 
 /// 没登记的轮（别人开的）、别的会话、登记了又被拒掉的：都不交给引擎。
@@ -208,7 +212,6 @@ fn what_it_keeps_is_bounded() {
     let mut turns = following();
     for n in 0..10_000 {
         turns.expect(n, vec![n], true);
-        turns.expect_facts(n);
         let turn = 100_000 + n;
         feed(
             &mut turns,

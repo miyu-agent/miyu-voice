@@ -52,16 +52,15 @@ impl Floor {
             },
             other => other,
         };
-        let paid = matches!(kind, Kind::Paid { .. });
+        let queue = match kind {
+            Kind::Paid { .. } => &mut self.pending.paid,
+            Kind::Owner => &mut self.pending.owners,
+            Kind::Plain | Kind::Named => &mut self.pending.texts,
+        };
         let unit = Unit {
             id,
             kind,
             ready: None,
-        };
-        let queue = if paid {
-            &mut self.pending.paid
-        } else {
-            &mut self.pending.texts
         };
         if push_capped(queue, unit, POSTS_MAX) {
             note(out, What::Ignore, Why::Odd(Odd::TooMany), 0);
@@ -82,10 +81,14 @@ impl Floor {
     /// 宿主撤掉一个还没开轮的单位。不在队里的只记一笔。
     pub(super) fn withdraw(&mut self, id: &str, out: &mut Vec<Action>) {
         let id = clip(id, ID_MAX);
-        let before = self.pending.paid.len() + self.pending.texts.len();
+        let count = |pending: &super::start::Pending| {
+            pending.paid.len() + pending.texts.len() + pending.owners.len()
+        };
+        let before = count(&self.pending);
         self.pending.paid.retain(|unit| unit.id != id);
         self.pending.texts.retain(|unit| unit.id != id);
-        if self.pending.paid.len() + self.pending.texts.len() == before {
+        self.pending.owners.retain(|unit| unit.id != id);
+        if count(&self.pending) == before {
             note(out, What::Ignore, Why::Odd(Odd::NoUnit), 0);
         }
     }
@@ -94,6 +97,7 @@ impl Floor {
     pub(super) fn clear_units(&mut self) {
         self.pending.paid.clear();
         self.pending.texts.clear();
+        self.pending.owners.clear();
         self.pending.owed.clear();
     }
 
@@ -102,6 +106,7 @@ impl Floor {
             .paid
             .iter_mut()
             .chain(self.pending.texts.iter_mut())
+            .chain(self.pending.owners.iter_mut())
             .find(|unit| unit.id == id)
     }
 }

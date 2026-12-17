@@ -14,7 +14,7 @@ fn written(stage: &mut Stage, at: u64, id: &str, kind: Kind) {
         text: "随便".to_string(),
         kind,
     };
-    stage.at(at, Msg::Written(written));
+    stage.post(at, Msg::Written(written));
 }
 
 /// 一条普通文字引起第一轮；付费的文字在它进行当中写进来；第一轮说 `first`，之后每一轮都说「好的。」。交回开始过的轮的原因。

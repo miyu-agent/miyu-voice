@@ -1,8 +1,10 @@
 //! 在写的回答的测试（施工 LV-37）：每一行状态机的转移至少一条（施工单「结果」里对上）。这里是共用的造事件的小函数和几条
 //! 小的；分派、支线、让出场、到头、让它停、外来的轮各在 `tests/` 下一个文件。
 
+mod claim;
 mod dispatch;
 mod foreign;
+mod interleave;
 mod lanes;
 mod over;
 mod stop;
@@ -76,6 +78,11 @@ pub(super) fn started(turn: u64, triggers: &[u64]) -> Value {
         body["trigger"] = json!(first);
     }
     json!({"kind": "turn.started", "seq": turn, "turn": turn, "body": body})
+}
+
+/// 只带事实（或者一句不旁听的话）开的一轮：只有 `trigger`，没有 `triggers`（探针第 4 条）。
+pub(super) fn started_by(turn: u64, trigger: u64) -> Value {
+    json!({"kind": "turn.started", "seq": turn, "turn": turn, "body": {"trigger": trigger}})
 }
 
 /// 这一轮出了一段正文（每次都是一个新的正文块）。

@@ -333,3 +333,44 @@ fn a_named_head_does_not_wait_for_plain_after_but_a_plain_one_does() {
     assert_eq!(run(Kind::Named), 1_300);
     assert_eq!(run(Kind::Plain), 5_200);
 }
+
+#[test]
+fn an_owner_unit_goes_before_texts_and_thanks_without_waiting_for_the_voice_to_settle() {
+    let mut stage = Stage::new(14).player().backend(200, 1_000, 1);
+    // 主人的一轮占着场时，文字、付费、主人的单位都好了。
+    stage.at(0, to_ai("l1", 0));
+    stage.post(100, written("t1", Kind::Named));
+    stage.post(100, paid("m1", &[]));
+    stage.at(200, follow("M9", Kind::Owner));
+    stage.at(200, ready("M9"));
+    stage.until(60_000);
+    assert_eq!(lines(&stage)[..4], ["l1", "M9", "m1", "t1"]);
+    let owner = starts(&stage)[1].clone();
+    assert_eq!(owner.1, Reason::Owner);
+    // 人声刚结束 200 毫秒也开（文字单位要等 1500 毫秒）。
+    let mut stage = Stage::new(14).player().backend(200, 1_000, 1);
+    stage.at(0, Event::Onset { at: 0 });
+    stage.at(1_000, Event::Quiet { at: 1_000 });
+    stage.at(1_200, follow("M9", Kind::Owner));
+    stage.at(1_200, ready("M9"));
+    assert_eq!(
+        starts(&stage),
+        [(1_200, Reason::Owner, vec!["M9".to_string()])]
+    );
+    // 这一轮照「回应说话的人」：第一句离人声结束 200～600 毫秒。
+    stage.until(10_000);
+    let play = stage.plays()[0].0;
+    assert!((1_200..=1_600).contains(&play), "{play}");
+}
+
+#[test]
+fn hush_clears_the_owner_units_too() {
+    let mut stage = Stage::new(15).player().backend(200, 3_000, 1);
+    stage.at(0, to_ai("l1", 0));
+    stage.at(100, follow("M9", Kind::Owner));
+    stage.at(1_000, Event::Hush);
+    assert_eq!(stage.floor.held().owners, 0);
+    stage.at(1_100, ready("M9"));
+    stage.until(60_000);
+    assert_eq!(lines(&stage), ["l1"]);
+}

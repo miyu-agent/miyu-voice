@@ -36,7 +36,7 @@ fn written(stage: &mut Stage, at: u64, id: &str, kind: Kind) {
         text: "随便".to_string(),
         kind,
     };
-    stage.at(at, Msg::Written(written));
+    stage.post(at, Msg::Written(written));
 }
 
 fn synthesized(stage: &Stage) -> Vec<String> {

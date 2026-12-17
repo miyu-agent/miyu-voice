@@ -28,7 +28,14 @@ fn on_lane() -> Writing {
             pairs: vec![(25, 102)],
         },
     );
-    writing.handle(5, In::Responded { job: 2, ok: true });
+    writing.handle(
+        5,
+        In::Responded {
+            job: 2,
+            ok: true,
+            events: Vec::new(),
+        },
+    );
     event(&mut writing, 6, "lane2", started(103, &[102]));
     say(&mut writing, 7, "lane2", 103, "你好。再见");
     bind(&mut writing, 8, "T25");
@@ -39,7 +46,14 @@ fn on_lane() -> Writing {
 fn on_main() -> Writing {
     let mut writing = writing();
     post(&mut writing, 0, 10, Class::Plain);
-    writing.handle(1, In::Responded { job: 1, ok: true });
+    writing.handle(
+        1,
+        In::Responded {
+            job: 1,
+            ok: true,
+            events: Vec::new(),
+        },
+    );
     event(&mut writing, 2, MAIN, started(20, &[10]));
     say(&mut writing, 3, MAIN, 20, "你好。再见");
     bind(&mut writing, 4, "T10");

@@ -2,21 +2,107 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LockResult, Mutex, MutexGuard};
 use std::time::Duration;
 
 use miyu_ext::{Core, Extension, FakeCore};
 use serde_json::{Map, Value, json};
-use voice_engine::{Brain, Heard, Line, Thought};
-use voice_floor::{Mode, Previous, Reason, Situation, Start, To};
+use voice_engine::{Brain, Clip, Line, Thought};
+use voice_floor::{Kind, Mode, Previous, Reason, Situation, Start, To};
 use voice_hear::Confidence;
 
 use super::{Desk, Shared, TalkBrain, Work};
+use crate::engine::EngineSide;
 use crate::journal::Journal;
+use crate::writing::{Class, In, Text};
 
 mod direct;
+mod lines;
 mod people;
+mod rounds;
 mod scene;
+
+/// 记下交给引擎的：头脑的事件一份，别的（报好、撤掉、建后续、语音）写成一行字另一份。
+#[derive(Default)]
+pub(super) struct Recorder {
+    thoughts: Mutex<Vec<Thought>>,
+    pub(super) others: Mutex<Vec<String>>,
+}
+
+impl Recorder {
+    /// 记下的头脑事件（写法同 `Mutex::lock`，测试里 `.lock().unwrap()`）。
+    pub(super) fn lock(&self) -> LockResult<MutexGuard<'_, Vec<Thought>>> {
+        self.thoughts.lock()
+    }
+}
+
+impl EngineSide for Arc<Recorder> {
+    fn think(&self, thought: Thought) {
+        self.thoughts.lock().unwrap().push(thought);
+    }
+
+    fn ready(&self, id: &str) {
+        self.others.lock().unwrap().push(format!("ready {id}"));
+    }
+
+    fn withdraw(&self, id: &str) {
+        self.others.lock().unwrap().push(format!("withdraw {id}"));
+    }
+
+    fn follow(&self, id: &str, kind: Kind) {
+        self.others
+            .lock()
+            .unwrap()
+            .push(format!("follow {id} {kind:?}"));
+    }
+
+    fn voice(&self, round: u64, text: String, _: Clip) {
+        self.others
+            .lock()
+            .unwrap()
+            .push(format!("voice {round} {text}"));
+    }
+}
+
+/// 核心推来一条事件（测试里自己推）：交给在写的回答，交回的调核心的事照先后做掉。
+pub(super) fn push(desk: &mut Desk, shared: &Shared, session: &str, event: Value) {
+    let todos = shared.input(
+        crate::desk::now_ms(),
+        In::Event {
+            session: session.to_string(),
+            event,
+        },
+    );
+    for todo in todos {
+        desk.handle(Work::Core(todo));
+    }
+}
+
+/// 直播包交来一条文字（`conversation.write` 那一路）：行号对上，交给在写的回答，交回的调核心的事照先后做掉。
+pub(super) fn post(desk: &mut Desk, shared: &Shared, seq: u64, class: Class) {
+    desk.handle(Work::Text {
+        id: format!("T{seq}"),
+        seq,
+        from: "样本观众".to_string(),
+        words: vec!["样本观众".to_string()],
+    });
+    let text = Text {
+        seq,
+        class,
+        content: format!("第{seq}条"),
+        name: "样本观众".to_string(),
+        external: Some(format!("live:u{seq}")),
+        msg: Some(format!("m{seq}")),
+    };
+    let todos = {
+        let mut writing = shared.writing.lock().unwrap();
+        let out = writing.text(crate::desk::now_ms(), text).unwrap();
+        shared.apply(out)
+    };
+    for todo in todos {
+        desk.handle(Work::Core(todo));
+    }
+}
 
 /// 一个假核心和连着它的 `Core`：`venue.session` 先交 `s1`，`session.send` 交递增的序号（从 10 起）。
 fn rig() -> (FakeCore, Core, Arc<AtomicU64>) {
@@ -45,18 +131,24 @@ fn rig() -> (FakeCore, Core, Arc<AtomicU64>) {
     core.answer("session.interrupt", |_| {
         Err(json!({"code": -32010, "message": "no", "data": {"reason": "not_running"}}))
     });
+    // 施工 LV-43：分叉（分叉点放得很大，回的行都是继承来的、不用抄）、记回主线、删支线、退订。
+    let lanes = AtomicU64::new(0);
+    core.answer("session.fork", move |_| {
+        let n = lanes.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(json!({"session": format!("lane{n}"), "upto": 1000}))
+    });
+    core.answer("events.append", |_| Ok(json!({"seq": 1})));
+    core.answer("session.delete", |_| Ok(json!({})));
+    core.answer("unsubscribe", |_| Ok(json!({})));
     (core, client, opened)
 }
 
-/// 起一个会话那一层，主人是「阿青」，头脑的事件记进交回的列表。
-fn desk(core: &Core) -> (Desk, Arc<Shared>, Arc<Mutex<Vec<Thought>>>) {
+/// 起一个会话那一层，主人是「阿青」，交给引擎的记下来。
+fn desk(core: &Core) -> (Desk, Arc<Shared>, Arc<Recorder>) {
     let shared = Arc::new(Shared::default());
     *shared.owners.lock().unwrap() = vec!["阿青".to_string()];
-    let thoughts = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&thoughts);
-    let _ = shared
-        .sink
-        .set(Box::new(move |thought| sink.lock().unwrap().push(thought)));
+    let thoughts = Arc::new(Recorder::default());
+    let _ = shared.engine.set(Box::new(Arc::clone(&thoughts)));
     let journal = Arc::new(Journal::new(None));
     let desk = Desk::new(
         core.clone(),
@@ -114,7 +206,11 @@ fn lines_are_recorded_before_the_round_that_answers_them() {
     let (core, client, _) = rig();
     let (mut desk, shared, _) = desk(&client);
     let (work, queue) = sync_channel(16);
-    let mut brain = TalkBrain::new(work, Arc::new(Journal::new(None)));
+    let mut brain = TalkBrain::new(
+        work,
+        Arc::new(Journal::new(None)),
+        Arc::new(Shared::default()),
+    );
     let first = brain.record(&line("阿青", "三点开会。"));
     let second = brain.record(&line("#2", "我也去。"));
     assert_eq!((first.as_str(), second.as_str()), ("L1", "L2"));
@@ -236,88 +332,12 @@ fn a_deleted_session_is_opened_again_and_the_line_resent() {
     assert_eq!(subscribed, 2);
 }
 
-/// 打断：先 `session.interrupt`（排着的留着），已经结束了的照样记听到了哪里；没说出来的记一笔。开始一轮被拒的，
-/// 告诉引擎这一轮结束了。
-#[test]
-fn interruptions_notes_and_refusals() {
-    let (core, client, _) = rig();
-    let (mut desk, _, thoughts) = desk(&client);
-    desk.handle(Work::Open);
-    core.answer("session.respond", |_| {
-        Err(json!({"code": -32010, "message": "x", "data": {"reason": "already_answered"}}))
-    });
-    desk.handle(Work::Interrupt {
-        round: 2,
-        heard: Heard {
-            done: vec!["第一句。".to_string()],
-            cut: Some("第二".to_string()),
-        },
-    });
-    desk.handle(Work::Unsaid {
-        round: 2,
-        texts: vec!["第三句。".to_string()],
-    });
-    desk.handle(Work::Record {
-        id: "L1".to_string(),
-        line: line("阿青", "嗯。"),
-    });
-    desk.handle(Work::Start(start(3, Reason::Addressed, &["L1"])));
-    let got = calls(&core);
-    let after_open: Vec<(String, Value)> = got.into_iter().skip(4).collect();
-    assert_eq!(after_open[0].0, "session.interrupt");
-    assert_eq!(after_open[0].1, json!({"session": "s1", "queued": "keep"}));
-    assert_eq!(after_open[1].0, "session.note");
-    assert_eq!(
-        after_open[1].1["facts"][0]["text"],
-        "The person cut in while you were speaking. They heard your reply up to: \u{201c}第一句。第二\u{201d} The rest was not read aloud."
-    );
-    assert_eq!(after_open[2].0, "session.note");
-    assert_eq!(
-        after_open[2].1["facts"][0]["text"],
-        "These sentences were prepared but not spoken: \u{201c}第三句。\u{201d}"
-    );
-    // 回的是主人对它说的一行：先告诉引擎这一轮是主人直接说的（施工 LV-19），开始被拒以后告诉引擎结束了。
-    assert_eq!(
-        *thoughts.lock().unwrap(),
-        [Thought::Direct { round: 3 }, Thought::Ended { round: 3 }]
-    );
-}
-
-/// 施工 LV-19：收住一轮调 `session.interrupt`（排着的留着、记在开始它的会话里），不往会话里记任何话；头脑把它排给做事的一头。
-#[test]
-fn a_cancel_interrupts_without_noting_anything() {
-    let (core, client, _) = rig();
-    let (mut desk, _, _) = desk(&client);
-    desk.handle(Work::Open);
-    desk.handle(Work::Text {
-        id: "T40".to_string(),
-        seq: 40,
-        from: "样本观众".to_string(),
-        words: Vec::new(),
-    });
-    desk.handle(Work::Start(start(1, Reason::Plain, &["T40"])));
-    let before = calls(&core).len();
-    desk.handle(Work::Cancel { round: 1 });
-    let after: Vec<(String, Value)> = calls(&core).into_iter().skip(before).collect();
-    assert_eq!(
-        after,
-        [(
-            "session.interrupt".to_string(),
-            json!({"session": "s1", "queued": "keep"})
-        )]
-    );
-    let (work, queue) = sync_channel(4);
-    let mut brain = TalkBrain::new(work, Arc::new(Journal::new(None)));
-    brain.cancel(7);
-    assert!(matches!(queue.try_recv(), Ok(Work::Cancel { round: 7 })));
-}
-
 /// 排着的满了：头脑照样马上回，丢掉的记一笔，不卡住引擎。
 #[test]
 fn a_full_queue_drops_instead_of_blocking() {
     let (work, _queue) = sync_channel(2);
     let journal = Arc::new(Journal::new(None));
-    let mut brain = TalkBrain::new(work, Arc::clone(&journal));
+    let mut brain = TalkBrain::new(work, Arc::clone(&journal), Arc::new(Shared::default()));
     for _ in 0..10 {
         brain.record(&line("阿青", "嗯。"));
     }

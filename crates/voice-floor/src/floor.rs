@@ -182,6 +182,8 @@ pub struct Held {
     pub paid: usize,
     /// 队里的点名和普通单位（好没好都算，施工 LV-36）。
     pub texts: usize,
+    /// 队里的主人的单位（好没好都算，施工 LV-43）。
+    pub owners: usize,
     /// 等这一轮播完再开始的「人对 AI 说的话」。
     pub addressed: usize,
     /// 要补上名字的付费文字。

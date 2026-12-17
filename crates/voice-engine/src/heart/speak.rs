@@ -8,7 +8,6 @@ use std::collections::VecDeque;
 use voice_floor::{Event, Reason, Sentence, Start};
 
 use super::play::{Fate, Given};
-use super::runaway::Gate;
 use super::{Heart, Job, push_capped};
 use crate::aside;
 use crate::split::Splitter;
@@ -30,8 +29,6 @@ pub(super) struct Speech {
     pub(super) to: Option<String>,
     /// 这一轮交给场控了几句（施工 LV-9：结束时一句都没交的记成「它选择不说」）。
     pub(super) given: u64,
-    /// 光调工具、不说话的闸（施工 LV-19）。
-    pub(super) gate: Gate,
 }
 
 /// 流水线上的一件。
@@ -85,7 +82,6 @@ impl Heart {
             ended: false,
             to,
             given: 0,
-            gate: Gate::default(),
         });
         self.brain.start(start);
     }
@@ -111,17 +107,11 @@ impl Heart {
                 // 开始用工具以前的半句先交出去，用工具的时候不让它悬着。
                 let rest = speech.splitter.finish();
                 self.sentences(round, rest);
-                if !self.tool_started(round) {
-                    self.mark(Event::ToolStarted { round });
-                }
+                self.mark(Event::ToolStarted { round });
             }
-            Thought::ToolReturned { .. } => {
-                speech.gate.returned();
-                self.mark(Event::ToolReturned { round });
-            }
+            Thought::ToolReturned { .. } => self.mark(Event::ToolReturned { round }),
             Thought::Direct { .. } => {
-                // 主人直接说的轮：光调工具不收住（施工 LV-19），也不受一轮最多说多久的闸管（施工 LV-23，场控那边）。
-                speech.gate.direct = true;
+                // 主人直接说的轮：不受一轮最多说多久的闸管（施工 LV-23，场控那边）。
                 self.feed_floor(Event::Direct { round });
             }
             Thought::Ended { .. } => {
@@ -172,7 +162,6 @@ impl Heart {
             let id = self.next_sentence;
             // 念之前的禁词（施工 LV-14）：原文和念的字，任何一个带了就不合成。
             let banned = self.banned.hit(&text).or_else(|| self.banned.hit(&said));
-            speech.gate.spoke();
             speech.items.push_back(Item::Sentence(Pending {
                 id,
                 text,
@@ -221,7 +210,6 @@ impl Heart {
         let id = self.next_sentence;
         // 朗读工具交来的那一句，文字带了禁词也不播（施工 LV-14）。
         let banned = self.banned.hit(&text);
-        speech.gate.spoke();
         speech.items.push_back(Item::Sentence(Pending {
             id,
             text: text.clone(),

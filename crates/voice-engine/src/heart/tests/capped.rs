@@ -24,7 +24,7 @@ fn plain_round(speak_max: Option<u64>) -> (Stage, u64) {
         text: "随便".to_string(),
         kind: Kind::Plain,
     };
-    stage.at(1_000, Msg::Written(written));
+    stage.post(1_000, Msg::Written(written));
     let round = stage.round();
     stage.think(1_100, Thought::Started { round });
     (stage, round)
@@ -211,7 +211,7 @@ fn a_capped_round_is_not_silent_and_the_next_plain_text_starts_a_round() {
         text: "第二条".to_string(),
         kind: Kind::Plain,
     };
-    stage.at(31_000, Msg::Written(written));
+    stage.post(31_000, Msg::Written(written));
     assert_eq!(stage.round(), round + 1);
     let doubled =
         |e: &Entry| matches!(e, Entry::Floor(note) if matches!(note.what, What::Double(..)));

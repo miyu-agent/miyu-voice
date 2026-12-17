@@ -1,6 +1,7 @@
 //! 给场景的调用方推字幕用的事件（施工 LV-9 第二节「调用的一方提供方法 `event`」）：引擎的记录里挑出几种（听到并记下的一句、
-//! AI 的一句开始播、这一句播完或者被停、一轮的开始和结束，LV-14 加了带禁词没念的一句，LV-19 加了收住的一轮，LV-23 加了说够了
-//! 的一轮），换成 `{"kind", …, "at"}`，经一条有上限的队列（[`QUEUE_MAX`]，
+//! AI 的一句开始播、这一句播完或者被停、一轮的开始和结束，LV-14 加了带禁词没念的一句，LV-23 加了说够了的一轮；LV-43 的 `round`
+//! 带这一轮回的是哪几条文字（`seqs`），另加没回成的一条 `dropped`，LV-19 的 `runaway` 拿掉了），换成 `{"kind", …, "at"}`，经一条
+//! 有上限的队列（[`QUEUE_MAX`]，
 //! 满了丢最旧的）在单独的线程上 `bus.call` 到场景的 `notify` 名字的 `event` 方法，一次最多带 [`BATCH_MAX`] 条。尽力而为：
 //! 对方出错、超时只记一笔，引擎的心脏只往队列里放，不等。没有场景、场景没给 `notify` 的时候不推。
 
@@ -15,6 +16,7 @@ use voice_floor::To;
 
 use crate::desk::Shared;
 use crate::journal::Journal;
+use crate::writing::Why;
 
 /// 排着推的事件最多几条。
 pub const QUEUE_MAX: usize = 256;
@@ -59,10 +61,6 @@ pub fn event(entry: &Entry, at: u64) -> Option<Value> {
         }
         // 带了禁词没念的一句（施工 LV-14）：不带字。
         Entry::Withheld { round, id, .. } => json!({"kind": "withheld", "round": round, "id": id}),
-        // 光调工具、一直不说话，收住了（施工 LV-19）：接着是这一轮的 `round interrupted`。
-        Entry::Runaway { round, steps } => {
-            json!({"kind": "runaway", "round": round, "steps": steps})
-        }
         // 说到了场景定的一轮最多说多久，收住了（施工 LV-23）：接着是这一轮的 `round interrupted`。
         Entry::Capped {
             round,
@@ -112,8 +110,20 @@ impl Notifier {
         }
     }
 
-    /// 收引擎的一条记录：有场景、场景给了 `notify`、是那几种的，排上。不等。
+    /// 收引擎的一条记录：有场景、场景给了 `notify`、是那几种的，排上。不等。`round` 事件带上这一轮回的是哪几条文字（`seqs`，
+    /// 施工 LV-43）。
     pub fn entry(&self, entry: &Entry, at: u64) {
+        let Some(mut event) = event(entry, at) else {
+            return;
+        };
+        if let Entry::Round { round, .. } = entry {
+            event["seqs"] = json!(self.shared.seqs_of(*round));
+        }
+        self.push(event);
+    }
+
+    /// 排上一条事件（没有 `at` 的补上现在）：有场景、场景给了 `notify` 的才排。不等。`dropped`（施工 LV-43）经它推。
+    pub fn push(&self, mut event: Value) {
         let target = self
             .shared
             .scene
@@ -121,9 +131,12 @@ impl Notifier {
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .and_then(|scene| scene.notify.clone());
-        let (Some(target), Some(event)) = (target, event(entry, at)) else {
+        let Some(target) = target else {
             return;
         };
+        if event.get("at").is_none() {
+            event["at"] = crate::desk::now_ms().into();
+        }
         let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         while queue.items.len() >= QUEUE_MAX {
             queue.items.pop_front();
@@ -172,6 +185,19 @@ impl Notifier {
                 );
             }
         }
+    }
+}
+
+/// `dropped` 的 `why`（施工 LV-43）。
+#[must_use]
+pub fn why(why: Why) -> &'static str {
+    match why {
+        Why::Silent => "silent",
+        Why::Failed => "failed",
+        Why::Runaway => "runaway",
+        Why::Timeout => "timeout",
+        Why::Stopped => "stopped",
+        Why::Switched => "switched",
     }
 }
 

@@ -229,6 +229,17 @@ impl Stage {
         self.deliver(at, msg);
     }
 
+    /// 走到 `at`，交一条文字（`Msg::Written`）并马上报好（`Msg::Ready`，同一个编号）：宿主那一头已经写出了第一句（施工
+    /// LV-43 起引擎不再替宿主报好）。
+    pub(crate) fn post(&mut self, at: u64, msg: Msg) {
+        let id = match &msg {
+            Msg::Written(written) => written.id.clone(),
+            _ => String::new(),
+        };
+        self.at(at, msg);
+        self.deliver(at, Msg::Ready { id });
+    }
+
     /// 走到 `until`。
     pub(crate) fn advance(&mut self, until: u64) {
         for _ in 0..100_000 {

@@ -18,6 +18,7 @@ use crate::desk::{Scene, Work};
 use crate::service::Service;
 use crate::settings::Settings;
 
+mod busy;
 mod plain_after;
 mod speak_max;
 
@@ -111,6 +112,7 @@ fn rig() -> Rig {
     })
     .unwrap();
     let (sender, work) = sync_channel(16);
+    let _ = service.shared.work.set(sender.clone());
     let _ = service.work.set(sender);
     let _ = service.handle.set(engine.handle());
     Rig {
@@ -178,7 +180,8 @@ fn the_methods_wait_for_the_engine_and_check_their_params() {
     let status = call(&core, "conversation.status", &json!({}), None);
     assert_eq!(
         status,
-        json!({"scene": null, "address": false, "people": [], "names": [], "banned": 0, "plain_after_ms": 4000, "speak_max_ms": 0})
+        json!({"scene": null, "address": false, "people": [], "names": [], "banned": 0, "plain_after_ms": 0,
+               "speak_max_ms": 0, "units": 0, "writing": 0})
     );
 }
 
@@ -338,17 +341,11 @@ fn a_write_from_the_opener_books_the_line_then_reaches_the_engine() {
             if id == "T40" && from == "样本观众" && words == &["样本观众".to_string()]),
         "{booked:?}"
     );
-    let mut started = Vec::new();
-    for _ in 0..150 {
-        started = rig.starts.lock().unwrap().clone();
-        if !started.is_empty() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(started.len(), 1);
-    assert_eq!(started[0].reason, Reason::Paid);
-    assert_eq!(started[0].lines, ["T40"]);
+    // 施工 LV-43：交给在写的回答（这里还没有主线，开轮的事留着）；引擎只建单位、不自己报好，所以场控不开轮。
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(rig.starts.lock().unwrap().is_empty());
+    assert_eq!(rig.service.shared.writing.lock().unwrap().unfinished(), 1);
+    let _ = Reason::Paid;
 }
 
 /// 施工 LV-14：`banned` 照总线约定查（不是数组、多于 2000 个、一个词多于 64 个字、不是字符串的回 `bad_params`）；切成了交给

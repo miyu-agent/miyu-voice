@@ -346,11 +346,17 @@ fn the_paid_20_second_cap_overrides_a_hot_chat_but_not_the_settle_time() {
 
 #[test]
 fn text_rounds_start_at_once_when_there_never_was_a_voice() {
-    for kind in [Kind::Plain, Kind::Named, Kind::Paid { words: Vec::new() }] {
+    for kind in [
+        Kind::Plain,
+        Kind::Named,
+        Kind::Paid { words: Vec::new() },
+        Kind::Owner,
+    ] {
         let reason = match kind {
             Kind::Plain => Reason::Plain,
             Kind::Named => Reason::Named,
             Kind::Paid { .. } => Reason::Paid,
+            Kind::Owner => Reason::Owner,
         };
         let mut stage = Stage::new(10).player().backend(200, 1_000, 1);
         stage.post(100, written("t1", kind));
