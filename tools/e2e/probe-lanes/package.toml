@@ -1,0 +1,31 @@
+# 探针（施工 LV-36 第六节）：只给实测用，不发布、不提交。程序是 crates/miyu-voice-trial/examples/probe_lanes.rs 编出来的
+# probe_lanes，装的时候拷成 bin/probe。能力、平台、主人照试用包（package/voice-trial/package.toml）原样抄：它调得通的，试用包也调得通。
+# 步骤文件的路径照环境变量 PROBE_SCRIPT。总线上照试用包提供 conversation（假直播包经它把会话交过来、交文字），回固定的回应。
+
+[package]
+version = "0.1.0"
+miyu = "2026.12.1-rc.1"
+targets = ["linux-x86_64", "macos-aarch64", "windows-x86_64"]
+protocol = [1, 1]
+name = { en = "Lanes probe (tests only)", zh = "支线探针（只给测试用）", ja = "テスト用の分岐プローブ" }
+summary = { en = "Calls core methods from a step file and records the answers", zh = "照步骤文件调核心的方法、记下回应", ja = "手順ファイルどおりにコアのメソッドを呼び、応答を記録します" }
+upstream = "https://github.com/miyu-agent/miyu-voice"
+icon = "radio"
+
+[command]
+name = "probe"
+program = "probe"
+about = { en = "Lanes probe for tests", zh = "测试用的支线探针", ja = "テスト用の分岐プローブ" }
+
+[process]
+args = ["serve"]
+start = "always"
+capabilities = ["audio.record", "audio.play", "packages.call", "act_for_external", "events.read", "sessions.drive", "tools"]
+
+[connection]
+platform = ["talk", "live"]
+owner = "talk:owner"
+
+[export]
+provides = ["conversation"]
+methods = ["conversation.scene", "conversation.write", "conversation.status"]
