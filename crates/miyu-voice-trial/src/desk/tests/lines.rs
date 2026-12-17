@@ -333,6 +333,7 @@ fn a_cleared_main_line_gets_its_notes_again_and_the_scene_hears_of_it() {
     let before = params(&core, "session.note").len();
     desk.handle(Work::Core(crate::writing::Do::Cleared {
         session: "s1".to_string(),
+        why: "auto".to_string(),
     }));
     let notes = params(&core, "session.note");
     assert_eq!(notes.len(), before + 1);
@@ -348,6 +349,6 @@ fn a_cleared_main_line_gets_its_notes_again_and_the_scene_hears_of_it() {
     assert_eq!(last["facts"][0]["text"], crate::words::INTRO);
     assert_eq!(
         *got.lock().unwrap(),
-        [json!({"kind": "cleared", "session": "s1"})]
+        [json!({"kind": "cleared", "session": "s1", "why": "auto"})]
     );
 }

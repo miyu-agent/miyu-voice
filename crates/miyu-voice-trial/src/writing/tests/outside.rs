@@ -1,4 +1,4 @@
-//! 施工 LV-51：主线清空了交 `Cleared`（压缩不交）；一轮被人从外面打断，它那一段跟着停（宿主自己打断的不走这条路）；只有
+//! 施工 LV-51：主线清空、压缩了交 `Cleared`（施工 LV-53 起压缩也交）；一轮被人从外面打断，它那一段跟着停（宿主自己打断的不走这条路）；只有
 //! 人发话开的外来的轮算「主人」，子代理的回报开的照普通的文字单位。
 
 use serde_json::{Value, json};
@@ -31,18 +31,21 @@ fn start(writing: &mut Writing, round: u64, reason: Reason, id: &str) -> Vec<Do>
     )
 }
 
+/// 施工 LV-53：清空、人压缩、自动压缩都交 `Cleared`，带 `trigger` 原样；别的事件不交。
 #[test]
-fn a_clear_asks_for_the_notes_again_and_a_compaction_does_not() {
+fn a_clear_or_any_compaction_asks_for_the_notes_again() {
     let mut writing = writing();
-    assert_eq!(
-        event(&mut writing, 1, MAIN, compacted(30, "clear")),
-        [Do::Cleared {
-            session: MAIN.to_string()
-        }]
-    );
-    for trigger in ["auto", "manual"] {
-        assert!(event(&mut writing, 2, MAIN, compacted(40, trigger)).is_empty());
+    for trigger in ["clear", "manual", "auto"] {
+        assert_eq!(
+            event(&mut writing, 1, MAIN, compacted(30, trigger)),
+            [Do::Cleared {
+                session: MAIN.to_string(),
+                why: trigger.to_string()
+            }]
+        );
     }
+    let other = json!({"kind": "session.meta_changed", "seq": 41, "body": {"title": "直播间"}});
+    assert!(event(&mut writing, 2, MAIN, other).is_empty());
     // 支线上的清空不管（只认主线）。
     assert!(event(&mut writing, 3, "lane9", compacted(50, "clear")).is_empty());
 }

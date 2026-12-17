@@ -14,6 +14,7 @@
 #                                                                 人话）里含这几个字的请求用；不写 match 的照旧给最早来的
 #                                                                 请求（只带 match 的项不会被不含它的请求取走）
 #   "again_delay": 2                                              带 again 的：之后每次接着叫以前等这么久（秒）
+#   "prompt_tokens": 4500                                          施工 LV-53：结尾报的用量里输入算这么多（不写是 10）；用来让下一轮到压缩线
 #   "then": {"chunks": ["…"]}                                     带 again 的：叫完了以后（最后一次工具结果之后）照这一项回字，不写的回空；
 #                                                                 施工 LV-42 起不带 again 也行（叫一次工具，结果回来以后照它回字）
 # 最后一条消息是工具结果（或者工具结果后面只跟着当前情况那一句）的请求不取控制文件，回空的（工具说了结束这一轮的，核心本来就不该再来问；带 again 的照它接着叫）；
@@ -92,11 +93,11 @@ def sse(handler, chunk):
     handler.wfile.flush()
 
 
-def chunk(delta, finish=None):
+def chunk(delta, finish=None, prompt=10):
     out = {"id": "c1", "object": "chat.completion.chunk", "model": "fake",
            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
     if finish:
-        out["usage"] = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        out["usage"] = {"prompt_tokens": prompt, "completion_tokens": 5, "total_tokens": prompt + 5}
     return out
 
 
@@ -149,12 +150,12 @@ class H(http.server.BaseHTTPRequestHandler):
                     "function": {"name": tool, "arguments": json.dumps(behavior.get("args", {}), ensure_ascii=False)}}
             sse(self, chunk({"tool_calls": [call]}))
             time.sleep(float(behavior.get("hold", 0)))
-            sse(self, chunk({}, "tool_calls"))
+            sse(self, chunk({}, "tool_calls", int(behavior.get("prompt_tokens", 10))))
         else:
             for piece in behavior.get("chunks", []) if not behavior.get("silent") else []:
                 sse(self, chunk({"content": piece}))
                 time.sleep(float(behavior.get("pause", 0.1)))
-            sse(self, chunk({}, "stop"))
+            sse(self, chunk({}, "stop", int(behavior.get("prompt_tokens", 10))))
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 

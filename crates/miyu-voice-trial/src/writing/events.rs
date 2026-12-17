@@ -53,7 +53,7 @@ impl Writing {
         self.feed(now, session, event, out);
     }
 
-    /// 主线上的两样（施工 LV-51）：人发话记下序号（外来的轮认「主人」用）；清空了交 `Cleared`（压缩不算）。
+    /// 主线上的两样（施工 LV-51）：人发话记下序号（外来的轮认「主人」用）；清空、压缩了交 `Cleared`（施工 LV-53 起压缩也算）。
     fn main_event(&mut self, session: &str, kind: &str, event: &Value, out: &mut Vec<Do>) {
         if kind == "message.user"
             && typed_by_person(event)
@@ -64,9 +64,14 @@ impl Writing {
                 self.typed.pop_front();
             }
         }
-        if kind == "context.compacted" && event["body"]["trigger"] == "clear" {
+        // 清空、压缩（人压的、自动压的）都补（施工 LV-53）：包记的说明压缩以后只进摘要，核心不原样再注入。
+        if kind == "context.compacted" {
             out.push(Do::Cleared {
                 session: session.to_string(),
+                why: event["body"]["trigger"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
             });
         }
     }
