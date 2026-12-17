@@ -130,7 +130,7 @@ fn text_waits_for_the_voice_to_settle_from_its_real_end() {
     let mut stage = Stage::new(1).player();
     stage.at(300, Event::Onset { at: 0 });
     stage.at(1_600, Event::Quiet { at: 1_000 });
-    stage.at(1_700, written("n1", Kind::Named));
+    stage.post(1_700, written("n1", Kind::Named));
     stage.until(10_000);
     // 1000 + 1500，不是消息到的 1600 + 1500。
     assert_eq!(stage.starts()[0].0, 2_500);
@@ -223,7 +223,7 @@ fn times_that_arrive_out_of_order_never_go_back() {
     stage.at(300, Event::Onset { at: 0 });
     stage.at(1_600, Event::Quiet { at: 1_000 });
     stage.at(1_650, Event::Quiet { at: 200 });
-    stage.at(1_700, written("n1", Kind::Named));
+    stage.post(1_700, written("n1", Kind::Named));
     stage.until(10_000);
     assert_eq!(stage.starts()[0].0, 2_500);
 }

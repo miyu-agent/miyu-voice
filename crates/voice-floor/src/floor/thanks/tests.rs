@@ -1,4 +1,5 @@
-//! 施工单 LV-3 第六节：致谢没带名字会补一轮，带了不补，同一条最多补一次；名字是同音不同字时算说到了。
+//! 施工单 LV-3 第六节：致谢没带名字会补一轮，带了不补，同一条最多补一次；名字是同音不同字时算说到了。施工 LV-36 起只看
+//! 付费单位自己那一轮：别的单位的轮里说到同一个名字不算谢过（原来 LV-21 算）。
 
 use crate::floor::stage::{Stage, paid, written};
 use crate::{Event, Kind, Reason, What, Why};
@@ -14,7 +15,7 @@ fn thank(texts: &[&str], again: &[&str]) -> (Stage, Vec<Reason>) {
         .player()
         .backend(200, 1_000, per_round)
         .texts(&texts);
-    stage.at(0, paid("m1", &["阿青"]));
+    stage.post(0, paid("m1", &["阿青"]));
     stage.until(60_000);
     let reasons = stage
         .starts()
@@ -68,7 +69,7 @@ fn only_sentences_that_were_fully_played_count() {
         "阿青",
         "嗯",
     ]);
-    stage.at(0, paid("m1", &["阿青"]));
+    stage.post(0, paid("m1", &["阿青"]));
     stage.at(1_200, Event::Onset { at: 1_200 });
     stage.at(3_000, Event::Quiet { at: 3_000 });
     stage.until(60_000);
@@ -80,7 +81,7 @@ fn only_sentences_that_were_fully_played_count() {
     assert_eq!(reasons[..2], [Reason::Paid, Reason::Thanks]);
 }
 
-/// 施工 LV-21 乙：一条普通文字先引起一轮（后端每句 `length` 毫秒、一共 `count` 句，照 `texts` 说），付费的文字（必须说到
+/// 原来施工 LV-21 乙的场景（施工 LV-36 起规则变了）：一条普通文字先引起一轮（后端每句 `length` 毫秒、一共 `count` 句，照 `texts` 说），付费的文字（必须说到
 /// `words`）在那一轮开始以后 `after` 毫秒写进来。交回开始过的轮的原因。
 fn paid_after_plain(
     length: u64,
@@ -93,9 +94,9 @@ fn paid_after_plain(
         .player()
         .backend(200, length, count)
         .texts(texts);
-    stage.at(0, written("t1", Kind::Plain));
+    stage.post(0, written("t1", Kind::Plain));
     let first = stage.starts()[0].0;
-    stage.at(first + after, paid("m1", words));
+    stage.post(first + after, paid("m1", words));
     stage.until(40_000);
     stage
         .starts()
@@ -105,8 +106,9 @@ fn paid_after_plain(
 }
 
 #[test]
-fn a_paid_text_thanked_in_the_round_it_arrived_in_is_not_made_up_for() {
-    // 一轮进行当中写进来，这一轮说到了名字：照旧引起付费的一轮，那一轮没说名字也不补。
+fn a_name_said_in_another_units_round_does_not_count_for_the_paid_one() {
+    // 原来（施工 LV-21）：一轮进行当中写进来，这一轮说到了名字，付费的那一轮没说名字也不补。施工 LV-36：正在播的那一轮
+    // 是另一个单位，它说到同一个名字只是巧合；付费单位自己那一轮（「一」「二」）没说到名字，照旧补。
     let reasons = paid_after_plain(
         1_000,
         2,
@@ -114,7 +116,7 @@ fn a_paid_text_thanked_in_the_round_it_arrived_in_is_not_made_up_for() {
         100,
         &["阿青"],
     );
-    assert_eq!(reasons, [Reason::Plain, Reason::Paid]);
+    assert_eq!(reasons, [Reason::Plain, Reason::Paid, Reason::Thanks]);
 }
 
 #[test]
@@ -148,7 +150,7 @@ fn a_paid_text_written_between_rounds_is_handled_as_before() {
 
 #[test]
 fn only_what_was_said_after_it_arrived_while_the_backend_was_running_counts() {
-    // 后端已经说结束了、还在播最后一句时来的：模型看不到它，照旧补（名字在那以后才播完也不算）。
+    // 后端已经说结束了、还在播最后一句时来的：照旧补（名字在那以后才播完也不算；施工 LV-36 起别的轮里说的一律不算）。
     let reasons = paid_after_plain(
         1_000,
         2,

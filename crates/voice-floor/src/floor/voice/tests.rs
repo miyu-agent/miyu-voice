@@ -169,7 +169,7 @@ fn hush_stops_at_once_and_keeps_quiet_for_30_seconds_but_still_answers() {
         1
     );
     // 30 秒内普通的文字不开始一轮；到了 30 秒才开始。
-    stage.at(hush + 1_000, written("p1", Kind::Plain));
+    stage.post(hush + 1_000, written("p1", Kind::Plain));
     stage.until(hush + 29_999);
     assert_eq!(stage.starts().len(), 1);
     // 对它说话照常回。

@@ -240,9 +240,10 @@ fn side_effect_its_stop_counts_as_the_ai_last_sound() {
     );
 }
 
-/// 副作用三：场控照「播过」把加倍清掉：一轮不说翻了倍以后，一轮全被拿掉的，下一条普通文字照原值 4 秒。
+/// 副作用三：原来场控照「播过」把加倍清掉（一轮不说翻了倍以后，一轮全被拿掉的，下一条普通文字照原值 4 秒）。施工 LV-36 起
+/// 普通文字不翻倍：一轮不说以后下一条来了就开；一轮全被拿掉的，下一条照旧离它停下的那一刻 4 秒。
 #[test]
-fn side_effect_the_doubling_is_cleared() {
+fn side_effect_no_doubling_and_the_stop_still_counts() {
     let mut stage = stage_with(None);
     written(&mut stage, 1_000, "T1", Kind::Plain);
     stage.think(1_100, Thought::Ended { round: 1 });
@@ -250,7 +251,7 @@ fn side_effect_the_doubling_is_cleared() {
         stage.logged(
             |e| matches!(e, Entry::Floor(note) if note.what == What::Double(Reason::Plain, 8_000))
         ),
-        1
+        0
     );
     written(&mut stage, 2_000, "T2", Kind::Plain);
     stage.advance(9_100);
@@ -259,7 +260,7 @@ fn side_effect_the_doubling_is_cleared() {
     written(&mut stage, 9_400, "T3", Kind::Plain);
     stage.advance(20_000);
     let at: Vec<u64> = starts(&stage).into_iter().map(|(at, _)| at).collect();
-    assert_eq!(at, [1_000, 9_100, 13_300]);
+    assert_eq!(at, [1_000, 2_000, 13_300]);
 }
 
 /// 打断时：被拿掉、还排在场控里的那一句和后面没说出来的合成一条，照原来的先后；它不算「说到了哪一句」。

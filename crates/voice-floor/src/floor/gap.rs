@@ -56,7 +56,7 @@ impl Floor {
             text: head.text,
         });
         // 真的说了话：「它选择不说」翻的倍恢复原值；之前那句不确定的语音也过了时候。
-        self.doubled = [0; 3];
+        self.doubled = [0; 2];
         self.pending.unsure = None;
         self.wait = None;
         out.push(Action::Play { id: head.id });

@@ -86,7 +86,8 @@ fn plain_round(reply: Option<&str>) -> Stage {
     stage
 }
 
-/// 一轮只有括号旁白：不合成一个字、不播、不上字幕、不交场控；记「不说」、普通文字的间隔翻倍，和空回答走同一条路。
+/// 一轮只有括号旁白：不合成一个字、不播、不上字幕、不交场控；记「不说」，和空回答走同一条路。施工 LV-36 起普通文字不再
+/// 翻倍（原来这里记一笔翻倍、下一条普通文字等到 9300）。
 #[test]
 fn a_round_of_only_asides_is_handled_like_an_empty_answer() {
     let aside = plain_round(Some("（不插话。）（这次就不插话了，先听着。）"));
@@ -111,15 +112,15 @@ fn a_round_of_only_asides_is_handled_like_an_empty_answer() {
         aside.logged(
             |e| matches!(e, Entry::Floor(note) if note.what == What::Double(Reason::Plain, 8_000))
         ),
-        1
+        0
     );
-    // 下一条普通文字离上一轮结束 8 秒才开始（翻了倍），和空回答一模一样。
+    // 下一条普通文字来了就开始（不翻倍，AI 还没出过声），和空回答一模一样。
     let starts: Vec<u64> = aside
         .timed()
         .into_iter()
         .filter_map(|(at, call)| matches!(call, Call::Start { .. }).then_some(at))
         .collect();
-    assert_eq!(starts, [1_000, 9_300]);
+    assert_eq!(starts, [1_000, 2_000]);
     assert_eq!(floor_and_rounds(&aside), floor_and_rounds(&empty));
     let logged = format!("{:?}", aside.entries.lock().unwrap());
     assert!(!logged.contains("插话"), "{logged}");

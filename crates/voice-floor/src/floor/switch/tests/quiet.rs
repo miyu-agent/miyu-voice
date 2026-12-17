@@ -39,7 +39,7 @@ fn quiet_counts_from_the_end_of_a_voice() {
 #[test]
 fn quiet_counts_from_the_end_of_the_ai_voice() {
     let mut stage = Stage::new(23).player();
-    stage.at(1_000, written("n1", Kind::Named));
+    stage.post(1_000, written("n1", Kind::Named));
     stage.at(1_000, sentence(1, 1, 1_000));
     stage.at(1_010, Event::RoundEnded { round: 1 });
     stage.until(45_000);
@@ -51,7 +51,7 @@ fn quiet_counts_from_the_end_of_the_ai_voice() {
 fn quiet_counts_from_the_last_text() {
     let mut stage = Stage::new(24);
     stage.at(0, Event::Mode(Mode::Active));
-    stage.at(10_000, written("p1", Kind::Plain));
+    stage.post(10_000, written("p1", Kind::Plain));
     stage.at(10_100, Event::RoundEnded { round: 1 });
     stage.until(55_000);
     assert_eq!(silences(&stage), [(50_000, 40_000)]);

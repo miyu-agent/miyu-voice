@@ -16,15 +16,12 @@ pub struct FloorConfig {
     pub hot: u64,
     /// 付费的文字在聊得正热时最多等多久：20 秒。这个上限只压过「聊得正热」，不压过 [`FloorConfig::settle`]。
     pub paid_wait: u64,
-    /// 由文字引起的轮（付费的、点名的、普通的，以及补上名字的）要开始，最近一次人声结束到现在至少过了多久：1.5 秒。
+    /// 由文字引起的轮（付费的、点名的、普通的单位，以及补上名字的）要开始，最近一次人声结束到现在至少过了多久：1.5 秒。
     /// 从来没有过人声时这一条算满足。人对 AI 说话、不确定的语音、安静了很久不受它管。
     pub settle: u64,
-    /// 普通的文字要离 AI 上次说完多久：4 秒。
+    /// 一个普通的文字单位要离 AI 上次说完多久才开始：4 秒（换会话时可以换，施工 LV-17；施工 LV-36 起只管普通的单位，点名的
+    /// 不看它）。
     pub plain_after: u64,
-    /// 普通的文字一起回最近多久的：30 秒。
-    pub plain_window: u64,
-    /// 普通的文字一起回最多几条：20。
-    pub plain_max: usize,
     /// 不确定是对谁说的语音：人声结束以后要空多久：2 秒。
     pub unsure_after: u64,
     /// 不确定是对谁说的语音：主动时两次之间至少隔多久：20 秒。
@@ -54,12 +51,10 @@ pub struct FloorConfig {
     pub hold_voice: u64,
     /// 准备好的句子等不到空档，从交来算起多久过期：8 秒。
     pub expire: u64,
-    /// 「让它停」以后多久不开始第 4、5、6 种：30 秒。
+    /// 「让它停」以后多久不开始普通的文字单位、不确定、安静了很久：30 秒。
     pub hush: u64,
     /// 一轮多久没有任何事件就当作结束：60 秒（施工单要求写进配置的超时）。
     pub round_idle: u64,
-    /// 点名叫 AI 的文字最多等多久，过了就不再回：2 分钟。施工单没有给这个数，是 LV-3 开工时定的。
-    pub named_keep: u64,
     /// 不确定是对谁说的语音，人声结束以后多久还算数：10 秒。施工单没有给这个数，是 LV-3 开工时定的。
     pub unsure_keep: u64,
     /// 播放那一头一直不报播完时，按时长再多等多久就当作播完：5 秒。施工单没有给这个数，是 LV-3 开工时定的。
@@ -73,8 +68,6 @@ impl Default for FloorConfig {
             paid_wait: 20_000,
             settle: 1_500,
             plain_after: 4_000,
-            plain_window: 30_000,
-            plain_max: 20,
             unsure_after: 2_000,
             unsure_every: 20_000,
             unsure_every_cautious: 60_000,
@@ -97,7 +90,6 @@ impl Default for FloorConfig {
             expire: 8_000,
             hush: 30_000,
             round_idle: 60_000,
-            named_keep: 120_000,
             unsure_keep: 10_000,
             play_grace: 5_000,
         }

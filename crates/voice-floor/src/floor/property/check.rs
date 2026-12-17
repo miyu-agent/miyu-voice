@@ -1,9 +1,9 @@
 //! 性质测试的检查：照事件和动作的记录核对间隔表、不插话、人声打断时攒够的人声、每一轮都收尾。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use super::Item;
-use crate::{Action, Event, Reason, What};
+use crate::{Action, Event, Kind, POSTS_MAX, Reason, What};
 
 /// 人声的记账，照施工单 LV-6 第二节乙的规则独立算一遍：时刻夹到事件到的时刻，不倒退。
 #[derive(Default)]
@@ -264,6 +264,7 @@ pub(super) fn check_switch(record: &[(u64, Item)]) -> Vec<String> {
                 match event {
                     Event::Judged(judged) => seen.push(judged.line.clone()),
                     Event::Written(written) => seen.push(written.id.clone()),
+                    Event::Follow { id, .. } => seen.push(id.clone()),
                     Event::Switch { .. } => {
                         just_switched = Some(*at);
                         old.append(&mut seen);
@@ -286,6 +287,90 @@ pub(super) fn check_switch(record: &[(u64, Item)]) -> Vec<String> {
                 }
             }
             Item::Out(_) => {}
+        }
+    }
+    problems
+}
+
+/// 照规则另记的两类队（施工 LV-36）：编号、报过好没有。
+#[derive(Default)]
+pub(super) struct Queues {
+    paid: VecDeque<(String, bool)>,
+    texts: VecDeque<(String, bool)>,
+    /// 开了轮的单位有几个。
+    pub(super) started: usize,
+    /// 撤掉的单位有几个。
+    pub(super) withdrawn: usize,
+}
+
+impl Queues {
+    /// 两类队各有几个。
+    pub(super) fn lengths(&self) -> (usize, usize) {
+        (self.paid.len(), self.texts.len())
+    }
+
+    fn has(&self, id: &str) -> bool {
+        self.paid.iter().chain(&self.texts).any(|(of, _)| of == id)
+    }
+
+    fn add(&mut self, id: &str, kind: &Kind) {
+        if self.has(id) {
+            return;
+        }
+        let queue = if matches!(kind, Kind::Paid { .. }) {
+            &mut self.paid
+        } else {
+            &mut self.texts
+        };
+        while queue.len() >= POSTS_MAX {
+            queue.pop_front();
+        }
+        queue.push_back((id.to_string(), false));
+    }
+}
+
+/// 单位（施工 LV-36）：开轮的单位一定是它那一类的队头、报过好、没撤；同一类照交来的先后开；单位只因为开轮、撤掉、「让它停」、
+/// 换会话、队满了丢最早的而离开队。`queues` 留着跑完以后的样子（调用者拿它和场控里留着的比）。
+pub(super) fn check_units(record: &[(u64, Item)], queues: &mut Queues) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (at, item) in record {
+        match item {
+            Item::In(Event::Written(written)) => queues.add(&written.id, &written.kind),
+            Item::In(Event::Follow { id, kind }) => queues.add(id, kind),
+            Item::In(Event::Ready { id }) => {
+                for unit in queues.paid.iter_mut().chain(queues.texts.iter_mut()) {
+                    if unit.0 == *id {
+                        unit.1 = true;
+                    }
+                }
+            }
+            Item::In(Event::Withdraw { id }) => {
+                if queues.has(id) {
+                    queues.withdrawn += 1;
+                }
+                queues.paid.retain(|(of, _)| of != id);
+                queues.texts.retain(|(of, _)| of != id);
+            }
+            Item::In(Event::Hush | Event::Switch { .. }) => {
+                queues.paid.clear();
+                queues.texts.clear();
+            }
+            Item::Out(Action::Start(start)) => {
+                let queue = match start.reason {
+                    Reason::Paid => &mut queues.paid,
+                    Reason::Named | Reason::Plain => &mut queues.texts,
+                    _ => continue,
+                };
+                let head = queue.pop_front();
+                match (head, start.lines.as_slice()) {
+                    (Some((id, true)), [line]) if id == *line => queues.started += 1,
+                    (head, lines) => problems.push(format!(
+                        "{at}: round {} ({:?}) answers {lines:?}, but the head of its line was {head:?}",
+                        start.round, start.reason
+                    )),
+                }
+            }
+            _ => {}
         }
     }
     problems

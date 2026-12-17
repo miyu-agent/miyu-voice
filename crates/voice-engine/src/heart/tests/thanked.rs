@@ -1,5 +1,6 @@
-//! 施工 LV-21 乙（经过心脏）：付费的文字在一轮进行当中写进来、这一轮的回答说到了名字，下一轮（付费的那一轮）不说名字也
-//! 不补谢；这一轮没说到的照旧补。场控里的规则另有单元测试（`voice-floor` 的 `thanks/tests.rs`）。
+//! 原来施工 LV-21 乙（经过心脏）：付费的文字在一轮进行当中写进来、这一轮的回答说到了名字，下一轮（付费的那一轮）不说名字也
+//! 不补谢。施工 LV-36 起删了这条：正在播的那一轮是另一个单位，说到同一个名字只是巧合，付费单位自己那一轮没说到就补。场控里
+//! 的规则另有单元测试（`voice-floor` 的 `thanks/tests.rs`）。
 
 use voice_floor::{Kind, Reason, Written};
 
@@ -51,8 +52,11 @@ fn reasons(first: &str) -> Vec<Reason> {
 }
 
 #[test]
-fn a_name_said_in_the_round_the_paid_text_arrived_in_is_not_made_up_for() {
-    assert_eq!(reasons("谢谢阿青的留言😀"), [Reason::Plain, Reason::Paid]);
+fn a_name_said_in_another_round_does_not_count_for_the_paid_one() {
+    assert_eq!(
+        reasons("谢谢阿青的留言😀"),
+        [Reason::Plain, Reason::Paid, Reason::Thanks]
+    );
     assert_eq!(
         reasons("弹幕挺热闹的。"),
         [Reason::Plain, Reason::Paid, Reason::Thanks]

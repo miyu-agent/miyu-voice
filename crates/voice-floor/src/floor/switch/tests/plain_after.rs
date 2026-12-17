@@ -14,7 +14,7 @@ fn spoken(seed: u64, plain_after: Option<u64>) -> (Stage, u64) {
             speak_max: None,
         },
     );
-    stage.at(1_000, written("n1", Kind::Named));
+    stage.post(1_000, written("n1", Kind::Named));
     stage.until(6_000);
     let end = stage
         .events
@@ -41,7 +41,7 @@ fn starts(stage: &Stage) -> Vec<(u64, Reason)> {
 fn a_plain_text_waits_for_the_scene_number() {
     let run = |plain_after| {
         let (mut stage, end) = spoken(31, plain_after);
-        stage.at(end + 5_000, written("p1", Kind::Plain));
+        stage.post(end + 5_000, written("p1", Kind::Plain));
         stage.until(end + 6_000);
         let early = stage.starts().len();
         stage.until(end + 20_000);
@@ -66,7 +66,7 @@ fn named_paid_and_silence_keep_their_own_rules() {
         };
         let run = |plain_after| {
             let (mut stage, end) = spoken(32, plain_after);
-            stage.at(end + 5_000, written("t1", kind.clone()));
+            stage.post(end + 5_000, written("t1", kind.clone()));
             stage.until(end + 20_000);
             (end, starts(&stage))
         };
@@ -95,7 +95,7 @@ fn a_switch_without_the_number_goes_back_to_four_seconds() {
             speak_max: None,
         },
     );
-    stage.at(end + 2_000, written("p1", Kind::Plain));
+    stage.post(end + 2_000, written("p1", Kind::Plain));
     stage.until(end + 20_000);
     assert_eq!(starts(&stage)[1], (end + 4_000, Reason::Plain));
 }
@@ -111,7 +111,7 @@ fn the_new_number_counts_from_the_ai_end_before_the_switch() {
             speak_max: None,
         },
     );
-    stage.at(end + 2_000, written("p1", Kind::Plain));
+    stage.post(end + 2_000, written("p1", Kind::Plain));
     assert_eq!(stage.floor.deadline(), Some(end + 12_000));
     stage.until(end + 20_000);
     assert_eq!(starts(&stage)[1], (end + 12_000, Reason::Plain));

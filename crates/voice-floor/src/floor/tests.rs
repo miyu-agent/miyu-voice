@@ -1,10 +1,9 @@
 //! 施工单 LV-3 第六节：同一个种子、同一份剧本动作完全相同；每个开始一轮、每个停下都有记一笔，里面有原因；
 //! 一万条文字、一万个句子灌进来以后留着的不超过上限；`deadline()` 总是晚于现在；五个状态。
 
-use super::stage::{Stage, paid, sentence, to_ai, written};
+use super::stage::{Stage, paid, ready, sentence, to_ai, written};
 use crate::{
-    Action, DONE_MAX, Event, Floor, FloorConfig, Kind, PLAIN_MAX, POSTS_MAX, QUEUE_MAX, State,
-    What, Why,
+    Action, DONE_MAX, Event, Floor, FloorConfig, Kind, POSTS_MAX, QUEUE_MAX, State, What, Why,
 };
 
 /// 一份把几种事情都用上的剧本，交回所有动作。
@@ -16,10 +15,10 @@ fn script(seed: u64) -> Vec<(u64, Action)> {
     stage.at(2_000, Event::Onset { at: 2_000 });
     stage.at(3_500, Event::Quiet { at: 3_500 });
     stage.at(3_600, to_ai("l2", 3_500));
-    stage.at(4_000, written("p1", Kind::Plain));
-    stage.at(4_500, paid("m1", &["阿青"]));
+    stage.post(4_000, written("p1", Kind::Plain));
+    stage.post(4_500, paid("m1", &["阿青"]));
     stage.at(6_000, Event::Hush);
-    stage.at(12_000, written("n1", Kind::Named));
+    stage.post(12_000, written("n1", Kind::Named));
     stage.until(120_000);
     stage.actions
 }
@@ -84,15 +83,17 @@ fn ten_thousand_posts_and_sentences_stay_within_the_limits() {
     floor.handle(0, Event::Onset { at: 0 });
     for index in 0..10_000_u64 {
         let id = format!("{index}");
-        floor.handle(1, written(&id, Kind::Plain));
-        floor.handle(1, written(&id, Kind::Named));
+        floor.handle(1, written(&format!("p{id}"), Kind::Plain));
+        floor.handle(1, ready(&format!("p{id}")));
+        floor.handle(1, written(&format!("n{id}"), Kind::Named));
         floor.handle(
             1,
             paid(
-                &id,
+                &format!("m{id}"),
                 &["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"],
             ),
         );
+        floor.handle(1, ready(&format!("m{id}")));
     }
     // 第 1 种开始的一轮，交一万句。
     floor.handle(2, to_ai("l1", 2));
@@ -101,18 +102,16 @@ fn ten_thousand_posts_and_sentences_stay_within_the_limits() {
         floor.handle(3, to_ai(&format!("m{id}"), 3));
     }
     let held = floor.held();
-    assert_eq!(
-        held.plain, 20,
-        "普通的文字只留最新的 20 条（不超过 {PLAIN_MAX}）"
-    );
-    assert_eq!(held.named, POSTS_MAX);
+    // 施工 LV-36：两类队各留 64 个（原来普通的文字留最新的 20 条、点名和付费各 64 条）。
+    assert_eq!(held.texts, POSTS_MAX);
     assert_eq!(held.paid, POSTS_MAX);
     assert_eq!(held.queued, QUEUE_MAX);
     assert_eq!(held.lines, DONE_MAX);
     assert!(held.recent <= crate::RECENT_MAX);
     // 付费的文字开始的一轮连着播 400 句、每句 1000 个字：记着的完整播完的句子、播出去的文字都有上限。
     let mut floor = Floor::new(FloorConfig::default(), 1);
-    let mut actions = floor.handle(0, paid("m1", &["阿青"]));
+    floor.handle(0, paid("m1", &["阿青"]));
+    let mut actions = floor.handle(0, ready("m1"));
     let long = "好".repeat(1_000);
     let mut now = 0;
     for id in 0..400 {
@@ -154,7 +153,9 @@ fn the_deadline_is_always_later_than_now_and_nothing_due_is_left_behind() {
         (1_150, sentence(1, 2, 1_500)),
         // 这一轮后端一直不报结束：超时的那一刻要连着做三件事（超时、收尾、开始等着的付费文字那一轮）。
         (1_300, written("p1", Kind::Plain)),
+        (1_300, ready("p1")),
         (1_400, paid("m1", &["阿青"])),
+        (1_400, ready("m1")),
         (2_000, Event::Onset { at: 2_000 }),
         (2_500, Event::Quiet { at: 2_500 }),
     ];

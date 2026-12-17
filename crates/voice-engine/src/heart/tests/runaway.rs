@@ -239,7 +239,8 @@ fn a_direct_round_is_never_cancelled() {
     }
 }
 
-/// 收住以后：间隔没有翻倍，下一条普通文字照平常的 4 秒（离收住的那一刻）开了新的一轮，回的只有它。
+/// 收住以后：间隔没有翻倍，下一条普通文字照平常的规则开了新的一轮，回的只有它。施工 LV-36 起普通文字只看离 AI 上次说完
+/// 多久（原来还看离这一种上一轮结束 4 秒，那时在收住以后 4 秒开）；这一轮没出过声，文字来了就开。
 #[test]
 fn after_a_cancel_the_next_plain_text_waits_the_usual_gap() {
     let (mut stage, round) = plain_round();
@@ -250,7 +251,7 @@ fn after_a_cancel_the_next_plain_text_waits_the_usual_gap() {
     stage.advance(cancelled + 20_000);
     let starts = starts(&stage);
     assert_eq!(starts.len(), 2, "{starts:?}");
-    assert_eq!(starts[1].0, cancelled + 4_000);
+    assert_eq!(starts[1].0, cancelled + 1_000);
     assert_eq!(starts[1].1, Reason::Plain);
     assert_eq!(starts[1].2, ["T2"]);
     assert_eq!(doubled(&stage), 0);

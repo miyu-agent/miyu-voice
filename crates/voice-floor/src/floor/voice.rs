@@ -1,5 +1,6 @@
 //! 压低和打断：人声开口、停一下、接着说、结束；这一次人声区间里攒够 `cut_after`（默认 800 毫秒）的人声就停下（停着的时候不算，施工 LV-6），
-//! 剩下不到 500 毫秒让它播完，准备时人声超过 8 秒句子过期，「让它停」，「对它说」的开和关。
+//! 剩下不到 500 毫秒让它播完，准备时人声超过 8 秒句子过期（文字单位的轮、补上名字的轮不过期，施工 LV-36），「让它停」，
+//! 「对它说」的开和关。
 //!
 //! 听的事件带人声真实的时刻（调用者已经把晚于现在的夹到现在）：攒的人声和人声结束的时刻都照它算，不照事件到的时刻。
 
@@ -152,6 +153,7 @@ impl Floor {
             if let Some(round) = self.round.as_mut()
                 && round.played == 0
                 && !round.queue.is_empty()
+                && !round.keeps()
             {
                 let ids: Vec<u64> = round.queue.drain(..).map(|queued| queued.id).collect();
                 let count = ids.len();
@@ -175,10 +177,9 @@ impl Floor {
                 since.saturating_add(left)
             });
         let hold = (!voice.held
-            && self
-                .round
-                .as_ref()
-                .is_some_and(|round| round.played == 0 && !round.queue.is_empty()))
+            && self.round.as_ref().is_some_and(|round| {
+                round.played == 0 && !round.queue.is_empty() && !round.keeps()
+            }))
         .then(|| voice.onset.saturating_add(self.config.hold_voice));
         match (cut, hold) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -240,7 +241,8 @@ impl Floor {
         self.wait = None;
     }
 
-    /// 「让它停」：立刻停下、打断这一轮；之后一段时间不开始第 4、5、6 种。
+    /// 「让它停」：立刻停下、打断这一轮；队里排着的单位和欠的补谢都清掉（施工 LV-36）；之后一段时间不开始普通的文字单位、
+    /// 不确定、安静了很久。
     pub(super) fn hush(&mut self, now: u64, out: &mut Vec<Action>) {
         self.hush_until = Some(now.saturating_add(self.config.hush));
         if self.playing.is_some() || self.round.is_some() {
@@ -248,6 +250,8 @@ impl Floor {
         } else {
             note(out, What::Ignore, Why::Hush, 0);
         }
+        // 打断的那一轮收尾时可能刚记下要补上名字：一起清掉。
+        self.clear_units();
     }
 
     /// 收住正在跑的这一轮（施工 LV-19，[`crate::Event::Cancel`]）：欠的致谢不补（引起它的那几条不再回），再走打断的路；

@@ -88,6 +88,17 @@ impl Stage {
         self.until(at);
     }
 
+    /// 在 `at` 交一条文字并马上报好（施工 LV-36：宿主那一头已经有话可播）：`event` 是 [`written`]、[`paid`] 造的。
+    pub(crate) fn post(&mut self, at: u64, event: Event) {
+        let id = match &event {
+            Event::Written(written) => written.id.clone(),
+            _ => String::new(),
+        };
+        self.schedule(at, event);
+        self.schedule(at, ready(&id));
+        self.until(at);
+    }
+
     /// 在 `at` 交一个事件，先排着，不往前推（推的时候按时间先后交）。
     pub(crate) fn plan(&mut self, at: u64, event: Event) {
         self.schedule(at, event);
@@ -257,6 +268,24 @@ pub(crate) fn written(id: &str, kind: Kind) -> Event {
         text: "随便说点什么".to_string(),
         kind,
     })
+}
+
+/// 宿主报这个单位好了（施工 LV-36）。
+pub(crate) fn ready(id: &str) -> Event {
+    Event::Ready { id: id.to_string() }
+}
+
+/// 宿主撤掉这个单位（施工 LV-36）。
+pub(crate) fn withdraw(id: &str) -> Event {
+    Event::Withdraw { id: id.to_string() }
+}
+
+/// 宿主建一个后续（施工 LV-36）。
+pub(crate) fn follow(id: &str, kind: Kind) -> Event {
+    Event::Follow {
+        id: id.to_string(),
+        kind,
+    }
 }
 
 /// 付费的文字，必须说到 `words`。

@@ -134,7 +134,11 @@ impl Heart {
     }
 
     /// 文字参与者来了一条（施工 LV-9）：记进行号的本子（说话人是发的人），交给「对谁说」（判断念没念这一条），再交给场控。
+    ///
+    /// 施工 LV-36 起场控收到文字只建一个「还没好」的单位，要报好才开轮；宿主还没接「写好了再报」（下一步 B），所以这里紧接着
+    /// 报好（同一个编号），行为照旧：场控开轮时宿主才去请求模型。
     pub(super) fn written(&mut self, written: Written) {
+        let id = written.id.clone();
         push_capped(
             &mut self.lines,
             (written.id.clone(), written.from.clone()),
@@ -147,6 +151,7 @@ impl Heart {
             id: written.id.clone(),
         }));
         self.feed_floor(Event::Written(written));
+        self.feed_floor(Event::Ready { id });
     }
 
     /// 台本里这一行是谁说的。

@@ -164,7 +164,7 @@ fn a_round_with_no_events_for_60_seconds_is_taken_as_ended() {
     assert!(odd(&stage, Odd::RoundTimeout));
     assert_eq!(stage.floor.state(), State::Quiet);
     // 之后的事照常：文字开始新的一轮，那一轮的句子照常播。
-    stage.at(61_000, written("n1", Kind::Named));
+    stage.post(61_000, written("n1", Kind::Named));
     let starts = stage.starts();
     assert_eq!(starts.len(), 2);
     assert_eq!(starts[1].1.reason, Reason::Named);

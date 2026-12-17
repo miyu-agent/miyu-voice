@@ -43,9 +43,7 @@ pub(super) struct Round {
     pub(super) activity: u64,
     /// 付费的文字开始的一轮：要致谢的那几条。
     pub(super) owed: Vec<PaidPost>,
-    /// 这一轮进行当中写进来的付费文字（施工 LV-21）。
-    pub(super) seen: Vec<PaidPost>,
-    /// 播出去的句子连起来（只有要致谢、或者进行当中来了付费文字的一轮才留，后者从文字来的时候起留）。
+    /// 播出去的句子连起来（只有要致谢的一轮才留）。
     pub(super) text: String,
     /// 主人直接对 AI 说的（施工 LV-23）：不受一轮最多说多久的闸管。
     pub(super) direct: bool,
@@ -109,19 +107,27 @@ impl Round {
             ending: Ending::No,
             activity: now,
             owed,
-            seen: Vec::new(),
             text: String::new(),
             direct: false,
         }
     }
 }
 
-/// 第 4、5、6 种在数组里的位置。
+impl Round {
+    /// 文字单位的轮、补上名字的轮（施工 LV-36）：排着的句子不因为等空档、等人声说完太久而丢，人对 AI 说的话也不并进它。
+    pub(super) fn keeps(&self) -> bool {
+        matches!(
+            self.reason,
+            Reason::Paid | Reason::Named | Reason::Plain | Reason::Thanks
+        )
+    }
+}
+
+/// 不确定、安静了很久在冷却数组里的位置（施工 LV-36 起普通的文字不翻倍、不记）。
 pub(super) fn slot(reason: Reason) -> Option<usize> {
     match reason {
-        Reason::Plain => Some(0),
-        Reason::Unsure => Some(1),
-        Reason::Silence => Some(2),
+        Reason::Unsure => Some(0),
+        Reason::Silence => Some(1),
         _ => None,
     }
 }
@@ -295,7 +301,7 @@ impl Floor {
                 if round.done.len() < DONE_MAX {
                     round.done.push(playing.id);
                 }
-                if !round.owed.is_empty() || !round.seen.is_empty() {
+                if !round.owed.is_empty() {
                     let room = SPOKEN_TEXT_MAX.saturating_sub(round.text.chars().count());
                     round.text.push_str(&clip(&playing.text, room));
                 }
@@ -371,14 +377,15 @@ impl Floor {
         Some(round.activity.saturating_add(self.config.round_idle))
     }
 
-    /// 等不到空档的句子：从等起算超过 8 秒就不播，交「没说出来」。排在同一轮正在播的那一句后面的不算。
+    /// 等不到空档的句子：从等起算超过 8 秒就不播，交「没说出来」。排在同一轮正在播的那一句后面的不算；文字单位的轮、补上
+    /// 名字的轮不过期（施工 LV-36）。
     pub(super) fn expire(&mut self, now: u64, out: &mut Vec<Action>) -> bool {
         let limit = self.config.expire;
         let playing = self.playing.as_ref().map(|playing| playing.round);
         let Some(round) = self.round.as_mut() else {
             return false;
         };
-        if playing == Some(round.id) {
+        if playing == Some(round.id) || round.keeps() {
             return false;
         }
         let late = |since: u64| now >= since.saturating_add(limit);
@@ -400,10 +407,11 @@ impl Floor {
 
     pub(super) fn expire_due(&self) -> Option<u64> {
         let round = self.round.as_ref()?;
-        if self
-            .playing
-            .as_ref()
-            .is_some_and(|playing| playing.round == round.id)
+        if round.keeps()
+            || self
+                .playing
+                .as_ref()
+                .is_some_and(|playing| playing.round == round.id)
         {
             return None;
         }
@@ -437,8 +445,8 @@ impl Floor {
         true
     }
 
-    /// 一轮到头了：记下这一种上一轮结束的时间；第 4、5、6 种一句话都没有出的，下一次的最短间隔翻倍；这一轮进行当中来的付费
-    /// 文字看是不是已经谢过了（施工 LV-21）；付费的文字开始的一轮看致谢有没有说到该说的词。
+    /// 一轮到头了：不确定、安静了很久记下这一种上一轮结束的时间，一句话都没有出的，下一次的最短间隔翻倍；付费的单位开始的
+    /// 一轮看致谢有没有说到该说的词。
     pub(super) fn close(
         &mut self,
         now: u64,
@@ -473,7 +481,6 @@ impl Floor {
             }
             Closing::Cut => {}
         }
-        self.check_seen(round);
         if !round.owed.is_empty() {
             self.check_thanks(round, out);
         }

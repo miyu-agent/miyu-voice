@@ -1,8 +1,9 @@
 //! 施工单 LV-3 第六节：什么时候开始一轮。付费的文字不打断、排在普通文字前面、聊得正热时最多等 20 秒；聊得正热时普通、
-//! 点名的文字不开始；普通的文字回最近 30 秒、最多 20 条；不确定的语音 2 秒后给一次机会、20 秒（保守 60 秒）内不给第二次；
-//! 安静了很久；它选择不说时间隔翻倍、说过话以后恢复、最多 5 分钟；正有一轮时并进去。
+//! 点名的文字不开始；一条文字一轮、照交来的先后、不过期（施工 LV-36，原来是普通的文字回最近 30 秒、最多 20 条）；不确定的
+//! 语音 2 秒后给一次机会、20 秒（保守 60 秒）内不给第二次；安静了很久；它选择不说时间隔翻倍、说过话以后恢复、最多 5 分钟；
+//! 正有一轮时并进去。施工 LV-36 的单位（报好、撤掉、后续、队头没好就等）另在 `units/tests.rs`。
 
-use crate::floor::stage::{Stage, judged, paid, sentence, to_ai, written};
+use crate::floor::stage::{Stage, judged, paid, ready, sentence, to_ai, written};
 use crate::{Action, Event, Floor, FloorConfig, Kind, Mode, Reason, To, What, Why};
 
 /// 一直推到下一次「开始一轮」。
@@ -41,8 +42,8 @@ fn paid_text_does_not_interrupt_and_goes_before_plain_text() {
     stage.at(0, Event::Onset { at: 0 });
     stage.at(500, Event::Quiet { at: 500 });
     stage.at(550, to_ai("l1", 500));
-    stage.at(1_500, written("p1", Kind::Plain));
-    stage.at(1_600, paid("m1", &["阿青"]));
+    stage.post(1_500, written("p1", Kind::Plain));
+    stage.post(1_600, paid("m1", &["阿青"]));
     stage.until(60_000);
     assert!(
         stage.find(|action| *action == Action::Stop).is_empty(),
@@ -61,12 +62,12 @@ fn paid_text_does_not_interrupt_and_goes_before_plain_text() {
 fn paid_text_waits_while_the_chat_is_hot_but_at_most_20_seconds() {
     // 一直聊得正热：付费的文字在第 20 秒以后的头一个空档开始，那时仍然聊得正热。
     let mut stage = Stage::new(2).player().backend(200, 1_000, 1);
-    stage.at(0, paid("m1", &["阿青"]));
+    stage.post(0, paid("m1", &["阿青"]));
     stage.until(10);
     assert_eq!(reasons(&stage)[0].1, Reason::Paid, "不热的时候立刻开始");
     let mut stage = Stage::new(2).player().backend(200, 1_000, 1);
     chat(&mut stage, 0, 60_000, 3_000);
-    stage.at(1_000, paid("m1", &["阿青"]));
+    stage.post(1_000, paid("m1", &["阿青"]));
     stage.until(60_000);
     let paid_start = stage
         .starts()
@@ -82,7 +83,7 @@ fn paid_text_waits_while_the_chat_is_hot_but_at_most_20_seconds() {
     // 聊天停下来、冷下来就开始，不等满 20 秒。
     let mut stage = Stage::new(2).player().backend(200, 1_000, 1);
     chat(&mut stage, 0, 3_000, 3_000);
-    stage.at(1_000, paid("m1", &["阿青"]));
+    stage.post(1_000, paid("m1", &["阿青"]));
     stage.until(30_000);
     let at = reasons(&stage)
         .into_iter()
@@ -96,8 +97,8 @@ fn paid_text_waits_while_the_chat_is_hot_but_at_most_20_seconds() {
 fn named_and_plain_text_wait_while_the_chat_is_hot() {
     let mut stage = Stage::new(3).player().backend(200, 1_000, 1);
     chat(&mut stage, 0, 40_000, 3_000);
-    stage.at(1_000, written("n1", Kind::Named));
-    stage.at(35_000, written("p1", Kind::Plain));
+    stage.post(1_000, written("n1", Kind::Named));
+    stage.post(35_000, written("p1", Kind::Plain));
     stage.until(40_000);
     assert!(
         reasons(&stage)
@@ -113,40 +114,25 @@ fn named_and_plain_text_wait_while_the_chat_is_hot() {
     assert_eq!(later, [Reason::Named, Reason::Plain]);
 }
 
-/// 一直聊到第 40 秒，其间按 `posts` 来普通的文字；交回冷下来以后开始的那一轮回的行，和按「最近 30 秒、最新的 20 条」
-/// 算出来应该回的行。
-fn plain_lines(posts: &[u64]) -> (Vec<String>, Vec<String>) {
+#[test]
+fn every_text_gets_its_own_round_in_the_order_it_came_and_none_expire() {
+    // 施工 LV-36（原来的「普通的文字回最近 30 秒、最多 20 条」）：一直聊到第 40 秒，其间来四条普通的文字；冷下来以后
+    // 四条一条一轮、照交来的先后开，第 5 秒来的那一条等了四十多秒也照样回。
     let mut stage = Stage::new(4).player().backend(200, 1_000, 1);
     chat(&mut stage, 0, 40_000, 3_000);
+    let posts = [5_000, 15_000, 25_000, 35_000];
     for at in posts {
-        stage.at(*at, written(&format!("p{at}"), Kind::Plain));
+        stage.post(at, written(&format!("p{at}"), Kind::Plain));
     }
-    stage.until(80_000);
-    let (start, plain) = stage
+    stage.until(120_000);
+    let plain: Vec<Vec<String>> = stage
         .starts()
         .into_iter()
-        .find(|(_, start)| start.reason == Reason::Plain)
-        .expect("plain");
-    let window: Vec<String> = posts
-        .iter()
-        .filter(|at| *at + 30_000 >= start)
-        .map(|at| format!("p{at}"))
+        .filter(|(_, start)| start.reason == Reason::Plain)
+        .map(|(_, start)| start.lines)
         .collect();
-    let newest = window[window.len().saturating_sub(20)..].to_vec();
-    (plain.lines, newest)
-}
-
-#[test]
-fn plain_text_answers_the_last_30_seconds_at_most_20_posts() {
-    // 四条，冷下来时（约第 50 秒）只有后两条在 30 秒以内。
-    let (lines, expected) = plain_lines(&[5_000, 15_000, 25_000, 35_000]);
-    assert_eq!(lines, ["p25000", "p35000"]);
-    assert_eq!(lines, expected);
-    // 每 0.7 秒一条：30 秒里有二十多条，只回最新的 20 条。
-    let posts: Vec<u64> = (0..55).map(|index| 1_200 + index * 700).collect();
-    let (lines, expected) = plain_lines(&posts);
-    assert_eq!(lines.len(), 20);
-    assert_eq!(lines, expected);
+    let expected: Vec<Vec<String>> = posts.iter().map(|at| vec![format!("p{at}")]).collect();
+    assert_eq!(plain, expected);
 }
 
 #[test]
@@ -206,6 +192,7 @@ fn a_long_silence_starts_a_round_after_40_or_90_seconds() {
     stage.at(0, Event::Mode(Mode::Cautious));
     stage.at(0, Event::Onset { at: 0 });
     stage.at(1_000, Event::Quiet { at: 1_000 });
+    // 文字来了但还没好（施工 LV-36）：不开轮，「安静了很久」照样从它来的时刻算。
     stage.at(30_000, written("p1", Kind::Plain));
     stage.at(30_000, Event::RoundEnded { round: 1 });
     stage.until(200_000);
@@ -300,7 +287,7 @@ fn spoke_once() -> Stage {
 fn a_named_or_plain_text_waits_until_the_voice_has_been_quiet_for_1500_ms() {
     for (kind, reason) in [(Kind::Named, Reason::Named), (Kind::Plain, Reason::Plain)] {
         let mut stage = spoke_once();
-        stage.at(1_200, written("t1", kind));
+        stage.post(1_200, written("t1", kind));
         stage.until(2_000);
         assert!(stage.starts().is_empty(), "人声结束 1000 毫秒：不开始");
         stage.until(2_499);
@@ -315,7 +302,7 @@ fn a_named_or_plain_text_waits_until_the_voice_has_been_quiet_for_1500_ms() {
 #[test]
 fn a_voice_that_starts_again_before_the_settle_time_restarts_the_wait() {
     let mut stage = spoke_once();
-    stage.at(1_200, written("n1", Kind::Named));
+    stage.post(1_200, written("n1", Kind::Named));
     stage.until(1_999);
     stage.at(2_000, Event::Onset { at: 2_000 });
     stage.until(5_000);
@@ -336,6 +323,7 @@ fn the_paid_20_second_cap_overrides_a_hot_chat_but_not_the_settle_time() {
     let mut stage = Stage::new(2).player().backend(200, 1_000, 1);
     chat(&mut stage, 0, 18_000, 3_000);
     stage.plan(1_000, paid("m1", &["阿青"]));
+    stage.plan(1_000, ready("m1"));
     stage.plan(20_000, Event::Onset { at: 20_000 });
     stage.plan(20_500, Event::Quiet { at: 20_500 });
     stage.until(21_999);
@@ -365,7 +353,7 @@ fn text_rounds_start_at_once_when_there_never_was_a_voice() {
             Kind::Paid { .. } => Reason::Paid,
         };
         let mut stage = Stage::new(10).player().backend(200, 1_000, 1);
-        stage.at(100, written("t1", kind));
+        stage.post(100, written("t1", kind));
         assert_eq!(reasons(&stage), [(100, reason)]);
     }
 }
@@ -385,6 +373,7 @@ fn the_deadline_names_the_moment_the_voice_has_been_quiet_long_enough() {
     let mut floor = Floor::new(FloorConfig::default(), 1);
     floor.handle(0, Event::Onset { at: 0 });
     floor.handle(500, written("n1", Kind::Named));
+    floor.handle(500, ready("n1"));
     floor.handle(1_000, Event::Quiet { at: 1_000 });
     assert_eq!(
         floor.deadline(),
@@ -408,7 +397,7 @@ fn the_name_making_up_round_waits_for_the_voice_too() {
             .player()
             .backend(200, 1_000, 2)
             .texts(&["谢谢老板", "破费了", "阿青", "嗯"]);
-    stage.at(0, paid("m1", &["阿青"]));
+    stage.post(0, paid("m1", &["阿青"]));
     stage.at(2_100, Event::Onset { at: 2_100 });
     stage.at(2_500, Event::Quiet { at: 2_500 });
     stage.until(3_999);

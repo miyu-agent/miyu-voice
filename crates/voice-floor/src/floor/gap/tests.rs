@@ -87,8 +87,8 @@ fn after_an_interruption_the_next_sentence_never_follows_with_no_gap() {
 /// 第一轮最后一句播完多久。（普通的文字另有「离 AI 上次说完 4 秒」那一条，见下面那个测试。）
 fn two_batches(seed: u64, length: u64, kind: &Kind) -> u64 {
     let mut stage = Stage::new(seed).player().backend(300, length, 2);
-    stage.at(0, written("a", kind.clone()));
-    stage.at(1_000, written("b", kind.clone()));
+    stage.post(0, written("a", kind.clone()));
+    stage.post(1_000, written("b", kind.clone()));
     stage.until(4 * length + 30_000);
     let ends: Vec<u64> = stage
         .events

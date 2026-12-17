@@ -9,6 +9,9 @@
 //! 没有绕过去的路径。一轮里排着的句子在场控里，到了时候才一句一句交给播放，所以播放那一头同一时刻最多只有一句。
 //! 一轮最多说多久的闸（施工 LV-23、LV-25，`cap.rs`）也在交出下一句以前看：一句播完、这一轮说够了，或者下一句播了会超，
 //! 排着的不再播。
+//!
+//! 文字是一个个单位（施工 LV-36，`units.rs`）：交来时就排进它那一类的队（付费的一个队，点名和普通的一个队），宿主报好了
+//! 才能开，一个单位一轮；同一类照交来的先后，队头没好就等；排着的单位、文字单位的轮里排着的句子都不因为等久了丢掉。
 
 mod cap;
 mod config;
@@ -19,6 +22,7 @@ mod start;
 mod switch;
 mod thanks;
 mod types;
+mod units;
 mod voice;
 
 #[cfg(test)]
@@ -40,10 +44,9 @@ use rng::Rng;
 use round::Round;
 use start::Pending;
 
-/// 等着开始的文字最多留几条：付费的、点名的各 64 条，满了丢最早的（记一笔）。
+/// 排着的最多留几个：付费的单位、点名和普通的单位各 64 个，等着并进的「人对 AI 说的话」、要补上名字的付费文字各 64 条；
+/// 满了丢最早的（记一笔）。
 pub const POSTS_MAX: usize = 64;
-/// 普通的文字最多留几条：256（真正一起回的只有 [`FloorConfig::plain_max`] 条最新的）。
-pub const PLAIN_MAX: usize = 256;
 /// 一轮里排着的句子最多几句：64，满了以后来的交「没说出来」。
 pub const QUEUE_MAX: usize = 64;
 /// 一轮记着的完整播完的句子、回的行最多几个：256。
@@ -91,15 +94,15 @@ pub struct Floor {
     pending: Pending,
     /// 最近一次「人对 AI 说话」或者「AI 对说话的人说话」的时间：聊得正热看它。
     hot_mark: Option<u64>,
-    /// 「让它停」以后，到这个时间以前不开始第 4、5、6 种。
+    /// 「让它停」以后，到这个时间以前不开始普通的文字单位、不确定、安静了很久。
     hush_until: Option<u64>,
     /// 最近一条文字来的时间。
     last_text: Option<u64>,
-    /// 第 4、5、6 种的最短间隔各翻了几倍（「它选择不说」）。
-    doubled: [u32; 3],
-    /// 第 4、5、6 种上一轮结束的时间。
-    kind_end: [Option<u64>; 3],
-    /// 第 5 种上一轮开始的时间（两次之间的间隔从这里算）。
+    /// 不确定、安静了很久的最短间隔各翻了几倍（「它选择不说」）。普通的文字从施工 LV-36 起不翻倍。
+    doubled: [u32; 2],
+    /// 不确定、安静了很久上一轮结束的时间。
+    kind_end: [Option<u64>; 2],
+    /// 不确定的上一轮开始的时间（两次之间的间隔从这里算）。
     unsure_start: Option<u64>,
     /// 最近一次换会话的时刻（施工 LV-11）：「当前情况」里的安静时长不早于它。
     switched_at: Option<u64>,
@@ -175,12 +178,10 @@ struct Wait {
 /// 场控里留着的东西各有多少（量上限用）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Held {
-    /// 等着的付费文字。
+    /// 队里的付费单位（好没好都算，施工 LV-36）。
     pub paid: usize,
-    /// 等着的点名文字。
-    pub named: usize,
-    /// 留着的普通文字。
-    pub plain: usize,
+    /// 队里的点名和普通单位（好没好都算，施工 LV-36）。
+    pub texts: usize,
     /// 等这一轮播完再开始的「人对 AI 说的话」。
     pub addressed: usize,
     /// 要补上名字的付费文字。
@@ -221,8 +222,8 @@ impl Floor {
             hot_mark: None,
             hush_until: None,
             last_text: None,
-            doubled: [0; 3],
-            kind_end: [None; 3],
+            doubled: [0; 2],
+            kind_end: [None; 2],
             unsure_start: None,
             switched_at: None,
             switched: 0,
@@ -318,6 +319,9 @@ impl Floor {
             Event::Quiet { at } => self.quiet(at.min(now), out),
             Event::Judged(judged) => self.judged(now, &judged, out),
             Event::Written(written) => self.written(now, written, out),
+            Event::Follow { id, kind } => self.follow(&id, kind, out),
+            Event::Ready { id } => self.ready_unit(now, &id, out),
+            Event::Withdraw { id } => self.withdraw(&id, out),
             Event::Mode(mode) => self.mode = mode,
             Event::RoundStarted { round } => self.round_started(now, round, out),
             Event::Sentence(sentence) => self.sentence(now, &sentence, out),

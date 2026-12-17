@@ -15,7 +15,7 @@ fn scene(speak_max: Option<u64>, length: u64, count: u64) -> Stage {
             speak_max,
         },
     );
-    stage.at(1_000, written("T1", Kind::Plain));
+    stage.post(1_000, written("T1", Kind::Plain));
     stage
 }
 
@@ -136,7 +136,7 @@ fn written_at_once(speak_max: u64, lengths: &[u64], until: u64) -> Stage {
             speak_max: Some(speak_max),
         },
     );
-    stage.at(1_000, written("T1", Kind::Plain));
+    stage.post(1_000, written("T1", Kind::Plain));
     stage.at(1_100, Event::RoundStarted { round: 1 });
     for (id, length) in (1..).zip(lengths) {
         stage.plan(1_200, sentence(1, id, *length));
@@ -204,7 +204,7 @@ fn still_written() -> Stage {
             speak_max: Some(5_000),
         },
     );
-    stage.at(1_000, written("T1", Kind::Plain));
+    stage.post(1_000, written("T1", Kind::Plain));
     stage.at(1_100, Event::RoundStarted { round: 1 });
     stage.at(1_200, sentence(1, 1, 3_000));
     stage.until(4_100);
@@ -257,7 +257,7 @@ fn a_sentence_that_arrives_late_and_would_go_over_does_not_start() {
 fn a_capped_round_does_not_double_and_the_next_plain_text_starts_as_usual() {
     let mut stage = scene(Some(5_000), 2_000, 5);
     stage.until(8_000);
-    stage.at(8_500, written("T2", Kind::Plain));
+    stage.post(8_500, written("T2", Kind::Plain));
     stage.until(40_000);
     assert!(!doubled(&stage));
     let starts = stage.starts();
@@ -285,7 +285,7 @@ fn owed_thanks_are_judged_by_what_was_played() {
             speak_max,
         },
     );
-    stage.at(1_000, paid("P1", &["阿青"]));
+    stage.post(1_000, paid("P1", &["阿青"]));
     // 40 秒以后会有一轮「安静了很久」，不在这里看。
     stage.until(30_000);
     let starts = stage.starts();
@@ -302,7 +302,7 @@ fn owed_thanks_are_judged_by_what_was_played() {
             speak_max,
         },
     );
-    stage.at(1_000, paid("P1", &["阿青"]));
+    stage.post(1_000, paid("P1", &["阿青"]));
     stage.until(30_000);
     assert_eq!(stage.starts().len(), 1);
     assert_eq!(capped(&stage).len(), 1);
@@ -318,7 +318,7 @@ fn switching_to_a_scene_without_the_number_removes_the_cap() {
     };
     stage.at(0, switch(Some(5_000)));
     stage.at(100, switch(None));
-    stage.at(1_000, written("T1", Kind::Plain));
+    stage.post(1_000, written("T1", Kind::Plain));
     stage.until(40_000);
     assert_eq!(played(&stage), [1, 2, 3, 4, 5]);
 }

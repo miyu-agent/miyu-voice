@@ -25,9 +25,9 @@ mod sound;
 mod whom;
 
 pub use floor::{
-    Action, DONE_MAX, Event, Floor, FloorConfig, Held, Judged, Kind, Mode, Note, Odd, PLAIN_MAX,
-    POSTS_MAX, Previous, QUEUE_MAX, RECENT_MAX, Reached, Reason, Row, SENTENCE_TEXT_MAX,
-    SPOKEN_TEXT_MAX, Sentence, Situation, Span, Start, State, WORDS_MAX, What, Why, Written,
+    Action, DONE_MAX, Event, Floor, FloorConfig, Held, Judged, Kind, Mode, Note, Odd, POSTS_MAX,
+    Previous, QUEUE_MAX, RECENT_MAX, Reached, Reason, Row, SENTENCE_TEXT_MAX, SPOKEN_TEXT_MAX,
+    Sentence, Situation, Span, Start, State, WORDS_MAX, What, Why, Written,
 };
 pub use sound::named;
 pub use whom::Whom;

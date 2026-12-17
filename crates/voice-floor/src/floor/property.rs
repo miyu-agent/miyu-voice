@@ -10,6 +10,10 @@
 //!   `cut_after`）。
 //! - 换会话（施工 LV-11，`Switch` 也在随机事件里）：`Switch` 以后、下一个交进来的事件以前，不交「开始一轮」；切换以后开始
 //!   的轮不回切换以前交进来的行。
+//! - 单位（施工 LV-36）：文字先交来（`Written`、`Follow`），过一会儿报好，有时撤掉、有时报好以后又撤、有时一直不好。检查里
+//!   照规则另记一份两类队（`check_units`）：开轮的单位一定是它那一类的队头、报过好、没撤；同一类照交来的先后开、不越过队头；
+//!   单位只因为开轮、撤掉、「让它停」、换会话、队满了丢最早的而离开队；跑完以后场控里留着的和另记的一样多（不会因为等久了
+//!   悄悄消失）。
 //!
 //! 听的事件照真的样子来（施工 LV-6）：开口、停顿、接着说、结束都比人声真实的时刻晚到一会儿，带着真实的时刻；人声中间
 //! 随机停几下；偶尔带的时刻比到的时刻还晚一点（采样换算的误差，场控要夹住）。
@@ -20,7 +24,7 @@ use std::collections::BTreeMap;
 
 use super::rng::Rng;
 use crate::{Action, Event, Floor, FloorConfig, Judged, Kind, Mode, Sentence, To, Written};
-use check::{check, check_rounds, check_switch};
+use check::{Queues, check, check_rounds, check_switch, check_units};
 
 /// 排着的事件的位置：时间和先后。
 type Key = (u64, u64);
@@ -123,22 +127,7 @@ impl World {
                     });
                     self.schedule(quiet + delay, judged);
                 }
-                45..=79 => {
-                    let kind = match self.range(0, 9) {
-                        0..=5 => Kind::Plain,
-                        6..=7 => Kind::Named,
-                        _ => Kind::Paid {
-                            words: vec!["阿青".to_string()],
-                        },
-                    };
-                    let written = Written {
-                        id: format!("w{at}"),
-                        from: "观众".to_string(),
-                        text: "随便说点什么".to_string(),
-                        kind,
-                    };
-                    self.schedule(at, Event::Written(written));
-                }
+                45..=79 => self.text(at),
                 80..=84 => {
                     let on = self.chance(50);
                     self.schedule(at, Event::Address { on });
@@ -187,6 +176,63 @@ impl World {
                     self.schedule(at, event);
                 }
             }
+        }
+    }
+
+    /// 一条文字或者一个后续（施工 LV-36），连同宿主那一头怎么对待它。
+    fn text(&mut self, at: u64) {
+        let kind = match self.range(0, 9) {
+            0..=5 => Kind::Plain,
+            6..=7 => Kind::Named,
+            _ => Kind::Paid {
+                words: vec!["阿青".to_string()],
+            },
+        };
+        // 施工 LV-36：有时是宿主建的后续。
+        let follow = self.chance(15);
+        let id = if follow {
+            format!("f{at}")
+        } else {
+            format!("w{at}")
+        };
+        let event = if follow {
+            Event::Follow {
+                id: id.clone(),
+                kind,
+            }
+        } else {
+            Event::Written(Written {
+                id: id.clone(),
+                from: "观众".to_string(),
+                text: "随便说点什么".to_string(),
+                kind,
+            })
+        };
+        self.schedule(at, event);
+        self.settle(at, &id);
+    }
+
+    /// 宿主那一头怎么对待一个单位（施工 LV-36）：多半过一会儿报好；有时撤掉；有时报好以后又撤（可能已经开了轮）；偶尔
+    /// 一直不好（挡着同一类后面的，直到「让它停」、换会话）。
+    fn settle(&mut self, at: u64, id: &str) {
+        let ready = Event::Ready { id: id.to_string() };
+        let withdraw = Event::Withdraw { id: id.to_string() };
+        match self.range(0, 99) {
+            0..=79 => {
+                let when = at + self.range(0, 6_000);
+                self.schedule(when, ready);
+            }
+            80..=91 => {
+                let when = at + self.range(0, 6_000);
+                self.schedule(when, withdraw);
+            }
+            92..=97 => {
+                let when = at + self.range(0, 3_000);
+                self.schedule(when, ready);
+                let later = when + self.range(0, 6_000);
+                self.schedule(later, withdraw);
+            }
+            _ => {}
         }
     }
 
@@ -357,6 +403,8 @@ fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
     let mut cross_round = 0;
     let mut switches = 0;
     let mut capped = 0;
+    let mut units = 0;
+    let mut withdrawn = 0;
     for seed in 0..1_000 {
         let mut world = World::new(seed);
         world.script(300_000);
@@ -367,6 +415,17 @@ fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
         assert!(problems.is_empty(), "seed {seed}: {problems:?}");
         let problems = check_switch(&world.record);
         assert!(problems.is_empty(), "seed {seed}: {problems:?}");
+        let mut queues = Queues::default();
+        let problems = check_units(&world.record, &mut queues);
+        assert!(problems.is_empty(), "seed {seed}: {problems:?}");
+        let held = world.floor.held();
+        assert_eq!(
+            (held.paid, held.texts),
+            queues.lengths(),
+            "seed {seed}: 场控里留着的单位和照规则另记的不一样多"
+        );
+        units += queues.started;
+        withdrawn += queues.withdrawn;
         switches += world
             .record
             .iter()
@@ -393,4 +452,7 @@ fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
     assert!(cross_round > 10_000, "rounds {cross_round}");
     assert!(switches > 1_000, "switches {switches}");
     assert!(capped > 100, "capped {capped}");
+    // 施工 LV-36：单位真的开了很多轮、真的撤了很多个。
+    assert!(units > 10_000, "units {units}");
+    assert!(withdrawn > 1_000, "withdrawn {withdrawn}");
 }

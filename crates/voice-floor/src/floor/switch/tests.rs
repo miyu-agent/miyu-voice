@@ -89,7 +89,7 @@ fn a_switch_has_no_quiet_period_and_lifts_an_earlier_one() {
                 },
             );
         }
-        stage.at(hush + 2_000, written("p1", Kind::Plain));
+        stage.post(hush + 2_000, written("p1", Kind::Plain));
         stage.until(hush + 40_000);
         let starts = stage.starts();
         (
@@ -106,9 +106,9 @@ fn a_switch_has_no_quiet_period_and_lifts_an_earlier_one() {
 #[test]
 fn a_switch_forgets_what_was_waiting_and_counts_silence_from_itself() {
     let (mut stage, first) = speaking(3);
-    stage.at(first + 100, paid("g1", &["阿青"]));
-    stage.at(first + 200, written("n1", Kind::Named));
-    stage.at(first + 300, written("p1", Kind::Plain));
+    stage.post(first + 100, paid("g1", &["阿青"]));
+    stage.post(first + 200, written("n1", Kind::Named));
+    stage.post(first + 300, written("p1", Kind::Plain));
     let at = first + 500;
     stage.at(
         at,
@@ -119,8 +119,8 @@ fn a_switch_forgets_what_was_waiting_and_counts_silence_from_itself() {
     );
     let held = stage.floor.held();
     assert_eq!(
-        (held.paid, held.named, held.plain, held.owed, held.addressed),
-        (0, 0, 0, 0, 0)
+        (held.paid, held.texts, held.owed, held.addressed),
+        (0, 0, 0, 0)
     );
     stage.until(at + 100_000);
     let starts: Vec<_> = stage.starts().into_iter().skip(1).collect();
@@ -138,7 +138,7 @@ fn a_switch_forgets_what_was_waiting_and_counts_silence_from_itself() {
 #[test]
 fn owed_thanks_and_cooldowns_are_forgotten() {
     let mut stage = Stage::new(4).player();
-    stage.at(1_000, paid("g1", &["阿青"]));
+    stage.post(1_000, paid("g1", &["阿青"]));
     stage.at(1_100, sentence(1, 1, 3_000));
     stage.at(1_200, Event::RoundEnded { round: 1 });
     stage.at(
@@ -156,12 +156,18 @@ fn owed_thanks_and_cooldowns_are_forgotten() {
             .iter()
             .any(|(_, note)| matches!(note.what, What::Owe(_)))
     );
-    // 普通文字的一轮一句不出：翻倍；不切换时下一条要等 8 秒，切换以后照「刚起来」只等离 AI 停下的 4 秒。
+    // 普通文字的一轮一句不出：原来翻倍（不切换时下一条要等 8 秒，第 9100 毫秒）；施工 LV-36 起普通的文字不翻倍，切换不切换
+    // 下一条都是来了就开始（AI 还没出过声，不用等）。
     let run = |switch: bool| {
         let mut stage = Stage::new(5).player();
-        stage.at(1_000, written("p1", Kind::Plain));
+        stage.post(1_000, written("p1", Kind::Plain));
         stage.at(1_100, Event::RoundEnded { round: 1 });
-        assert!(stage.noted(What::Double(Reason::Plain, 8_000)));
+        assert!(
+            !stage
+                .notes()
+                .iter()
+                .any(|(_, note)| matches!(note.what, What::Double(..)))
+        );
         if switch {
             stage.at(
                 2_000,
@@ -171,11 +177,11 @@ fn owed_thanks_and_cooldowns_are_forgotten() {
                 },
             );
         }
-        stage.at(3_000, written("p2", Kind::Plain));
+        stage.post(3_000, written("p2", Kind::Plain));
         stage.until(30_000);
         stage.starts().get(1).map(|(at, _)| *at)
     };
-    assert_eq!(run(false), Some(9_100));
+    assert_eq!(run(false), Some(3_000));
     assert_eq!(run(true), Some(3_000));
 }
 
@@ -337,20 +343,25 @@ fn a_sentence_let_finish_is_stopped_by_a_switch() {
     assert_eq!(acted_since(&stage, first + 1_700), [Action::Stop]);
 }
 
-/// 第 3 条：「它选择不说」翻的倍忘掉。AI 上一次说话（不是在回应说话的人，不算聊得正热）以后，普通文字那一轮一句不出，
-/// 下一条要离那一轮结束 8 秒；切换以后照原值、从 AI 说完算 4 秒（已经过了，马上开始）。
+/// 原来第 3 条的「普通文字翻的倍忘掉」：AI 上一次说话以后，普通文字那一轮一句不出，下一条要离那一轮结束 8 秒（第 14100
+/// 毫秒），切换以后照原值。施工 LV-36 起普通的文字不翻倍：切换不切换，下一条都只等离 AI 说完 4 秒（已经过了，来了就开始）。
 #[test]
-fn the_doubled_wait_for_plain_texts_is_forgotten() {
+fn a_plain_text_after_a_silent_plain_round_waits_only_for_the_ai_end() {
     let run = |switch: bool| {
         let mut stage = Stage::new(11).player();
-        stage.at(1_000, written("n1", Kind::Named));
+        stage.post(1_000, written("n1", Kind::Named));
         stage.at(1_000, sentence(1, 1, 1_000));
         stage.at(1_010, Event::RoundEnded { round: 1 });
         stage.until(2_100);
-        stage.at(2_100, written("p1", Kind::Plain));
+        stage.post(2_100, written("p1", Kind::Plain));
         stage.until(6_000);
         stage.at(6_100, Event::RoundEnded { round: 2 });
-        assert!(stage.noted(What::Double(Reason::Plain, 8_000)));
+        assert!(
+            !stage
+                .notes()
+                .iter()
+                .any(|(_, note)| matches!(note.what, What::Double(..)))
+        );
         if switch {
             stage.at(
                 6_500,
@@ -360,7 +371,7 @@ fn the_doubled_wait_for_plain_texts_is_forgotten() {
                 },
             );
         }
-        stage.at(7_000, written("p2", Kind::Plain));
+        stage.post(7_000, written("p2", Kind::Plain));
         stage.until(20_000);
         stage
             .starts()
@@ -371,7 +382,7 @@ fn the_doubled_wait_for_plain_texts_is_forgotten() {
     let without = run(false);
     let with = run(true);
     assert_eq!(without[..2], with[..2]);
-    assert_eq!(without[2], (14_100, Reason::Plain));
+    assert_eq!(without[2], (7_000, Reason::Plain));
     assert_eq!(with[2], (7_000, Reason::Plain));
 }
 
@@ -379,7 +390,7 @@ fn the_doubled_wait_for_plain_texts_is_forgotten() {
 #[test]
 fn silence_counts_from_the_switch_even_when_nothing_was_playing() {
     let mut stage = Stage::new(12).player();
-    stage.at(1_000, written("n1", Kind::Named));
+    stage.post(1_000, written("n1", Kind::Named));
     stage.at(1_000, sentence(1, 1, 1_000));
     stage.at(1_010, Event::RoundEnded { round: 1 });
     stage.at(
