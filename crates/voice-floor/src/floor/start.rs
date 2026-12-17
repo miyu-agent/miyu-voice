@@ -187,6 +187,10 @@ impl Floor {
         let settled = self.settled_at();
         // 这一类留着的轮（施工 LV-47）是队头：它那一类的条件照旧，「报好」的时刻算它留下的时刻。
         let parked = self.parked_as(reason).map(|round| round.activity);
+        // 自己开口的两种关着（施工 LV-55）：不开始；留着的（被打断、被让开的）照旧能接着说。
+        if self.reserved && parked.is_none() && matches!(reason, Reason::Unsure | Reason::Silence) {
+            return None;
+        }
         let class_parked = self.parked_index(reason).is_some();
         match reason {
             // 主人的单位：队头好了就开，不等人声静够、聊得正热、「让它停」以后那段时间（它就是主人的话，施工 LV-43）。

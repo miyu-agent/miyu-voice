@@ -2,25 +2,19 @@ use serde_json::json;
 
 use super::Choice;
 
-/// 没设的照默认，`venue.session` 不带人格、预设（核心照自己的默认造）；设了的带上；换了设置的另开（`fresh`）。
+/// 没设的照默认（空的）；设了的去掉两头空白。施工 LV-55 起 `venue.session` 由宿主照它建（带不带人格、预设、`fresh` 的测试在
+/// `host/desk/tests/home.rs`）。
 #[test]
 fn only_chosen_persona_and_preset_go_into_venue_session() {
     let none = Choice::from_config(json!({}).as_object().unwrap());
     assert_eq!(none, Choice::default());
-    assert_eq!(
-        none.session_params("voice:local", "voice:owner", false),
-        json!({"venue": "voice:local", "kind": "private", "peer": "voice:owner", "images": false})
-    );
     let chosen = Choice::from_config(
         json!({"voice-assistant.persona": " coder ", "voice-assistant.preset": "full"})
             .as_object()
             .unwrap(),
     );
-    assert_eq!(
-        chosen.session_params("voice:local", "voice:owner", true),
-        json!({"venue": "voice:local", "kind": "private", "peer": "voice:owner", "images": false,
-               "persona": "coder", "preset": "full", "fresh": true})
-    );
+    assert_eq!(chosen.persona, "coder");
+    assert_eq!(chosen.preset, "full");
 }
 
 /// 记下的那一份读得回来；没记过的当默认（以前的版本只会照默认开，升上来、没设的不另开）。

@@ -82,7 +82,7 @@ jobs:
           [ -f "dist/say/$need" ] || { echo "包里少了 say/$need"; exit 1; }
         done
 
-  # 包里：清单、bin/miyu-voice-assistant。唤醒词、人声检测的模型第一次启动时下载（施工 VO-11 定）。
+  # 包里：清单、bin/miyu-voice-assistant、page/（「认识的人」，施工 LV-55）。唤醒词、人声检测、声纹的模型第一次启动时下载（施工 VO-11 定）。
   assistant:
     strategy:
       fail-fast: false
@@ -112,8 +112,10 @@ jobs:
         if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
         rm -rf dist/voice-assistant && mkdir -p dist/voice-assistant/bin
         cp package/voice-assistant/package.toml dist/voice-assistant/
+        # 「认识的人」那一页（施工 LV-55，从试用包搬来）。
+        cp -R package/voice-assistant/page dist/voice-assistant/
         cp "target/release/miyu-voice-assistant$exe" dist/voice-assistant/bin/
         cp LICENSE THIRD-PARTY-LICENSES.txt dist/voice-assistant/
-        for need in package.toml THIRD-PARTY-LICENSES.txt "bin/miyu-voice-assistant$exe" LICENSE; do
+        for need in package.toml THIRD-PARTY-LICENSES.txt "bin/miyu-voice-assistant$exe" LICENSE page/index.html; do
           [ -f "dist/voice-assistant/$need" ] || { echo "包里少了 voice-assistant/$need"; exit 1; }
         done

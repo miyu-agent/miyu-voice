@@ -295,3 +295,22 @@ fn a_second_voice_makes_the_floor_cautious() {
     assert_eq!(mode(false), Some(Mode::Active));
     assert_eq!(mode(true), Some(Mode::Cautious));
 }
+
+/// 施工 LV-55：自己开口的两种轮关掉以后（语音助手叫唤醒词才听），不确定的语音、安静了很久都不开始一轮；叫了它照常回。
+#[test]
+fn with_proactive_rounds_off_only_addressed_speech_starts_a_round() {
+    let mut stage = Stage::new(named_config());
+    stage.at(0, Msg::Control(Control::Proactive(false)));
+    stage.say(1_000, "今天好热啊");
+    stage.advance(120_000);
+    let starts = |stage: &Stage| {
+        stage
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, Call::Start { .. }))
+            .count()
+    };
+    assert_eq!(starts(&stage), 0);
+    stage.say(121_000, "小满，在吗");
+    assert_eq!(starts(&stage), 1);
+}

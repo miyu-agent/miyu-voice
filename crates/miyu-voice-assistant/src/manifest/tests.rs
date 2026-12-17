@@ -62,19 +62,22 @@ fn the_assistant_page_shows_the_voice_settings_of_say() {
     }
 }
 
-/// 施工 VL-1（核心不再写死语音助手）：清单写明 `voice` 平台上的主人是 `voice:owner`（和程序替主人说话用的那个号是同一个），
+/// 施工 VL-1（核心不再写死语音助手）（LV-55 起平台多了 `live`）：清单写明 `voice` 平台上的主人是 `voice:owner`（和程序替主人说话用的那个号是同一个），
 /// 语音会话在本机会话列表里的组名三种语言都有；读得懂这两格的核心是 2026.12.1 起（再旧的拒这份清单）。
 #[test]
 fn the_manifest_names_the_owner_and_the_session_group() {
     let assistant = manifest("voice-assistant");
     let connection = table(&assistant, &["connection"]).expect("[connection]");
-    assert_eq!(
-        connection.get("platform").and_then(Item::as_str),
-        Some("voice")
-    );
+    // 施工 LV-55：平台另有 `live`（直播包交来的直播间会话），语音的还是头一个。
+    let platforms: Vec<&str> = connection
+        .get("platform")
+        .and_then(Item::as_array)
+        .map(|platforms| platforms.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    assert_eq!(platforms, ["voice", "live"]);
     assert_eq!(
         connection.get("owner").and_then(Item::as_str),
-        Some(crate::conversation::OWNER)
+        Some(crate::service::OWNER)
     );
     let sessions = connection
         .get("sessions")

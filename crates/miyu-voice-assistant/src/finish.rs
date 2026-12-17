@@ -1,16 +1,10 @@
 //! 她自己结束这一场对话（施工 VO-51，项目主人 12-02：「我和 AI 说没他的事情了，它没法自己主动结束这次监听」）：工具
 //! `end_conversation`，只在语音场所 `voice:local` 里给（场所插件 [`PLUGIN`]，`venue.plugins` 在开会话时报，见
-//! [`crate::conversation`]）。调了以后这一轮说的照样念完，念完不开追问窗口，回到只等唤醒词；结束的时候同自己结束的一样弹
+//! [`crate::host`] 开会话时）。调了以后这一轮说的照样念完，念完不开追问窗口，回到只等唤醒词；结束的时候同自己结束的一样弹
 //! 「对话结束」。结果带 `end_turn`：道别的话写在调它之前。给模型看的字写英文短句，记在 `docs/prompt-ledger.md`。
-
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use miyu_ext::{Reply, Tool};
 use serde_json::json;
-
-use crate::capture::Switches;
-use crate::conversation::Conversation;
 
 /// 工具名。
 pub const NAME: &str = "end_conversation";
@@ -36,11 +30,14 @@ pub fn spec() -> Tool {
         .display_name(json!({"zh": "结束对话", "en": "End conversation", "ja": "会話を終える"}))
 }
 
-/// 办一次：这一场对话念完就结束，唤醒以后等下一句的那一段也收掉。
-pub fn call(conversation: Option<Arc<Conversation>>, switches: &Switches, session: &str) -> Reply {
-    if !conversation.is_some_and(|conversation| conversation.finish(session)) {
-        return Reply::failed(NOT_LISTENING);
-    }
-    switches.ended.store(true, Ordering::SeqCst);
+/// 结束了的结果：这一轮到此为止（道别的话写在调它之前）。窗口、「对它说」由助手收（`Service::finish`）。
+#[must_use]
+pub fn ended() -> Reply {
     Reply::text(ENDED).end_turn()
+}
+
+/// 不是助手正在听的那个会话的报错。
+#[must_use]
+pub fn not_listening() -> Reply {
+    Reply::failed(NOT_LISTENING)
 }

@@ -413,3 +413,31 @@ fn the_name_making_up_round_waits_for_the_voice_too() {
     assert_eq!(starts.len(), 2);
     assert_eq!((starts[1].0, starts[1].1.reason), (4_000, Reason::Thanks));
 }
+
+/// 施工 LV-55：自己开口的两种轮关着时（语音助手「叫唤醒词才听」），安静多久、听到不确定的话都不开始；对 AI 说的照常开；
+/// 打开以后安静了很久又照常开始。
+#[test]
+fn with_proactive_rounds_off_only_speech_meant_for_the_ai_starts_a_round() {
+    let mut stage = Stage::new(5).player().backend(200, 1_000, 1);
+    stage.at(0, Event::Proactive { on: false });
+    stage.at(0, Event::Onset { at: 0 });
+    stage.at(1_000, Event::Quiet { at: 1_000 });
+    stage.at(1_100, judged("u1", To::Unsure, 1_000));
+    stage.until(200_000);
+    assert!(stage.starts().is_empty(), "{:?}", reasons(&stage));
+    stage.at(200_000, Event::Onset { at: 200_000 });
+    stage.at(201_000, Event::Quiet { at: 201_000 });
+    stage.at(201_100, to_ai("a1", 201_000));
+    stage.until(260_000);
+    assert_eq!(reasons(&stage).len(), 1);
+    assert_eq!(reasons(&stage)[0].1, Reason::Addressed);
+    stage.at(260_000, Event::Proactive { on: true });
+    stage.until(400_000);
+    assert!(
+        reasons(&stage)
+            .iter()
+            .any(|(_, reason)| *reason == Reason::Silence),
+        "{:?}",
+        reasons(&stage)
+    );
+}

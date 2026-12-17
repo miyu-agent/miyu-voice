@@ -187,6 +187,7 @@ impl Heart {
                 self.feed_floor(Event::Address { on });
             }
             Control::Hush => self.feed_floor(Event::Hush),
+            Control::Proactive(on) => self.feed_floor(Event::Proactive { on }),
             Control::Switch {
                 plain_after,
                 speak_max,

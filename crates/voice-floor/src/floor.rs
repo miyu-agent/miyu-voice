@@ -115,6 +115,8 @@ pub struct Floor {
     kind_end: [Option<u64>; 2],
     /// 不确定的上一轮开始的时间（两次之间的间隔从这里算）。
     unsure_start: Option<u64>,
+    /// 自己开口的两种轮关着（施工 LV-55，[`Event::Proactive`]）。
+    reserved: bool,
     /// 最近一次换会话的时刻（施工 LV-11）：「当前情况」里的安静时长不早于它。
     switched_at: Option<u64>,
     /// 最近一次换会话以前发出去的最后一个轮的编号：编号不大于它的轮是旧的，迟到的事件只记一笔。
@@ -243,6 +245,7 @@ impl Floor {
             doubled: [0; 2],
             kind_end: [None; 2],
             unsure_start: None,
+            reserved: false,
             switched_at: None,
             switched: 0,
             old_ids: VecDeque::new(),
@@ -372,6 +375,7 @@ impl Floor {
             } => self.switch(now, plain_after, speak_max, out),
             Event::Direct { round } => self.direct(round, out),
             Event::Cancel { round } => self.cancel(now, round, out),
+            Event::Proactive { on } => self.reserved = !on,
             Event::Tick => {}
         }
     }

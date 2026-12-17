@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# 试用包 voice-trial 对真核心的端到端（施工 LV-5），照 run-turn.sh 搭：独立的数据根（调用的一方设好 MIYU_HOME，并且是空的）、
+# 对话引擎对真核心的端到端（施工 LV-5；LV-55 起引擎在语音助手 voice-assistant 里，原来在试用包），照 run-turn.sh 搭：独立的数据根（调用的一方设好 MIYU_HOME，并且是空的）、
 # 假的对话服务（fake_chat_talk.py，控制文件定每一轮怎么答）、假的合成服务（fake_tts_sine.py，回正弦波），把 voice-input、
-# say、voice-trial 三个包从目录装进去。试用包的「麦克风」是拼好的 wav（MIYU_TALK_TEST_MIC，talk_mic.py 拼），放出来的声音经
+# say、voice-assistant 三个包从目录装进去（语音助手照「一直在听」）。引擎的「麦克风」是拼好的 wav（MIYU_TALK_TEST_MIC，talk_mic.py 拼），放出来的声音经
 # ALSA 的 file 插件写进管道，record_paced.py 照实时的速度读、每 10 毫秒量一次（同 gap.sh 的办法），talk_measure.py 找出一句句。
 #   run-talk.sh roundtrip|duck|blip|stop|unsure|scene|paid|readout|saytool|saytext|banned|pace|runaway|aside|cap|people|
 #               parallel|lanes|silent|stopall|ownerlane|longtask|longsilent|resume|resumeowner|typed|report|cleared|twice
@@ -19,7 +19,7 @@
 #   22 秒关掉场景，再调 conversation.status。结尾印两次 status 里的数，和「第一轮说完到第二轮开始」隔多久（不短于 6000）。
 #   runaway（施工 LV-19；LV-43 改了，见最后一段，下面四行是原来的说法）：3 秒一条文字，假模型一直只调 history、不说话（工具结果以后
 #   接着调，最多 9 次）；14 秒再来一条，回答一句。
-#   看它在第 4 次回答以后收住（这一轮假模型收到 4 个请求）、推了一条 runaway、看到收住的那一笔马上调一次 miyu talk status、
+#   看它在第 4 次回答以后收住（这一轮假模型收到 4 个请求）、推了一条 runaway、看到收住的那一笔马上调一次 miyu listen status、
 #   第二条照常念出来。假模型交出工具调用以后等 HOLD 秒（默认 0.3，模拟模型流式写参数）再结束这次回答：12-17 试过 HOLD=0，四次回答
 #   一共 40 毫秒，收住的「打断」到核心以前核心已经跑完第 4 个工具、发出了第 5 个请求（随即被打断，会话里没有第 5 次回答）。
 #   aside（施工 LV-21）：3 秒一条文字，假模型的回答整句是括号里的旁白「（不插话。）」；8 秒再来一条，回答一句。看第一轮不合成、
@@ -27,17 +27,17 @@
 #   cap（施工 LV-23）：开场景时带 speak_max_ms 2500，接着调 conversation.status；3 秒一条文字，假模型回五句、每句七个字（假的合成
 #   服务每个字 0.15 秒，一句约 1 秒）；16 秒再来一条，回答一句。看第一轮念了两句就收住（施工 LV-25：两句约 2 秒，第三句念了
 #   会超过 2500，不开始；录音里第二轮以前两句）、假合成第一轮收到的请求不多于五个、推了一条 capped（dropped 是 3）、看到收住的
-#   那一笔马上调一次 miyu talk status、第二轮的模型请求里有「prepared but not spoken」那一句，列的是没念的三句。
+#   那一笔马上调一次 miyu listen status、第二轮的模型请求里有「prepared but not spoken」那一句，列的是没念的三句。
 #   people（施工 LV-33）：「对它说」关着；经 head.py 调 package.call：people.enroll.start（小林、有描述、主人）以后每秒调一次
 #   people.enroll.status 记进 $D/enroll-status.log，直到 done 或者 failed；麦克风 14 秒以后是主播的几段话（攒人声用）。再调
-#   people.list、people.update（改描述）、people.remove，印 miyu talk status。结尾印 voiced_ms 是不是一直不降、最后的状态、
+#   people.list、people.update（改描述）、people.remove，印 miyu listen status。结尾印 voiced_ms 是不是一直不降、最后的状态、
 #   列表里这个人的描述和主人。
 # 施工 LV-43（并行处理、串行播放；假模型的一项可以写 match，只给「这一轮的那几行」含这几个字的请求用），结尾经 units_report.py 印字幕
 # 事件、开轮的先后、单位之间的空白、同时在写几条、分叉、venue.delivered、busy：
 #   parallel：3 秒、3.1 秒两条，第一条假模型 4 秒才回、第二条马上回：第二条在支线上先写好，照交来的先后第一条先播。
 #   lanes：3 秒起每 0.1 秒一条、一共九条，每条假模型 3 秒才回：同时在写的不超过 4 条（主线加 3 条支线），照先后播，第九条回 busy。
 #   silent：三条，中间那条假模型调 stay_silent：只播两条，推 dropped（silent），第三条不被挡。
-#   stopall：四条，第一条的回答很长；第一条播着的时候 miyu talk stop：后面三条都不播、推 dropped（stopped）。
+#   stopall：四条，第一条的回答很长；第一条播着的时候 miyu listen stop：后面三条都不播、推 dropped（stopped）。
 #   ownerlane：「对它说」开着；12 秒一条文字（假模型 16 秒才回，主线一直写到 28 秒），20 秒主播对它说一句：主播的回答在支线上写、先播。
 #   longtask：3 秒一条，假模型先说一句、再连调 3 次工具（每次之间等 2 秒）、最后再说一句；5 秒再来一条，马上回一句：第一条的头一句
 #   先播，第二条在第一条的工具还没跑完时就播了，第一条最后那一句作为后续（T<序号>+1）在之后播。
@@ -77,7 +77,7 @@ case "$SC" in roundtrip|duck|blip|stop|unsure|scene|paid|readout|saytool|saytext
 LIVE=; case "$SC" in scene|paid|readout|saytool|saytext|banned|pace|runaway|aside|cap|parallel|lanes|silent|stopall|ownerlane|longtask|longsilent|resume|resumeowner|typed|report|cleared|twice) LIVE=1 ;; esac
 case "$S" in /*) ;; *) echo "MIYU_VOICE_E2E must be absolute" >&2; exit 2;; esac
 [ -z "$(ls -A "$MIYU_HOME" 2>/dev/null)" ] || { echo "MIYU_HOME is not empty: $MIYU_HOME" >&2; exit 2; }
-SRC=${TALK_AUDIO:?}; ASR=${TALK_ASR:?}; VAD=${TALK_VAD:?}; SPK=${TALK_SPK:?}
+SRC=${TALK_AUDIO:?}; ASR=${TALK_ASR:?}; VAD=${TALK_VAD:?}; SPK=${TALK_SPK:?}; KWS=${TALK_KWS:?}
 CHAT=${CHAT_PORT:-18971}; TTS=${TTS_PORT:-18972}
 D=$S/$SC
 rm -rf -- "$D"; mkdir -p "$D/pkg"; mkfifo "$D/out.fifo"
@@ -184,21 +184,25 @@ case $SC in cleared|twice) c providers.fake.models.fake-model.window 20000; c pr
 # 模型拷进各个包的缓存目录（下载的那一路不走）：写下「装好了」的记号。
 place() { mkdir -p "$1"; cp --reflink=auto "${@:2}" "$1/"; touch "$1/.done"; }
 place $MIYU_HOME/var/cache/voice-input/sense-voice-int8-2024-07-17 $ASR/model.int8.onnx $ASR/tokens.txt
-place $MIYU_HOME/var/cache/voice-trial/silero-vad "$VAD"
-place $MIYU_HOME/var/cache/voice-trial/wespeaker-zh-cnceleb-resnet34 "$SPK"
-for id in voice-input say voice-trial; do
+place $MIYU_HOME/var/cache/voice-assistant/silero-vad "$VAD"
+place $MIYU_HOME/var/cache/voice-assistant/wespeaker-zh-cnceleb-resnet34 "$SPK"
+# 唤醒词的模型（施工 LV-55：语音助手起来要它；KWS 是解开的 sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01 目录）。
+place $MIYU_HOME/var/cache/voice-assistant/kws-zipformer-wenetspeech-3.3M-2024-01-01 $KWS/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx $KWS/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx $KWS/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx $KWS/tokens.txt
+for id in voice-input say voice-assistant; do
   mkdir -p $D/pkg/$id/bin; cp $V/package/$id/package.toml $D/pkg/$id/; cp $V/target/$P/miyu-$id $D/pkg/$id/bin/
-  # 包自带的页面（施工 LV-33：voice-trial 的「认识的人」）。
+  # 包自带的页面（施工 LV-33：「认识的人」，LV-55 起在语音助手里）。
   [ -d $V/package/$id/page ] && cp -r $V/package/$id/page $D/pkg/$id/
 done
 for id in voice-input say; do $M pkg install --yes $D/pkg/$id 2>&1 | tail -1; done
 c say.engine openai; c say.openai.base_url http://127.0.0.1:$TTS/v1; c say.openai.model fake-tts
-$M pkg install --yes $D/pkg/voice-trial 2>&1 | tail -1
+$M pkg install --yes $D/pkg/voice-assistant 2>&1 | tail -1
+# 施工 LV-55：试用包并进了语音助手，这些场景照「一直在听」跑（原来试用包就是一直在听）。
+c voice-assistant.listening always
 # 试用包说「running: true」的时候引擎已经起来、收音的线程马上开始喂：喂的起点不晚于这一刻（量第一句离那句话结束多久用）。
-for _ in $(seq 100); do $M talk status 2>/dev/null | grep -q "running: true" && break; sleep 0.2; done
+for _ in $(seq 100); do $M listen status 2>/dev/null | grep -q "running: true" && break; sleep 0.2; done
 T0=$(date +%s.%N)
 # 施工 LV-33 起新登记的人默认不是主人：带 --owner，和以前「头一个登记的人是主人」一样。
-say "enroll: $($M talk enroll 阿明 --owner --wav $D/enroll.wav 2>&1)"
+say "enroll: $($M listen enroll 阿明 --owner --wav $D/enroll.wav 2>&1)"
 if [ -n "$LIVE" ]; then
   # 假直播包的脚本：时刻从 T0（喂麦克风的起点不晚于它）算。
   BANNED=; [ $SC = banned ] && BANNED=', "banned": ["样本禁词"]'
@@ -242,14 +246,14 @@ JSON
 fi
 # scene：「对它说」开着 15 秒没人说话会自己关掉（LV-2），主播在 20 秒处开口，所以等到 T0 加 10 秒再打开。
 case $SC in scene|ownerlane|resumeowner) sleep "$(python3 -I -c "import sys, time; print(max(0.0, float(sys.argv[1]) + 10 - time.time()))" $T0)" ;; esac
-case $SC in unsure|paid|readout|pace|runaway|aside|cap|people|parallel|lanes|silent|stopall|longtask|longsilent|resume|typed|report|cleared|twice) ;; *) say "talk: $($M talk on 2>&1)" ;; esac
-say "status:"; $M talk status 2>&1 | sed -n '1,4p'
+case $SC in unsure|paid|readout|pace|runaway|aside|cap|people|parallel|lanes|silent|stopall|longtask|longsilent|resume|typed|report|cleared|twice) ;; *) say "talk: $($M listen on 2>&1)" ;; esac
+say "status:"; $M listen status 2>&1 | sed -n '1,4p'
 
 case $SC in
   stop)
     for _ in $(seq 300); do [ "$(cat $D/tts.log 2>/dev/null | grep -c .)" -ge 2 ] && break; sleep 0.1; done
     # 第一句合成好以后再等 4 秒（播着第二、三句），叫它停。
-    sleep 4; STOP_AT=$(date +%s.%N); say "stop: $($M talk stop 2>&1) (asked at $STOP_AT)"; echo "$STOP_AT" > $D/stop_at
+    sleep 4; STOP_AT=$(date +%s.%N); say "stop: $($M listen stop 2>&1) (asked at $STOP_AT)"; echo "$STOP_AT" > $D/stop_at
     sleep 8 ;;
   duck|blip)
     # 第二句开始合成（假的合成服务收到第二个请求）以后等 5 秒（CUE_DELAY 可以改；12-15 从 3 秒改成 5 秒，记号落在一句中间），写下记号文件。
@@ -263,14 +267,14 @@ case $SC in
   pace) sleep ${WAIT:-26} ;;
   aside) sleep ${WAIT:-25} ;;
   cap)
-    # 看到收住的那一笔就马上调一次 miyu talk status（它的最近事件里要有这一笔）。
-    for _ in $(seq 150); do grep -a -q 'Capped' $MIYU_HOME/var/lib/voice-trial/talk.log 2>/dev/null && break; sleep 0.2; done
-    $M talk status > $D/status-cap.txt 2>&1; say "status right after the cap: $(grep -c Capped $D/status-cap.txt) line(s) with Capped"
+    # 看到收住的那一笔就马上调一次 miyu listen status（它的最近事件里要有这一笔）。
+    for _ in $(seq 150); do grep -a -q 'Capped' $MIYU_HOME/var/lib/voice-assistant/talk.log 2>/dev/null && break; sleep 0.2; done
+    $M listen status > $D/status-cap.txt 2>&1; say "status right after the cap: $(grep -c Capped $D/status-cap.txt) line(s) with Capped"
     sleep ${WAIT:-22} ;;
   runaway)
-    # 施工 LV-43：后台调满 40 批以后收住，推 dropped（runaway）；看到它就马上调一次 miyu talk status。
+    # 施工 LV-43：后台调满 40 批以后收住，推 dropped（runaway）；看到它就马上调一次 miyu listen status。
     for _ in $(seq 300); do grep -a -q '"why":"runaway"' $D/live/received.jsonl 2>/dev/null && break; sleep 0.2; done
-    $M talk status > $D/status-runaway.txt 2>&1; say "status right after the runaway: $(grep -c -E 'interrupt|cancel' $D/status-runaway.txt) line(s) with interrupt or cancel"
+    $M listen status > $D/status-runaway.txt 2>&1; say "status right after the runaway: $(grep -c -E 'interrupt|cancel' $D/status-runaway.txt) line(s) with interrupt or cancel"
     sleep ${WAIT:-10} ;;
   parallel|silent|longsilent) sleep ${WAIT:-25} ;;
   typed|report|cleared|twice)
@@ -324,11 +328,11 @@ for line in open(sys.argv[1]):
   stopall)
     # 第一条的回答合成了两句以后再等 3 秒（播着），叫它停。
     for _ in $(seq 300); do [ "$(cat $D/tts.log 2>/dev/null | grep -c .)" -ge 2 ] && break; sleep 0.1; done
-    sleep 3; STOP_AT=$(date +%s.%N); say "stop: $($M talk stop 2>&1) (asked at $STOP_AT)"; echo "$STOP_AT" > $D/stop_at
+    sleep 3; STOP_AT=$(date +%s.%N); say "stop: $($M listen stop 2>&1) (asked at $STOP_AT)"; echo "$STOP_AT" > $D/stop_at
     sleep ${WAIT:-12} ;;
   readout) sleep ${WAIT:-36} ;;
   people)
-    H() { HEAD_FULL=1 python3 -I $V/tools/e2e/head.py $MIYU_HOME "package.call {\"package\": \"voice-trial\", \"method\": \"$1\", \"params\": ${2:-{\}}}"; }
+    H() { HEAD_FULL=1 python3 -I $V/tools/e2e/head.py $MIYU_HOME "package.call {\"package\": \"voice-assistant\", \"method\": \"$1\", \"params\": ${2:-{\}}}"; }
     say "start: $(H people.enroll.start '{"name": "小林", "note": "常来连麦的朋友", "owner": true}')"
     : > $D/enroll-status.log
     for _ in $(seq 75); do
@@ -344,7 +348,7 @@ people = json.loads(open(sys.argv[1]).read().split(' ', 1)[1])['people']
 print(next((p['id'] for p in people if p['name'] == '小林'), ''))" $D/people-list.txt)
     say "update: $(H people.update '{"id": "'"$ID"'", "note": "主播的朋友，周末常来"}')"
     say "list after update: $(H people.list)"
-    say "status:"; $M talk status 2>&1 | sed -n '3,6p'
+    say "status:"; $M listen status 2>&1 | sed -n '3,6p'
     say "remove: $(H people.remove '{"id": "'"$ID"'"}')"
     say "list after remove: $(H people.list)"
     # 再等一会儿：看登记用的那几段话记进会话以后开没开一轮。
@@ -415,7 +419,7 @@ else:
 try:
     stop = float(open(d + "/stop_at").read())
     last = said[-1]
-    print(f"miyu talk stop asked at {stop:.3f}; the last sound ended at {last['end']:.3f}: {round((last['end'] - stop) * 1000)} ms later")
+    print(f"miyu listen stop asked at {stop:.3f}; the last sound ended at {last['end']:.3f}: {round((last['end'] - stop) * 1000)} ms later")
 except OSError:
     pass
 try:
@@ -487,15 +491,15 @@ for line in open(sys.argv[1]):
             where = "none" if note < 0 else ("after the checkpoint" if check >= 0 and note > check else "no checkpoint before it" if check < 0 else "before the checkpoint")
             print(f"the request for {word}: voice notes in it: {whole.count('Replies in this session are spoken aloud')} ({where})")
 PY
-    grep -a -E '"kind":"(start|delete|cleared)"|Stopped|Round \{' $MIYU_HOME/var/lib/voice-trial/talk.log 2>/dev/null | cut -c1-200 | tail -25 ;;
+    grep -a -E '"kind":"(start|delete|cleared)"|Stopped|Round \{' $MIYU_HOME/var/lib/voice-assistant/talk.log 2>/dev/null | cut -c1-200 | tail -25 ;;
   esac
   case $SC in resume|resumeowner|duck|typed)
     echo "--- resume (LV-47): held, interrupts, the heard fact"
     echo "said held: $(grep -a -o '"outcome":"held"' $D/live/received.jsonl 2>/dev/null | wc -l)"
     echo "round interrupted: $(grep -a -o '"state":"interrupted"' $D/live/received.jsonl 2>/dev/null | wc -l)"
-    echo "session.interrupt by the trial: $(grep -a -c '"kind":"interrupt"' $MIYU_HOME/var/lib/voice-trial/talk.log 2>/dev/null)"
+    echo "session.interrupt by the trial: $(grep -a -c '"kind":"interrupt"' $MIYU_HOME/var/lib/voice-assistant/talk.log 2>/dev/null)"
     echo "the heard fact in the sessions: $(cat $MIYU_HOME/root/sessions/*/0*.jsonl 2>/dev/null | grep -a -c 'cut in while you were speaking')"
-    grep -a -E 'Park|Resume|Hold' $MIYU_HOME/var/lib/voice-trial/talk.log 2>/dev/null | grep -a -o '"at":[0-9]*,"entry":"Floor(Note { what: [A-Za-z]*([0-9]*)' | cut -c1-120 ;;
+    grep -a -E 'Park|Resume|Hold' $MIYU_HOME/var/lib/voice-assistant/talk.log 2>/dev/null | grep -a -o '"at":[0-9]*,"entry":"Floor(Note { what: [A-Za-z]*([0-9]*)' | cut -c1-120 ;;
   esac
   if [ $SC = pace ]; then
     echo "--- pace (LV-17): plain_after_ms in conversation.status, and the gap between the two plain rounds"
@@ -553,7 +557,7 @@ print("saying:", [(e["round"], e["text"]) for e in events if e["kind"] == "sayin
 if tools and text:
     print(f"last history answer at {tools[-1]['t']:.3f}; the text answer at {text[0]['t']:.3f}")
 PY
-    echo "--- miyu talk status right after the runaway (lines with interrupt or cancel)"; grep -a -E 'interrupt|cancel' $D/status-runaway.txt | cut -c1-300
+    echo "--- miyu listen status right after the runaway (lines with interrupt or cancel)"; grep -a -E 'interrupt|cancel' $D/status-runaway.txt | cut -c1-300
   fi
   if [ $SC = aside ]; then
     echo "--- aside (LV-21): tts requests, events, the gap before the second round"
@@ -627,10 +631,10 @@ for i, r in enumerate(reqs):
             texts.append(c[c.find("These sentences"):][:200])
     print(f"request {i + 1} answered {json.dumps(r['behavior'], ensure_ascii=False)[:60]}; prepared-but-not-spoken: {texts}")
 PY
-    echo "--- miyu talk status right after the cap (lines with Capped)"; grep -a Capped $D/status-cap.txt | cut -c1-300
+    echo "--- miyu listen status right after the cap (lines with Capped)"; grep -a Capped $D/status-cap.txt | cut -c1-300
   fi
   echo "--- trial journal: judged lines and scene notes"
-  grep -a -E '"kind":"(scene|write|start|respond|voice|cancel)"|Judged|Withheld|Banned|Aside|Capped|"kind":"(interrupt|delete)"' $MIYU_HOME/var/lib/voice-trial/talk.log 2>/dev/null | cut -c1-400
+  grep -a -E '"kind":"(scene|write|start|respond|voice|cancel)"|Judged|Withheld|Banned|Aside|Capped|"kind":"(interrupt|delete)"' $MIYU_HOME/var/lib/voice-assistant/talk.log 2>/dev/null | cut -c1-400
 fi
 if [ $SC = people ]; then
   echo "--- people (LV-33): enrollment status once a second, then the list"
@@ -652,7 +656,7 @@ one = [p for p in people if p["name"] == "小林"]
 print("in the list:", json.dumps(one, ensure_ascii=False), "; note and owner as asked:", bool(one) and one[0]["note"] == "常来连麦的朋友" and one[0]["owner"] is True)
 PY
   echo "--- trial journal: people, rounds started while enrolling"
-  grep -a -E '"kind":"(people|respond|start)"|Judged' $MIYU_HOME/var/lib/voice-trial/talk.log 2>/dev/null | cut -c1-300
+  grep -a -E '"kind":"(people|respond|start)"|Judged' $MIYU_HOME/var/lib/voice-assistant/talk.log 2>/dev/null | cut -c1-300
 fi
-echo "--- trial stderr"; tail -5 $MIYU_HOME/var/log/voice-trial/stderr 2>/dev/null
+echo "--- trial stderr"; tail -5 $MIYU_HOME/var/log/voice-assistant/stderr 2>/dev/null
 echo "--- notifications or chimes in the core log: $(grep -c -i -E 'notice|chime' $D/core.log)"

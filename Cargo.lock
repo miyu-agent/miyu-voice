@@ -1227,6 +1227,9 @@ dependencies = [
  "sonora",
  "toml_edit",
  "voice-common",
+ "voice-engine",
+ "voice-floor",
+ "voice-hear",
 ]
 
 [[package]]
@@ -1238,19 +1241,6 @@ dependencies = [
  "serde_json",
  "sherpa-onnx",
  "voice-common",
-]
-
-[[package]]
-name = "miyu-voice-trial"
-version = "0.1.0"
-dependencies = [
- "miyu-ext",
- "serde_json",
- "sherpa-onnx",
- "voice-common",
- "voice-engine",
- "voice-floor",
- "voice-hear",
 ]
 
 [[package]]

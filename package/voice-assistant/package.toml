@@ -1,5 +1,7 @@
 # 语音助手（设计见核心仓库 docs/designs/20-语音.md 第九节）：像 Siri 一样在后台常驻，说出唤醒词就能和 AI 对话。它通过总线调用 stt、tts，
 # 不依赖那两个包的包名；它依赖这两个包，所以安装它就会安装全套（设计 20 第二节）。
+# 施工 LV-55 起换上新的对话引擎（原来在不发布的试用包 voice-trial 里）：两种听法（叫唤醒词才听、一直在听），认识的人，
+# 总线上的 conversation（直播包把直播间的会话交过来）。
 
 [package]
 version = "0.1.6"
@@ -17,6 +19,8 @@ icon = "audio-lines"
 prefix = "voice-assistant"
 
 # miyu listen 开始或结束和 AI 的对话，也可以写明 miyu listen on、off。包在安装并启用时一直监听唤醒词，这个命令只控制对话。
+# miyu listen stop 让它停；status 看状态；enroll <名字> [--note <描述>] [--owner] [--wav <文件>] 登记一个人的声音（施工 LV-55，
+# 原来是试用包的 miyu talk）。
 [command]
 name = "listen"
 program = "miyu-voice-assistant"
@@ -25,18 +29,32 @@ about = { en = "Start or end a conversation with the AI", zh = "开始或结束�
 [process]
 args = ["serve"]
 start = "always"
-# audio.record：听唤醒词；audio.play：提示音；packages.call：调 stt、tts；act_for_external：在 voice 场所里替主人说话
-# （主人是下面 [connection] owner 写的号）；events.read：订阅会话，一句一句念出 AI 的回答；sessions.drive：开口打断时
-# 打断这一轮（session.interrupt）；tools：AI 结束这一场语音对话的工具 end_conversation（施工 VO-51，只在语音场所里给）。
+# audio.record：听唤醒词、听人说话；audio.play：提示音、念回答；packages.call：调 stt、tts；act_for_external：在 voice 场所里
+# 替主人说话（主人是下面 [connection] owner 写的号），在别的包交来的直播间会话里记主播的话；events.read：订阅会话；
+# sessions.drive：开始一轮、打断；tools：AI 结束这一场语音对话的工具 end_conversation（施工 VO-51，只在语音场所里给）、
+# 这一轮不说的 stay_silent（施工 LV-55，只在一直在听的语音场所和直播间里给）。
 capabilities = ["audio.record", "audio.play", "packages.call", "act_for_external", "events.read", "sessions.drive", "tools"]
 
 # 场所会话的平台：voice:local 一个场所，只有主人（设计 20 第九节，2026-11-10 定）。owner：这个平台上的主人，程序替主人说话用
 # 这个号（crates/miyu-voice-assistant/src/conversation.rs 的 OWNER），不用写进主人对应表；原来核心写死，核心 VL-1 起照清单认。
 # sessions：语音会话列进终端、网页的会话列表，照这个组名分一组，只读（核心 VL-1）。
+# live（施工 LV-55，原来是试用包的）：和直播包共用的平台，直播包造 live 的场所会话，经总线 conversation.scene 交给这里，两边往
+# 同一个会话里记。
 [connection]
-platform = "voice"
+platform = ["voice", "live"]
 owner = "voice:owner"
 sessions = { en = "Voice assistant", zh = "语音助手", ja = "音声アシスタント" }
+
+# 页面「认识的人」（施工 LV-33，LV-55 从试用包搬来）：多个人，每人有名字、描述、是不是主人，在页面里录声纹。页面调的 people.*
+# 方法只登记成这个包的方法（package.methods），不写进 [export]。
+[page]
+dir = "page"
+
+# 总线上的 conversation（施工 LV-9，LV-55 从试用包搬来）：scene 把引擎切到别的包给的会话上，write 交来一条文字，status 给
+# 直播包的面板。
+[export]
+provides = ["conversation"]
+methods = ["conversation.scene", "conversation.write", "conversation.status"]
 
 [depends]
 packages = ["voice-input", "say"]
@@ -73,6 +91,28 @@ layers = ["system"]
 applies = "now"
 name = { en = "Microphone", zh = "麦克风", ja = "マイク" }
 description = { en = "The device name. If you leave it empty, the system's default input is used.", zh = "麦克风的设备名。不填写时使用系统默认的输入设备。", ja = "デバイス名。空欄はシステムの既定。" }
+
+# 两种听法（施工 LV-55）：叫唤醒词才听（默认），或者一直在听、自己决定什么时候说。别的包交来场景（直播）时一律一直听。
+[settings.listening]
+type = "option"
+default = "wake"
+layers = ["system"]
+applies = "now"
+name = { en = "Listening", zh = "怎么听", ja = "聞き方" }
+description = { en = "Wake word: it listens to you only after you say the wake word. Always: it hears everything said nearby and decides by itself when to speak; what it hears is recorded in the voice session and sent to the model with the next request.", zh = "叫唤醒词才听：说了唤醒词以后才听你说话。一直在听：附近说的话它都听，自己决定什么时候开口；听到的话会记进语音会话，下一次请求时交给模型。", ja = "ウェイクワード：呼ばれてから聞きます。常に聞く：周りの話をすべて聞き、話すタイミングを自分で決めます。聞いた内容は音声セッションに記録され、次の要求でモデルに送られます。" }
+choices = [
+  { value = "wake", name = { en = "Wake word", zh = "叫唤醒词才听", ja = "ウェイクワード" } },
+  { value = "always", name = { en = "Always", zh = "一直在听", ja = "常に聞く" } },
+]
+
+# AI 的名字（施工 LV-55，原来是试用包的）：一直在听时，有人说到这些名字，AI 知道是在叫它。
+[settings.names]
+type = "list"
+element = "text"
+layers = ["system"]
+applies = "program_start"
+name = { en = "AI names", zh = "AI 的名字", ja = "AI の名前" }
+description = { en = "When listening all the time, saying one of these names means talking to the AI. If you leave it empty, saying a name means nothing.", zh = "一直在听时，有人说到这些名字，AI 知道是在叫它。不填写时，叫名字不起作用。", ja = "常に聞いているとき、この名前を言うと AI に話しかけたことになります。空欄なら名前で呼んでも反応しません。" }
 
 [settings.full_duplex]
 type = "bool"

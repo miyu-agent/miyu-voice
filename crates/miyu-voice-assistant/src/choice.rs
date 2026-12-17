@@ -40,22 +40,6 @@ impl Choice {
         }
     }
 
-    /// `venue.session` 的参数：`venue`、`peer` 是这个场所的；设了人格、预设的带上，`fresh` 是另开一个新的。
-    #[must_use]
-    pub fn session_params(&self, venue: &str, peer: &str, fresh: bool) -> Value {
-        let mut params = json!({"venue": venue, "kind": "private", "peer": peer, "images": false});
-        if !self.persona.is_empty() {
-            params["persona"] = self.persona.clone().into();
-        }
-        if !self.preset.is_empty() {
-            params["preset"] = self.preset.clone().into();
-        }
-        if fresh {
-            params["fresh"] = true.into();
-        }
-        params
-    }
-
     /// 上一次照哪一份开的：没有记过、读不出来的当是默认的（以前的版本只会照默认开）。
     #[must_use]
     pub fn load(dir: &Path) -> Choice {

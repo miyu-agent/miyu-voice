@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "miyu-voice-assistant"
 path = "src/main.rs"
@@ -26,6 +29,10 @@ base64 = "0.22"
 miyu-ext.workspace = true
 serde_json.workspace = true
 voice-common = { workspace = true, features = ["mic", "speaker"] }
+# 新的对话引擎和它的宿主（施工 LV-55，原来在试用包里）：引擎、场控和对谁说、听（真的人声检测、声纹提取）。
+voice-engine = { path = "../voice-engine" }
+voice-floor = { path = "../voice-floor" }
+voice-hear = { path = "../voice-hear", features = ["sherpa"] }
 
 [dev-dependencies]
 # 测试里读清单（package.toml），查引用朗读的那几项写得对不对（施工 VO-51）。工作区里本来就有这一版，不多一个依赖。

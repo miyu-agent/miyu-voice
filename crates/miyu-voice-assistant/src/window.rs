@@ -3,6 +3,9 @@
 
 use std::time::{Duration, Instant};
 
+/// 念完以后追问窗口开多久（第 5 步）。
+pub const FOLLOW_UP: Duration = Duration::from_secs(30);
+
 /// 窗口。
 #[derive(Debug, Default)]
 pub struct Window {

@@ -1,46 +1,68 @@
-//! 跑着的助手（设计 20 第九节）：读配置、一直收着麦交给听的那一套；听到唤醒词响一声，唤醒词后面那句（或者唤醒以后 8 秒内
-//! 说的下一句）交总线上的 `stt` 认成字，交给场所会话里的她，她的回答一句句念出来（[`crate::conversation`]）；念完 30 秒内
-//! 接着说不用再叫她。
+//! 跑着的助手（设计 20 第九节；施工 LV-55 起换上新的对话引擎）：读配置、一直收着麦，交给对话引擎的宿主（[`crate::host`]）。
 //!
-//! 包装着、没停用就一直听唤醒词（项目主人 2026-11-10 定）：不想让它听的，在软件包里把它停用。`miyu listen` 开关的是对话：
-//! 开了同喊了唤醒词，响一声、等 30 秒你开口；关了她还在想、在说的打断，回到只等唤醒词。对话自己也会结束：叫醒了一直没
-//! 开口、她答完 30 秒没再说，或者她调了 `end_conversation`（[`crate::finish`]），弹一条「对话结束」（施工 VO-18）。结束都不
-//! 响（施工 VO-51，项目主人 12-02，[`crate::cues`]）。
+//! 两种听法（设置 `listening`，施工 LV-55，主会话 12-17 定）：
 //!
-//! 配置改了当场生效（施工 VO-44，项目主人 2026-11-20 验收第 1、3 条）：唤醒词、门槛下一帧照新的重建听的那一套
-//! （[`crate::ears`]），换了麦克风关了重开；换了人格、预设的，这一场对话完了另开一个语音会话（[`crate::choice`]），不打断正在说的。
+//! - 「叫唤醒词才听」（`wake`，默认，现有用户升级以后不变）：收到的声音先过唤醒词那一道门（[`crate::listen`]），门关着时交给引擎的
+//!   是同样长的静音，引擎听不到、不认字、不记。听到唤醒词响一声、弹「在听」，唤醒词后面紧跟着说的交给引擎，同时交「对它说」开；
+//!   叫醒以后 8 秒内、她答完 30 秒内（追问窗口）、她在想在说的时候门开着，这段时间里开口都算对它说的。引擎自己开口的两种轮（不确定
+//!   是对谁说的、安静了很久）关着。
+//! - 「一直在听、自己决定什么时候说」（`always`）：门一直开着，引擎听每一句、认人，自己决定什么时候回、什么时候不说；唤醒词算叫了
+//!   它。别的包交来场景（直播）的时候，不管设置的是哪一种，都照这一种（场景结束回到设置的那一种）。
+//!
+//! 包装着、没停用就一直收麦（项目主人 2026-11-10 定）。`miyu listen` 开关的是对话（同喊了唤醒词；关了收掉窗口、让她停）。对话
+//! 自己也会结束：叫醒了一直没开口、她答完 30 秒没再说，或者她调了 `end_conversation`（[`crate::finish`]），弹一条「对话结束」，
+//! 不响（[`crate::cues`]）。
+//!
+//! 配置改了当场生效（施工 VO-44）：唤醒词、门槛下一帧照新的重建（[`crate::ears`]），换了麦克风关了重开；换了人格、预设的，这一场
+//! 对话完了另开一个语音会话（[`crate::choice`]）。
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
 
 use miyu_ext::{Core, Method, MethodError};
 use serde_json::{Map, Value, json};
-use voice_common::{audio, blobs, newest, speaker::Speaker};
+use voice_common::{audio, blobs, speaker::Speaker};
+use voice_engine::Control;
 
-use crate::capture::{self, Switches};
+use crate::capture::Switches;
 use crate::choice::Choice;
-use crate::conversation::Conversation;
 use crate::cues::{self, Moment};
-use crate::ears::{self, Ears, Tuning};
-use crate::failure::Failure;
+use crate::failure::TurnFailure;
 use crate::finish;
-use crate::listen::{Event, Listener, RATE};
+use crate::host::home::Home;
+use crate::host::service::{Options, Service as Host};
+use crate::listen::RATE;
 use crate::models::Models;
-use crate::notify::{Notice, Notifier, Step};
-use crate::reply::Reply;
+use crate::notify::{Notice, Notifier};
+use crate::window::Window;
 
-/// 喊了唤醒词以后等下一句多久（只说了唤醒词的）：这么久还没开口就不等了，开了口的等这一句说完。
-const AWAIT: Duration = Duration::from_secs(8);
-/// `miyu listen` 开了对话以后等多久：同她答完以后的追问窗口（敲完命令、按完热键要一会儿才开口）。
-const AWAIT_COMMAND: Duration = crate::conversation::FOLLOW_UP;
 /// 默认的唤醒词（项目主人 2026-11-20 验收第 2 条：只留「你好你好」；原来是 Miyu 的名字的几种念法）。
 pub const DEFAULT_WAKE_WORDS: [&str; 1] = ["你好你好"];
-/// 切出来、等着认字的人声最多留几段（施工 VO-49）：认字那头卡住的，再多的丢最旧的。
-const UTTERANCES_KEPT: usize = 30;
+/// 配置键的前缀（同清单 `[package] prefix`）。
+pub const PREFIX: &str = "voice-assistant";
+/// 场所编号：主人私聊，原来的语音会话原样接着用（施工 LV-55）。
+pub const VENUE: &str = "voice:local";
+/// 主人在这个平台上的身份，同清单 `[connection] owner`。
+pub const OWNER: &str = "voice:owner";
+/// 场所插件：`end_conversation` 挂它（只给私聊），两种听法下语音场所都开着。
+pub const PLUGIN: &str = finish::PLUGIN;
+/// 场所插件：`stay_silent` 挂它；「一直在听」时语音场所开着，场景里也开（「叫唤醒词才听」时语音场所不开：叫了它就答）。
+pub const SILENT_PLUGIN: &str = "voice-assistant-silent";
+/// 告诉她这一场是念出来的（第九节「告诉她这一轮是念出来的」）：客观写明，不指使；记在 `docs/prompt-ledger.md`。
+pub const SPOKEN_FACT: &str = "This conversation is spoken: what you write is read aloud to the person, and they don't see the text.";
 
-/// 包的配置（清单里的 `voice-assistant.*`）。
+/// 两种听法。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Listening {
+    /// 叫唤醒词才听（默认）。
+    #[default]
+    Wake,
+    /// 一直在听，自己决定什么时候说。
+    Always,
+}
+
+/// 包的配置（清单里的 `voice-assistant.*`；AI 的名字、人格、预设、麦克风宿主自己也照同样的键读）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     /// 唤醒词。
@@ -49,10 +71,12 @@ pub struct Settings {
     pub threshold: f32,
     /// 麦克风的设备名；空的用默认。
     pub microphone: String,
-    /// 说话时可以打断 AI（默认开）：她说话时也收麦（过回声消除），你一开口她就停。
+    /// 说话时可以打断 AI（默认开）：她说话时也收麦（过回声消除）；关了的她说完才听。
     pub full_duplex: bool,
     /// 语音会话用的人格、预设（施工 VO-44）。
     pub choice: Choice,
+    /// 两种听法（施工 LV-55）。
+    pub listening: Listening,
 }
 
 impl Settings {
@@ -78,6 +102,13 @@ impl Settings {
             .get("voice-assistant.sensitivity")
             .and_then(Value::as_f64)
             .map_or(0.25, |value| value as f32);
+        let listening = match config
+            .get("voice-assistant.listening")
+            .and_then(Value::as_str)
+        {
+            Some("always") => Listening::Always,
+            _ => Listening::Wake,
+        };
         Settings {
             wake_words,
             threshold,
@@ -92,27 +123,57 @@ impl Settings {
                 .trim()
                 .to_string(),
             choice: Choice::from_config(config),
+            listening,
         }
+    }
+}
+
+/// 语音助手自己的场所（交给宿主）：主人私聊 `voice:local`，只记「这一场是念出来的」那一句。
+#[must_use]
+pub fn home(listening: Listening) -> Home {
+    Home {
+        venue: VENUE.to_string(),
+        owner: OWNER.to_string(),
+        platform: "voice".to_string(),
+        private: true,
+        spoken: Some(SPOKEN_FACT.to_string()),
+        silent_plugin: SILENT_PLUGIN.to_string(),
+        plugins: plugins(listening),
+    }
+}
+
+/// 语音场所开着的场所插件：两种听法都有 `end_conversation`，一直在听时另有 `stay_silent`。
+#[must_use]
+pub fn plugins(listening: Listening) -> Vec<String> {
+    match listening {
+        Listening::Wake => vec![PLUGIN.to_string()],
+        Listening::Always => vec![PLUGIN.to_string(), SILENT_PLUGIN.to_string()],
     }
 }
 
 /// 跑着的助手。
 pub struct Service {
-    cache: PathBuf,
+    pub(crate) cache: PathBuf,
     /// 包的状态目录（`MIYU_STATE_DIR`）：记语音会话上一次照哪个人格、预设开的。
-    state: Option<PathBuf>,
-    switches: Switches,
-    speaker: Speaker,
-    notifier: Arc<Notifier>,
-    settings: Mutex<Settings>,
-    conversation: Mutex<Option<Arc<Conversation>>>,
+    pub(crate) state: Option<PathBuf>,
+    pub(crate) switches: Switches,
+    pub(crate) speaker: Speaker,
+    pub(crate) notifier: Arc<Notifier>,
+    pub(crate) settings: Mutex<Settings>,
+    /// 新的对话引擎的宿主（施工 LV-55）。
+    pub(crate) host: Arc<Host>,
+    /// 对话的窗口（她在想在说、念完以后的追问窗口）：照引擎的字幕事件开关。
+    pub(crate) window: Mutex<Window>,
     /// 现在的语音会话照哪一份人格、预设开的（还没开的是空的）。
-    applied: Mutex<Option<Choice>>,
+    pub(crate) applied: Mutex<Option<Choice>>,
     /// 人格、预设改了，还没另开会话（等这一场对话完了）。
-    reopen_session: AtomicBool,
-    /// 一次只开一个会话。
-    opening: Mutex<()>,
-    reply: Mutex<Reply>,
+    pub(crate) reopen_session: AtomicBool,
+    /// 这一轮她说了的（通知里跟着写）、这一轮出没出错。
+    pub(crate) turn: Mutex<(String, TurnFailure)>,
+    /// 最近交给引擎的「自己开口」开关和语音场所的插件（变了才交，[`Service::apply_listening`]）。
+    pub(crate) applied_listening: Mutex<Option<bool>>,
+    /// 连着的核心（起来以后才有）。
+    pub(crate) core: std::sync::OnceLock<Core>,
 }
 
 impl Service {
@@ -121,24 +182,46 @@ impl Service {
     pub fn new(cache: PathBuf, state: Option<PathBuf>) -> Arc<Service> {
         let switches = Switches::default();
         switches.full_duplex.store(true, Ordering::SeqCst);
+        // 助手放的声音（提示音、她念的话）都让回声消除旁听（施工 VO-20）。
+        let speaker = Speaker::tapped(switches.played.tap());
+        // 试用包的认识的人、声纹模型先搬过来（施工 LV-55）：宿主一建好就读 `people.json`。
+        if let Some(state) = state.as_deref() {
+            crate::migrate::files_once(state, &cache);
+        }
+        let host = Host::new(
+            cache.clone(),
+            state.as_deref(),
+            Options {
+                prefix: PREFIX.to_string(),
+                home: home(Listening::Wake),
+                speaker: speaker.clone(),
+                // 端到端测试（`tools/e2e/run-talk.sh`）设了 `MIYU_TALK_TEST_MIC` 的：宿主自己把那段录音照实时喂给引擎（不开麦、
+                // 不碰麦克风锁），这里不收麦、不过门。
+                capture: talk_test(),
+                own_methods: false,
+            },
+        );
         Arc::new(Service {
             cache,
             state,
-            // 助手放的声音（提示音、她念的话）都让回声消除旁听（施工 VO-20）。
-            speaker: Speaker::tapped(switches.played.tap()),
             switches,
+            speaker,
             notifier: Arc::new(Notifier::start()),
             settings: Mutex::new(Settings::from_config(&Map::new())),
-            conversation: Mutex::new(None),
+            host,
+            window: Mutex::new(Window::default()),
             applied: Mutex::new(None),
             reopen_session: AtomicBool::new(false),
-            opening: Mutex::new(()),
-            reply: Mutex::new(Reply::default()),
+            turn: Mutex::new((String::new(), TurnFailure::default())),
+            applied_listening: Mutex::new(None),
+            core: std::sync::OnceLock::new(),
         })
     }
 
-    /// 登记给自己的命令行用的 `listen`（不上总线）。
+    /// 登记：宿主的那些（`stop`、`status`、`people.*`、总线上的 `conversation`、`stay_silent`、会话事件），自己的 `listen`、
+    /// `microphones`、`end_conversation`。
     pub fn register(self: &Arc<Service>, ext: &mut miyu_ext::Extension) {
+        self.host.register(ext);
         let service = Arc::clone(self);
         ext.method_with(Method::new("listen"), move |params, _, core| {
             service.switch(params, core)
@@ -150,36 +233,42 @@ impl Service {
         // 她自己结束这一场对话（施工 VO-51）。
         let service = Arc::clone(self);
         ext.tool(finish::spec(), move |_, call| {
-            finish::call(service.conversation(), &service.switches, call.session())
+            service.finish(call.session())
         });
-        // 会话推来的事件（订阅了 events 流）：她的回答一句句念。
         let service = Arc::clone(self);
-        ext.on("event", move |params, _| {
-            if let Some(conversation) = service.conversation() {
-                let mut reply = service.reply.lock().unwrap_or_else(PoisonError::into_inner);
-                let session = params["session"].as_str().unwrap_or_default();
-                conversation.event(&mut reply, session, &params["event"]);
-            }
-            Value::Null
-        });
+        self.host
+            .listen(Box::new(move |event| service.staged(event)));
+        let service = Arc::clone(self);
+        self.host.watch(Box::new(move |session, event| {
+            service.watched(session, event);
+        }));
+        let service = Arc::clone(self);
+        self.host
+            .hitches(Box::new(move |hitch| service.hitched(hitch)));
     }
 
-    fn conversation(&self) -> Option<Arc<Conversation>> {
-        self.conversation
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    fn settings(&self) -> Settings {
+    pub(crate) fn settings(&self) -> Settings {
         self.settings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 
-    /// 配置变了：重读。唤醒词、门槛收麦的线程下一帧就照新的（[`Ears`]）；换了麦克风的关了重开；换了人格、预设的另开会话，
-    /// 正在对话的等这一场完了。
+    /// 现在照哪一种听：场景开着时一律一直听。
+    pub(crate) fn always(&self) -> bool {
+        self.settings().listening == Listening::Always || self.host.in_scene()
+    }
+
+    /// 窗口现在开着没有。
+    pub(crate) fn window_open(&self) -> bool {
+        self.window
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .open()
+    }
+
+    /// 配置变了：重读。唤醒词、门槛收麦的线程下一帧就照新的；换了麦克风的关了重开；换了听法的当场换；换了人格、预设的另开
+    /// 会话，正在对话的等这一场完了。
     pub fn reload(self: &Arc<Service>, core: &Core) {
         self.notifier.set_language(&core.language());
         let settings = Settings::from_config(&core.config());
@@ -200,191 +289,80 @@ impl Service {
             .clone();
         if applied.is_some_and(|applied| applied != settings.choice) {
             self.reopen_session.store(true, Ordering::SeqCst);
-            self.session_between_conversations(core);
+            self.session_between_conversations();
         }
+        self.apply_listening();
     }
 
-    /// 起来以后：下模型，建听的那一套，一直收着麦（另开线程）；认字也另开线程，免得认的时候漏了麦克风的声音。
+    /// 起来以后：下唤醒词的模型，起宿主（它下自己的模型、开语音会话、起引擎），照上一次开会话的人格、预设决定要不要另开，
+    /// 一直收着麦（另开线程）。
     pub fn start(self: &Arc<Service>, core: &Core) {
+        let _ = self.core.set(core.clone());
         let models = Models::in_cache(&self.cache);
         if let Err(why) = models.ensure() {
             eprintln!("miyu-voice-assistant: {why}");
             return;
         }
-        // 听的那一套（两个模型，约 40 MB）第一次真的开麦收到声音时才建：装上没开的助手只占几 MB。
-        let mut ears = Ears::<Listener>::default();
-        self.open_session(core);
-        let (mut utterances, heard) = utterance_queue();
-        self.understand_in_turn(core, heard);
-        let service = Arc::clone(self);
-        let barge_core = core.clone();
-        std::thread::spawn(move || {
-            // 等下一句：从什么时候起、等多久。
-            let mut awaiting = None::<(Instant, Duration)>;
-            let mut was_open = false;
-            // 每次开麦时问现在配置的是哪个麦克风。
-            let device = || Some(service.settings().microphone).filter(|name| !name.is_empty());
-            let say = |notice| service.notifier.show(notice);
-            capture::run(&device, &service.switches, &say, |frame| {
-                let tuning = Tuning::of(&service.settings());
-                let Some(listener) = ears.tuned(&tuning, |tuning| ears::build(&models, tuning))
-                else {
-                    return;
-                };
-                let switches = &service.switches;
-                if switches.wake.swap(false, Ordering::SeqCst) {
-                    awaiting = Some((Instant::now(), AWAIT_COMMAND));
-                }
-                if switches.ended.swap(false, Ordering::SeqCst)
-                    || awaiting.is_some_and(|(since, wait)| since.elapsed() > wait)
-                        && !listener.hearing()
-                {
-                    awaiting = None;
-                }
-                // 窗口：叫醒以后等下一句，她在想、在说，念完以后的追问窗口。
-                let follow_up = service
-                    .conversation()
-                    .is_some_and(|conversation| conversation.window_open());
-                let open = awaiting.is_some() || follow_up;
-                switches.open.store(open, Ordering::SeqCst);
-                listener.set_window(open);
-                // 对话自己结束了（`miyu listen off` 关的那边已经说过）。
-                if was_open && !open {
-                    if !switches.silenced.swap(false, Ordering::SeqCst) {
-                        cues::play(&service.speaker, Moment::Ended);
-                        service.notifier.show(Notice::ConversationOff);
-                    }
-                    // 对话时改了人格、预设的，这会儿另开会话。
-                    service.session_between_conversations(&barge_core);
-                }
-                was_open = open;
-                for event in listener.feed(frame) {
-                    match event {
-                        Event::Wake { rest, .. } => {
-                            woken(&barge_core, &service.speaker);
-                            service.notifier.show(Notice::Listening);
-                            // 唤醒词后面紧跟着说了的，照样留一段窗口，等认字、交给她、她开始答。
-                            awaiting = Some((Instant::now(), AWAIT));
-                            if !rest.is_empty() {
-                                utterances.send(rest);
-                            }
-                        }
-                        // 一句：交去认字。窗口再留一会儿，认字、交给她这段不关；没听清的这会儿里再说一次就行。
-                        Event::Speech(audio) => {
-                            awaiting = Some((Instant::now(), AWAIT));
-                            utterances.send(audio);
-                        }
-                        // 她正念着、你开口了：打断。麦克风里主要是她自己的声音时（回声没消干净）不算。打断要等核心回，
-                        // 另开线程，不耽误收麦。
-                        Event::Onset => {
-                            if service.switches.speaking.load(Ordering::SeqCst)
-                                && !service.switches.mostly_echo.load(Ordering::SeqCst)
-                                && let Some(conversation) = service.conversation()
-                            {
-                                let core = barge_core.clone();
-                                std::thread::spawn(move || conversation.barge_in(&core));
-                            }
-                        }
-                    }
-                }
-            });
-        });
+        if let Some(state) = self.state.as_deref() {
+            crate::migrate::settings_once(core, state);
+        }
+        self.host.start(core);
+        let choice = self.settings().choice;
+        let last = self.state.as_deref().map(Choice::load).unwrap_or_default();
+        if choice != last {
+            self.host
+                .choose(choice.persona.clone(), choice.preset.clone(), true);
+        }
+        self.remember(choice);
+        self.apply_listening();
+        if !talk_test() {
+            crate::service::frames::run(self, models);
+        }
     }
 
-    /// 认字的那个线程：一句句交 `stt`、交给会话（认的时候收麦照常，不漏声音）。
-    fn understand_in_turn(self: &Arc<Service>, core: &Core, heard: newest::Receiver<Vec<f32>>) {
-        let worker_core = core.clone();
-        let service = Arc::clone(self);
-        std::thread::spawn(move || {
-            // 量时延（施工 VO-13下）：设了 MIYU_VOICE_MEASURE 的，一句话认字、交给会话各用了多久印进日志。
-            let measure = std::env::var_os("MIYU_VOICE_MEASURE").is_some();
-            while let Some(audio) = heard.recv() {
-                let started = Instant::now();
-                let notifier = &service.notifier;
-                let text = match understand(&worker_core, &audio) {
-                    Ok(Some(text)) => text,
-                    Ok(None) => {
-                        notifier.show(Notice::NotHeard);
-                        continue;
-                    }
-                    Err(failure) => {
-                        eprintln!("miyu-voice-assistant: stt: {}", failure.why);
-                        notifier.show(failure.notice(Step::Recognition));
-                        continue;
-                    }
-                };
-                let heard_at = started.elapsed();
-                let Some(conversation) = service.conversation() else {
-                    let why = format!("heard \"{text}\" but there is no session");
-                    eprintln!("miyu-voice-assistant: {why}");
-                    notifier.show(Notice::Trouble(Step::Sending, why));
-                    continue;
-                };
-                notifier.show(Notice::Heard(text.clone()));
-                if let Err(why) = service.say(&worker_core, &conversation, &text) {
-                    eprintln!("miyu-voice-assistant: {why}");
-                    notifier.show(Notice::Trouble(Step::Sending, why));
-                }
-                if measure {
-                    eprintln!(
-                        "miyu-voice-assistant: measure: {} ms of speech, stt {} ms, sent {} ms",
-                        audio.len() * 1000 / RATE,
-                        heard_at.as_millis(),
-                        started.elapsed().as_millis()
-                    );
-                }
-            }
-        });
+    /// 记下语音会话照哪一份开的。
+    fn remember(&self, choice: Choice) {
+        if let Some(Err(why)) = self.state.as_deref().map(|dir| choice.save(dir)) {
+            eprintln!("miyu-voice-assistant: {why}");
+        }
+        *self.applied.lock().unwrap_or_else(PoisonError::into_inner) = Some(choice);
     }
-}
 
-/// 收麦线程交给认字线程的那一条：最多 [`UTTERANCES_KEPT`] 段。
-fn utterance_queue() -> (newest::Sender<Vec<f32>>, newest::Receiver<Vec<f32>>) {
-    newest::channel(UTTERANCES_KEPT, |_| 1, "miyu-voice-assistant: utterances")
-}
-
-/// 叫醒的那一刻先让识别把模型加载起来：交一段 0.6 秒、几乎没声音的录音（过得了「短于 0.5 秒不认」，认不出字）。语音输入的
-/// 识别在子进程里，闲了就退，叫醒以后头一句要先等它加载（施工 VO-13下实测：3 秒的话认了 2.1 秒，热的时候 0.2 秒）；你说那
-/// 句话的工夫它就加载好了。没装、没起来的不管。
-fn warm_up(core: &Core) {
-    let hush: Vec<f32> = (0..RATE * 6 / 10)
-        .map(|n| if n % 2 == 0 { 0.0001 } else { -0.0001 })
-        .collect();
-    let wav = audio::write_wav(&hush, u32::try_from(RATE).unwrap_or(16_000));
-    if let Ok(blob) = blobs::put(core, &wav, "warm-up.wav", "audio/wav") {
-        let _ = core.call(
-            "bus.call",
-            json!({"name": "stt", "method": "transcribe", "params": {"audio": blob}}),
-        );
+    /// 人格、预设改过、现在没在对话：另开会话。
+    pub(crate) fn session_between_conversations(&self) {
+        let talking = self.switches.open.load(Ordering::SeqCst) || self.window_open();
+        if !talking && self.reopen_session.swap(false, Ordering::SeqCst) {
+            let choice = self.settings().choice;
+            self.host
+                .choose(choice.persona.clone(), choice.preset.clone(), true);
+            self.remember(choice);
+        }
     }
-}
 
-/// 认一句：存成 wav 的 blob，交总线上的 `stt`；听清了交回字，太短的、没把握的交回 `None`（第 3 步：不交给她）。
-///
-/// # Errors
-///
-/// 存不了、`stt` 拒了（没装、没起来、出错、余额用完）：为什么。
-fn understand(core: &Core, audio: &[f32]) -> Result<Option<String>, Failure> {
-    let wav = audio::write_wav(audio, u32::try_from(RATE).unwrap_or(16_000));
-    let heard = blobs::put(core, &wav, "heard.wav", "audio/wav")
-        .map_err(|error| Failure::from(error.to_string()))
-        .and_then(|blob| {
-            core.call(
-                "bus.call",
-                json!({"name": "stt", "method": "transcribe", "params": {"audio": blob}}),
-            )
-            .map_err(|error| Failure::of(&error))
-        });
-    heard.map(|answer| {
-        (answer["clear"] == true)
-            .then(|| answer["text"].as_str().map(str::to_string))
-            .flatten()
-    })
-}
+    /// 照现在的听法交引擎「自己开口」的开关、交核心语音场所的插件（变了才交）。
+    pub(crate) fn apply_listening(&self) {
+        let always = self.always();
+        let mut applied = self
+            .applied_listening
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *applied == Some(always) || !self.host.running() {
+            return;
+        }
+        let _ = self.host.control(Control::Proactive(always));
+        let listening = self.settings().listening;
+        if let Some(core) = self.core.get() {
+            let _ = core.call(
+                "venue.plugins",
+                json!({"venue": VENUE, "on": plugins(listening)}),
+            );
+        }
+        self.host.set_plugins(plugins(listening));
+        *applied = Some(always);
+    }
 
-impl Service {
     /// `listen {to: on|off|toggle}`（`miyu listen`、绑它的热键）：开、关对话，交回现在开没开。开了同喊了唤醒词（响一声，
-    /// 等 30 秒你开口）；在对话里（喊唤醒词叫来的也算）切一下是关：收掉窗口，她还在想、在说的打断这一轮。
+    /// 等 30 秒你开口）；在对话里切一下是关：收掉窗口，她还在想、在说的让她停。
     fn switch(&self, params: &Value, core: &Core) -> Result<Value, MethodError> {
         let switches = &self.switches;
         let now = switches.open.load(Ordering::SeqCst);
@@ -403,29 +381,72 @@ impl Service {
             switches.wake.store(true, Ordering::SeqCst);
             switches.open.store(true, Ordering::SeqCst);
             woken(core, &self.speaker);
+            let _ = self.host.control(Control::Address(true));
             self.notifier.show(Notice::ConversationOn);
         } else if !on && now {
             switches.silenced.store(true, Ordering::SeqCst);
             switches.ended.store(true, Ordering::SeqCst);
             switches.open.store(false, Ordering::SeqCst);
-            if let Some(conversation) = self.conversation() {
-                let core = core.clone();
-                std::thread::spawn(move || conversation.close(&core));
+            let in_turn = self
+                .window
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .close();
+            if in_turn || switches.speaking.load(Ordering::SeqCst) {
+                let _ = self.host.hush();
             }
+            let _ = self.host.control(Control::Address(false));
             cues::play(&self.speaker, Moment::Ended);
             self.notifier.show(Notice::ConversationOff);
         }
         Ok(json!({"listening": on}))
     }
+
+    /// 她自己结束对话（`end_conversation`，施工 VO-51）：不打断，这一轮说的照样念完，完了不开追问窗口、「对它说」关掉。不是
+    /// 现在的语音会话的（另开了会话以后，旧会话在别的头里接着聊）报错、什么都不做。
+    fn finish(&self, session: &str) -> miyu_ext::Reply {
+        if self.host.session().as_deref() != Some(session) {
+            return finish::not_listening();
+        }
+        self.window
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .close();
+        self.switches.ended.store(true, Ordering::SeqCst);
+        let _ = self.host.control(Control::Address(false));
+        finish::ended()
+    }
+}
+
+/// 端到端测试的「麦克风」交给宿主（`MIYU_TALK_TEST_MIC`，见宿主的 `capture.rs`）。
+fn talk_test() -> bool {
+    std::env::var_os("MIYU_TALK_TEST_MIC").is_some()
+}
+
+/// 叫醒的那一刻先让识别把模型加载起来：交一段 0.6 秒、几乎没声音的录音（过得了「短于 0.5 秒不认」，认不出字）。语音输入的
+/// 识别在子进程里，闲了就退，叫醒以后头一句要先等它加载（施工 VO-13下实测：3 秒的话认了 2.1 秒，热的时候 0.2 秒）；你说那
+/// 句话的工夫它就加载好了。没装、没起来的不管。
+fn warm_up(core: &Core) {
+    let hush: Vec<f32> = (0..RATE * 6 / 10)
+        .map(|n| if n % 2 == 0 { 0.0001 } else { -0.0001 })
+        .collect();
+    let wav = audio::write_wav(&hush, u32::try_from(RATE).unwrap_or(16_000));
+    if let Ok(blob) = blobs::put(core, &wav, "warm-up.wav", "audio/wav") {
+        let _ = core.call(
+            "bus.call",
+            json!({"name": "stt", "method": "transcribe", "params": {"audio": blob}}),
+        );
+    }
 }
 
 /// 叫醒了（唤醒词、`miyu listen` 开了对话）：响一声，识别先加载模型。
-fn woken(core: &Core, speaker: &Speaker) {
+pub(crate) fn woken(core: &Core, speaker: &Speaker) {
     let core = core.clone();
     std::thread::spawn(move || warm_up(&core));
     cues::play(speaker, Moment::Woken);
 }
 
-mod session;
+mod frames;
+mod stage;
 #[cfg(test)]
 mod tests;

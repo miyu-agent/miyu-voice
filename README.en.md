@@ -33,6 +33,15 @@ This section covers waking the voice assistant, talking to it and interrupting i
 
 You can choose which persona and preset voice conversations use under `Persona` and `Preset` on the settings page; if you choose none, the default persona and preset are used. After a change, a conversation you are having with the AI is not interrupted; when it ends, the voice assistant starts a new session. The old session is kept, and you can see it in the terminal UI and the web UI.
 
+The voice assistant can listen in two ways, chosen under `Listening` on the settings page:
+
+- `Wake word` (default): the voice assistant listens to you only after you say the wake word. Before that, sound is only checked on this computer for the wake word; it is not turned into text and not stored.
+- `Always`: everything said nearby is turned into text and recorded in the voice session, and the AI decides by itself when to answer and when to stay silent. Saying the wake word, or one of the names under `AI names` in the settings, calls it. What it hears is sent to the model with the next request; if voice input uses a cloud recognizer, the recording of every sentence is sent too. When nobody is speaking, the AI also asks the model from time to time whether to speak, which costs money.
+
+When the live package hands a live room to the voice assistant, it listens as with `Always` during the stream, whichever way is chosen, and goes back to your choice afterwards.
+
+The voice assistant can tell enrolled people apart by voice. In the web UI, open `People` under Settings → Package backstage → Voice assistant to add people, record their voices, write notes and mark the owner, or run `miyu listen enroll <name>`. `miyu listen status` shows the current state and the people it knows, and `miyu listen stop` makes the AI stop.
+
 If you delete the voice session in the terminal UI or the web UI, the next time you speak the voice assistant starts a new session and sends what you said to it; you don't need to restart the voice assistant.
 
 `miyu listen` starts or ends a conversation, and you can also say which one with `miyu listen on` or `miyu listen off`:
