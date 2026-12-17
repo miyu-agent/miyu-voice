@@ -17,6 +17,9 @@ mod service;
 mod settings;
 mod turns;
 mod words;
+// 在写的回答（施工 LV-37 C 步）：这一步只有纯逻辑和测试，D 步接进 `desk`、`service` 以后去掉这一行的 `allow`。
+#[cfg_attr(not(test), allow(dead_code))]
+mod writing;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

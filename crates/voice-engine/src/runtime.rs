@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use voice_floor::Written;
+use voice_floor::{Kind, Written};
 use voice_hear::{Embedder, Hearer, Vad};
 
 use crate::types::samples_to_ms;
@@ -216,6 +216,24 @@ impl Handle {
     /// 不能和头脑 [`crate::Brain::record`] 交回的行号撞。
     pub fn write(&self, written: Written) {
         self.shared.inbox.send(Msg::Written(written));
+    }
+
+    /// 宿主报这个单位有话可播了（施工 LV-37）：场控把它算作「好了」，轮到它就开轮。
+    pub fn ready(&self, id: &str) {
+        self.shared.inbox.send(Msg::Ready { id: id.to_string() });
+    }
+
+    /// 宿主撤掉一个还没开轮的单位（施工 LV-37）：场控从队里拿掉，排在它后面的不再等它。
+    pub fn withdraw(&self, id: &str) {
+        self.shared.inbox.send(Msg::Withdraw { id: id.to_string() });
+    }
+
+    /// 宿主建一个不对应新文字的单位（后续，施工 LV-37）：排在它那一类的队尾，之后照样报好、撤掉。
+    pub fn follow(&self, id: &str, kind: Kind) {
+        self.shared.inbox.send(Msg::Follow {
+            id: id.to_string(),
+            kind,
+        });
     }
 
     /// 往耳朵的花名册里登记一个人（施工 LV-5：试用包的 `miyu talk enroll`）：`voice` 是声纹向量，同名的换成新的

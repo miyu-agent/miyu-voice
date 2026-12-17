@@ -41,6 +41,16 @@ pub use types::{
 
 use voice_floor::Start;
 
+/// 一句切好的话去掉括号里的旁白（施工 LV-21）以后还有没有要念的字（字母、数字、汉字等）：引擎切句以后照这个决定交不交给
+/// 合成；宿主判「写出第一句了没有」也照它（施工 LV-37）。
+#[must_use]
+pub fn speaks(sentence: &str) -> bool {
+    match aside::strip(sentence) {
+        None => aside::has_words(sentence),
+        Some(rest) => aside::has_words(&rest),
+    }
+}
+
 /// 认字：一段 16 kHz 单声道的声音 → 文字，以及清不清楚。阻塞，只在认字的线程上叫。
 pub trait Recognizer {
     /// 认 `audio`。

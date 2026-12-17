@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use voice_floor::{To, Written};
+use voice_floor::{Kind, To, Written};
 use voice_hear::{Confidence, RATE, Who};
 
 /// 认不出是谁的说话人写成这个记号。登记的人用名字，自动归出来的人用 `#编号`。
@@ -283,6 +283,23 @@ pub enum Msg {
     Banned(Vec<String>),
     /// 文字参与者来了一条（施工 LV-9）：`id` 是这一行的编号（调用者定，和头脑交回的行号不撞），`from` 是发的人。
     Written(Written),
+    /// 宿主报这个单位有话可播了（施工 LV-37）：交给场控 `Event::Ready`。
+    Ready {
+        /// 单位的编号。
+        id: String,
+    },
+    /// 宿主撤掉一个还没开轮的单位（施工 LV-37）：交给场控 `Event::Withdraw`。
+    Withdraw {
+        /// 单位的编号。
+        id: String,
+    },
+    /// 宿主建一个后续（施工 LV-37）：交给场控 `Event::Follow`。
+    Follow {
+        /// 单位的编号。
+        id: String,
+        /// 种类。
+        kind: Kind,
+    },
     /// 到点了（[`crate::Heart::deadline`] 说的时刻）。
     Tick,
 }

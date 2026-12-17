@@ -308,6 +308,35 @@ impl Turns {
         }
     }
 
+    /// 核心的轮 `turn` 是不是跟着的（对上了登记、或者 [`Turns::adopt`] 收下的）。宿主的「在写的回答」用它认出主线上不是宿主
+    /// 开的轮（施工 LV-37）。
+    // 只有在写的回答（施工 LV-37）用，D 步接上以后去掉 `allow`。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn running(&self, turn: u64) -> bool {
+        self.running.iter().any(|running| running.turn == turn)
+    }
+
+    /// 收下一个不是宿主登记过的核心的轮（主线上别人开的，施工 LV-37）：之后它的事件照样换成头脑的事件，`round` 是调用者给的。
+    /// 已经跟着的不变。
+    // 只有在写的回答（施工 LV-37）用，D 步接上以后去掉 `allow`。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn adopt(&mut self, turn: u64, round: u64) {
+        if self.running(turn) {
+            return;
+        }
+        self.running.push_back(Running {
+            turn,
+            round,
+            seen: 0,
+            blocks: HashMap::new(),
+            joined: Vec::new(),
+            says: VecDeque::new(),
+        });
+        while self.running.len() > RUNNING_MAX {
+            self.running.pop_front();
+        }
+    }
+
     /// 取走朗读工具交出、还没取的语音（照先后）。
     pub fn take_voices(&mut self) -> Vec<Sent> {
         self.voices.drain(..).collect()

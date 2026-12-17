@@ -194,6 +194,9 @@ impl Heart {
             Msg::Mouth(spoken) => self.spoken(spoken),
             Msg::Control(control) => self.control(control),
             Msg::Written(written) => self.written(written),
+            Msg::Ready { id } => self.feed_floor(Event::Ready { id }),
+            Msg::Withdraw { id } => self.feed_floor(Event::Withdraw { id }),
+            Msg::Follow { id, kind } => self.feed_floor(Event::Follow { id, kind }),
             Msg::Voice { round, text, clip } => self.voiced(round, text, clip),
             Msg::Banned(words) => {
                 self.banned = Banned::new(&words);
