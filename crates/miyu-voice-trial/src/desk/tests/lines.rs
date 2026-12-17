@@ -321,3 +321,33 @@ fn a_spoken_hush_stops_the_writing_like_the_hotkey() {
     voice_engine::Brain::hushed(&mut brain);
     assert!(matches!(queue.try_recv(), Ok(Work::Hushed)));
 }
+
+/// 施工 LV-51 甲：主线被清空了（在写的回答交回 `Cleared`）：照开会话时同一条路重新记语音的说明和人名，推字幕事件 `cleared`。
+#[test]
+fn a_cleared_main_line_gets_its_notes_again_and_the_scene_hears_of_it() {
+    let (core, client, _) = rig();
+    let (mut desk, shared, _) = super::desk(&client);
+    desk.handle(Work::Open);
+    *shared.people.lock().unwrap() = Some("Known people: 阿明 (owner).".to_string());
+    let got = dropped(&shared);
+    let before = params(&core, "session.note").len();
+    desk.handle(Work::Core(crate::writing::Do::Cleared {
+        session: "s1".to_string(),
+    }));
+    let notes = params(&core, "session.note");
+    assert_eq!(notes.len(), before + 1);
+    let last = notes.last().unwrap();
+    assert_eq!(last["session"], "s1");
+    let kinds: Vec<&str> = last["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|fact| fact["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["voice", "people"]);
+    assert_eq!(last["facts"][0]["text"], crate::words::INTRO);
+    assert_eq!(
+        *got.lock().unwrap(),
+        [json!({"kind": "cleared", "session": "s1"})]
+    );
+}

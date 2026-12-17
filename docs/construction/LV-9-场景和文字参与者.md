@@ -81,7 +81,8 @@
 | `round` | `round`、`state`（`started`、`ended`、`interrupted`、`silent`）：一轮的开始和结束。LV-43 起每个 `state` 都带 `seqs`：这一轮回的是哪几条文字（`conversation.write` 的 `seq` 的数组；文字的回答和它的后续是那一条，补谢是欠谢的那几条，主人说的、不确定、安静太久的轮是空的） |
 | `withheld` | `round`、`id`（LV-14 加的）：这一句带了禁词，没有念、没有字幕；不带文字。这一句没有 `saying`、`said` |
 | `runaway` | LV-43 起不再推（LV-19 加的「一轮光调工具」的闸拿掉了：写的时候进了工具调用就让出场，不再挡着别人）；让出场以后乱转被收住的，推 `dropped`（`why` 是 `runaway`） |
-| `dropped` | `seq`、`why`（LV-43 加的）：这一条文字没回成、不会再回。`why`：`silent`（它选择不说）、`failed`（开不了这一轮）、`runaway`（让出场以后调工具超过 40 批）、`timeout`（写的时候 60 秒没动静，或者让出场以后跑了 180 秒）、`stopped`（让它停了：还没开过轮的、在后台跑的）、`switched`（换了场景） |
+| `dropped` | `seq`、`why`（LV-43 加的）：这一条文字没回成、不会再回。`why`：`silent`（它选择不说）、`failed`（开不了这一轮）、`runaway`（让出场以后调工具超过 40 批）、`timeout`（写的时候 60 秒没动静，或者让出场以后跑了 180 秒）、`stopped`（让它停了：还没开过轮的、在后台跑的；LV-51 起也有人从外面打断了它那一轮、它还没开过轮的）、`switched`（换了场景） |
+| `cleared` | `session`（LV-51 加的）：这个会话被清空了上下文（人在界面里 `/clear`，核心记 `context.compacted`、`trigger` 是 `clear`），开会话时记的事实（宿主的语音说明、人名说明已经重新记了）不在模型的请求里了；开场景的包要重新记它自己的说明。压缩不推 |
 | `capped` | `round`、`spoken_ms`、`dropped`（LV-23 加的）：这一轮说到了场景的 `speak_max_ms`，宿主把它收住了。`spoken_ms` 是落闸时这一轮播出去的声音加起来多少毫秒（因为下一句会说超而落闸的可能小于 `speak_max_ms`，LV-25），`dropped` 是没念的句子有几句（排着的、还在合成的，模型还没写完的不算）。紧接着是这一轮的 `round`（`state` 是 `interrupted`）。这一轮不算「它选择不说」 |
 
 每条都带 `at`（Unix 毫秒）。

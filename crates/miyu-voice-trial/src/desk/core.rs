@@ -10,6 +10,7 @@
 //! - 支线说出口的话一行一条 `events.append {kind: "venue.delivered", body: {line, turn, to, msg, text}}`（探针附二第 3 条：`msg`
 //!   是字符串、`turn` 要写、`to` 可以空），记在主线。
 //! - 取回朗读工具的语音（推送的线程上一般就做了，这里是补交压着的推送时生出来的）。
+//! - 主线被清空了（施工 LV-51）：照开会话时同一条路重新记语音的说明和人名（`intro`），推字幕事件 `cleared`。
 
 use serde_json::{Value, json};
 
@@ -83,6 +84,7 @@ impl Desk {
                         .note("voice", json!({"job": job, "code": reason, "why": detail}));
                 }
             },
+            Do::Cleared { session } => self.cleared(&session),
             // 交引擎的、推字幕的在交回时就做了（`Shared::apply`）。
             Do::Think(_)
             | Do::Ready { .. }
@@ -223,6 +225,18 @@ impl Desk {
             }
         }
         pairs
+    }
+
+    /// 主线被清空了：重新记开会话时的那几块事实，告诉打开场景的那个包。
+    fn cleared(&mut self, session: &str) {
+        self.journal.note("cleared", json!({"session": session}));
+        let _ = self.call(
+            "session.note",
+            json!({"session": session, "facts": self.intro()}),
+        );
+        if let Some(notice) = self.shared.notice.get() {
+            notice(json!({"kind": "cleared", "session": session}));
+        }
     }
 
     /// 支线说出口的话记回主线：一行一条 `venue.delivered`。

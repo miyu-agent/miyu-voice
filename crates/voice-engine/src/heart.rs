@@ -114,6 +114,8 @@ pub struct Heart {
     lines: VecDeque<(String, String)>,
     // 说这一头。一轮一条流水线：正在跑的那一轮，加上场控留着的轮（施工 LV-47）各一条。
     speeches: Vec<speak::Speech>,
+    /// 头脑叫停的轮（施工 LV-51 `Thought::Stopped`）：场控交回打断时告诉头脑「收住」。
+    stopping: VecDeque<u64>,
     /// 停下但留着的句子（施工 LV-47 `Hold`）：被停的那次播放晚到的「播完了、停了」认出来丢掉，不当成重播的那次。
     ghosts: VecDeque<u64>,
     next_sentence: u64,
@@ -164,6 +166,7 @@ impl Heart {
             lines: VecDeque::new(),
             speeches: Vec::new(),
             ghosts: VecDeque::new(),
+            stopping: VecDeque::new(),
             next_sentence: 0,
             given: VecDeque::new(),
             playing: None,

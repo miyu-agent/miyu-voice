@@ -137,8 +137,12 @@ impl Heart {
         });
         self.cut_at = None;
         let capped = self.capping(round);
-        if capped.is_some() {
-            // 说够了（施工 LV-23），收住的：没有人打断它。
+        let stopped = match self.stopping.iter().position(|of| *of == round) {
+            Some(index) => self.stopping.remove(index).is_some(),
+            None => false,
+        };
+        if capped.is_some() || stopped {
+            // 说够了（施工 LV-23）、头脑叫停的（施工 LV-51，人从外面打断了那一轮）：没有人声打断它，不报听到了哪里。
             self.brain.cancel(round);
         } else {
             self.brain.interrupt(round, &Heard { done, cut });

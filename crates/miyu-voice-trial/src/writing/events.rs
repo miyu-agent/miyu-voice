@@ -26,10 +26,11 @@ pub(super) struct Park {
 
 impl Writing {
     pub(super) fn event(&mut self, now: u64, session: &str, event: &Value, out: &mut Vec<Do>) {
+        let kind = event["kind"].as_str().unwrap_or_default();
         if self.main.as_deref() == Some(session) {
             self.heard.push(event);
+            self.main_event(session, kind, event, out);
         }
-        let kind = event["kind"].as_str().unwrap_or_default();
         if kind == "session.sealed" && self.lanes.iter().any(|lane| lane.session == session) {
             self.lanes.retain(|lane| lane.session != session);
             self.turns.remove(session);
@@ -50,6 +51,24 @@ impl Writing {
             return;
         }
         self.feed(now, session, event, out);
+    }
+
+    /// 主线上的两样（施工 LV-51）：人发话记下序号（外来的轮认「主人」用）；清空了交 `Cleared`（压缩不算）。
+    fn main_event(&mut self, session: &str, kind: &str, event: &Value, out: &mut Vec<Do>) {
+        if kind == "message.user"
+            && typed_by_person(event)
+            && let Some(seq) = event["seq"].as_u64()
+        {
+            self.typed.push_back(seq);
+            while self.typed.len() > TYPED_MAX {
+                self.typed.pop_front();
+            }
+        }
+        if kind == "context.compacted" && event["body"]["trigger"] == "clear" {
+            out.push(Do::Cleared {
+                session: session.to_string(),
+            });
+        }
     }
 
     /// 交给那条线的认轮、照活分。
@@ -88,8 +107,16 @@ impl Writing {
                 Thought::Text { text, .. } => job.text(text, out),
                 Thought::ToolStarted { .. } => job.tool_started(),
                 Thought::ToolReturned { .. } => job.tool_returned(),
+                // 被人从外面打断的（施工 LV-51）：它那一段跟着停；宿主自己打断的照旧收尾。
+                Thought::Ended { .. }
+                    if kind == "turn.ended"
+                        && event["body"]["reason"] == "interrupted"
+                        && job.interrupted_outside() =>
+                {
+                    job.stopped_outside(out);
+                }
                 Thought::Ended { .. } => job.ended(out),
-                Thought::Direct { .. } => {}
+                Thought::Direct { .. } | Thought::Stopped { .. } => {}
             }
         }
         for sent in voices {
@@ -167,7 +194,7 @@ impl Writing {
             });
             return;
         }
-        self.foreign(now, session, turn);
+        self.foreign(now, session, turn, trigger);
     }
 
     /// 这条线上有开轮的请求还没回（回了才认得出压着的是不是它的）。
@@ -207,7 +234,7 @@ impl Writing {
     }
 
     /// 主线上认不上的一轮：外来的轮（支线上的不会有，丢掉）。
-    fn foreign(&mut self, now: u64, session: &str, turn: u64) {
+    fn foreign(&mut self, now: u64, session: &str, turn: u64, trigger: Option<u64>) {
         if self.main.as_deref() != Some(session) {
             return;
         }
@@ -216,7 +243,9 @@ impl Writing {
         if let Some(turns) = self.turns.get_mut(session) {
             turns.adopt(turn, id);
         }
-        self.jobs.push(Job::foreign(id, now, turn));
+        // 人发话开的才算「主人」（施工 LV-51）；子代理的回报、定时这类照普通的文字。
+        let typed = trigger.is_some_and(|trigger| self.typed.contains(&trigger));
+        self.jobs.push(Job::foreign(id, now, turn, typed));
     }
 
     /// 开轮的回应到了：这条线上压着的照回应认，认不上的、这条线上也没有别的请求在等的算外来的；认定了的把压着的事件照先后
@@ -231,7 +260,7 @@ impl Writing {
         for park in parked {
             let decided = self.claim(now, session, park.turn, park.trigger, out)
                 || (!self.waiting_answer(session) && {
-                    self.foreign(now, session, park.turn);
+                    self.foreign(now, session, park.turn, park.trigger);
                     true
                 });
             if !decided {
@@ -244,4 +273,15 @@ impl Writing {
             }
         }
     }
+}
+
+/// 主线上记下的人发话最多几条。
+const TYPED_MAX: usize = 64;
+
+/// 这一句是人发话（施工 LV-51）：本人（`person`）或者带 `owner` 的外部身份，并且不是旁听（`venue.ambient` 不是真）。人的头
+/// 代主人说的一句没有 `venue`；桥报的弹幕、试用包记的听到的话都是旁听。
+fn typed_by_person(event: &Value) -> bool {
+    let by = &event["by"];
+    let person = by["kind"] == "person" || (by["kind"] == "external" && by["owner"] == true);
+    person && event["body"]["venue"]["ambient"] != true
 }

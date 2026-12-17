@@ -3,12 +3,13 @@
 
 use serde_json::json;
 
-use super::{MAIN, ended, event, post, respond, say, started, tool, writing};
+use super::{MAIN, ended, event, post, respond, say, started, tool, typed, writing};
 use crate::writing::{Class, Do};
 
 #[test]
 fn a_turn_the_host_did_not_start_keeps_the_main_line_busy() {
     let mut writing = writing();
+    event(&mut writing, 0, MAIN, typed(7, "放首歌"));
     assert!(event(&mut writing, 1, MAIN, started(50, &[7])).is_empty());
     assert!(writing.main_busy());
     assert_eq!(
@@ -20,6 +21,7 @@ fn a_turn_the_host_did_not_start_keeps_the_main_line_busy() {
 #[test]
 fn what_it_writes_becomes_an_owner_unit_and_its_follow_ups_too() {
     let mut writing = writing();
+    event(&mut writing, 0, MAIN, typed(7, "放首歌"));
     event(&mut writing, 1, MAIN, started(50, &[7]));
     let out = say(&mut writing, 2, MAIN, 50, "好的，马上。我");
     assert_eq!(
@@ -85,6 +87,7 @@ fn events_it_does_not_know_change_nothing() {
 #[test]
 fn the_round_for_an_owner_unit_says_what_the_foreign_turn_wrote() {
     let mut writing = writing();
+    event(&mut writing, 0, MAIN, typed(7, "放首歌"));
     event(&mut writing, 1, MAIN, started(50, &[7]));
     say(&mut writing, 2, MAIN, 50, "主播你好，我听到了。");
     event(&mut writing, 3, MAIN, ended(50));

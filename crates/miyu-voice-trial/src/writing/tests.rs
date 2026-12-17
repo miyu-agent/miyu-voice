@@ -6,6 +6,7 @@ mod dispatch;
 mod foreign;
 mod interleave;
 mod lanes;
+mod outside;
 mod over;
 mod stop;
 mod yields;
@@ -73,6 +74,13 @@ pub(super) fn user(seq: u64, text: &str, external: &str) -> Value {
            "by": {"kind": "external", "id": external, "role": "member", "venue": "live:test"},
            "body": {"blocks": [{"type": "text", "text": text}],
                     "venue": {"ambient": true, "msg": format!("m{seq}"), "name": format!("观众{seq}")}}})
+}
+
+/// 主线里人的头代主人说的一句（施工 LV-51：外来的轮的 `trigger` 是它的才算「主人」）：外部身份带 `owner`，没有 `venue`。
+pub(super) fn typed(seq: u64, text: &str) -> Value {
+    json!({"kind": "message.user", "seq": seq, "cause": "h",
+           "by": {"kind": "external", "venue": "live:test", "id": "live:owner", "owner": true, "role": "member"},
+           "body": {"blocks": [{"type": "text", "text": text}]}})
 }
 
 /// 核心的一轮开始了：`turn` 是它的序号，`triggers` 是开它的几条（空的是只有事实的）。

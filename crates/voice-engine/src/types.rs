@@ -159,6 +159,12 @@ pub enum Thought {
         /// 哪一轮。
         round: u64,
     },
+    /// 这一轮被人从外面打断了（施工 LV-51：人在界面里按了停，不是场控打断的）：正在播的停下、排着的丢掉、留着的作废，
+    /// 告诉头脑的是「收住」（[`crate::Brain::cancel`]），不报听到了哪里。
+    Stopped {
+        /// 哪一轮。
+        round: u64,
+    },
 }
 
 impl Thought {
@@ -171,7 +177,8 @@ impl Thought {
             | Thought::ToolStarted { round }
             | Thought::ToolReturned { round }
             | Thought::Ended { round }
-            | Thought::Direct { round } => *round,
+            | Thought::Direct { round }
+            | Thought::Stopped { round } => *round,
         }
     }
 }

@@ -30,7 +30,7 @@ fn targets(job: &Job) -> Vec<u64> {
     match &job.origin {
         Origin::Text(text) => vec![text.seq],
         Origin::Floor { seqs, .. } => seqs.clone(),
-        Origin::Foreign => Vec::new(),
+        Origin::Foreign { .. } => Vec::new(),
     }
 }
 
@@ -38,7 +38,7 @@ fn ask(job: &Job) -> Ask {
     match &job.origin {
         Origin::Text(text) => Ask::Text(text.class),
         Origin::Floor { reason, .. } => Ask::Floor(*reason),
-        Origin::Foreign => Ask::Floor(voice_floor::Reason::Addressed),
+        Origin::Foreign { .. } => Ask::Floor(voice_floor::Reason::Addressed),
     }
 }
 

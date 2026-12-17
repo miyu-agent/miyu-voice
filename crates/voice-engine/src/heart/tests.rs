@@ -9,6 +9,7 @@ mod listen;
 mod real;
 mod speak;
 pub(crate) mod stage;
+mod stopped;
 mod switch;
 mod thanked;
 mod units;

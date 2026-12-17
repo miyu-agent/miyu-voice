@@ -110,6 +110,12 @@ impl Heart {
     /// 头脑的事件：不属于正在说的那一轮的（被打断了、结束了、没开始过）记一笔丢掉。
     pub(super) fn thought(&mut self, thought: Thought) {
         let round = thought.round();
+        // 头脑叫停（施工 LV-51）：不看流水线（留着的轮、结束了还在播的都认），交场控收住；打断交回来时告诉头脑「收住」。
+        if let Thought::Stopped { .. } = thought {
+            push_capped(&mut self.stopping, round, crate::STOPPED_MAX);
+            self.feed_floor(Event::Cancel { round });
+            return;
+        }
         let Some(speech) = self.speech_mut(round).filter(|speech| !speech.ended) else {
             self.log.record(&Entry::Stale { what: Stale::Brain });
             return;
@@ -127,6 +133,7 @@ impl Heart {
                 self.mark(round, Event::ToolStarted { round });
             }
             Thought::ToolReturned { .. } => self.mark(round, Event::ToolReturned { round }),
+            Thought::Stopped { .. } => {}
             Thought::Direct { .. } => {
                 // 主人直接说的轮：不受一轮最多说多久的闸管（施工 LV-23，场控那边）。
                 self.feed_floor(Event::Direct { round });

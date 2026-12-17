@@ -26,6 +26,8 @@ capabilities = ["act_for_external", "events.read", "sessions.drive", "packages.c
 [connection]
 platform = "live"
 owner = "live:owner"
+# 施工 LV-51：会话列进本机的会话列表、主人的头能当 live:owner 往沙盒关着的会话里说话（核心 VL-4，需要新核心）。
+sessions = { en = "Fake live", zh = "假直播", ja = "テスト用ライブ" }
 
 [export]
 provides = ["fake-stage"]

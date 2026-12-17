@@ -6,6 +6,10 @@ use voice_floor::Reason;
 use super::{Class, Do, Text, Why};
 
 mod bind;
+mod close;
+mod stop;
+
+use close::{report, speaks};
 
 /// 一件活是从哪来的。
 #[derive(Debug, Clone, PartialEq)]
@@ -19,8 +23,8 @@ pub(super) enum Origin {
         direct: bool,
         round: u64,
     },
-    /// 主线上不是宿主开的一轮（外来的轮）。
-    Foreign,
+    /// 主线上不是宿主开的一轮（外来的轮）。`typed`：人发话开的（施工 LV-51：只有它算「主人」，回报、定时这类照普通的文字）。
+    Foreign { typed: bool },
 }
 
 /// 一件活写到哪了。
@@ -180,9 +184,9 @@ impl Job {
                 };
                 (base, class, vec![first], Place::None, Write::Waiting)
             }
-            Origin::Foreign => (
+            Origin::Foreign { typed } => (
                 format!("M{id}"),
-                Class::Owner,
+                if *typed { Class::Owner } else { Class::Plain },
                 Vec::new(),
                 Place::Main,
                 Write::Running,
@@ -211,8 +215,8 @@ impl Job {
     }
 
     /// 外来的轮：头一段的编号照核心那一轮的序号（`M<turn>`）。
-    pub(super) fn foreign(id: u64, now: u64, turn: u64) -> Job {
-        let mut job = Job::new(id, now, Origin::Foreign);
+    pub(super) fn foreign(id: u64, now: u64, turn: u64, typed: bool) -> Job {
+        let mut job = Job::new(id, now, Origin::Foreign { typed });
         job.base = format!("M{turn}");
         job.turn = Some(turn);
         job
@@ -222,7 +226,7 @@ impl Job {
     pub(super) fn direct(&self) -> bool {
         match &self.origin {
             Origin::Floor { direct, .. } => *direct,
-            Origin::Foreign => true,
+            Origin::Foreign { typed } => *typed,
             Origin::Text(_) => false,
         }
     }
@@ -323,7 +327,7 @@ impl Job {
             .last()
             .is_none_or(|seg| seg.closed || seg.play == Play::Done)
         {
-            let id = if self.segments.is_empty() && matches!(self.origin, Origin::Foreign) {
+            let id = if self.segments.is_empty() && matches!(self.origin, Origin::Foreign { .. }) {
                 self.base.clone()
             } else {
                 self.follows += 1;
@@ -440,55 +444,4 @@ impl Job {
         self.tools = Tools::Idle;
         self.close_open(out);
     }
-
-    /// 开着的段收尾：半句切出来；没有一句的撤掉（文字的头一段）或者丢掉（场控还不知道的后续）；报好了的等开轮时补
-    /// `Ended`；开了轮的交 `Ended`（手里的播完就收尾）。
-    fn close_open(&mut self, out: &mut Vec<Do>) {
-        let class = self.class;
-        let Some(seg) = self
-            .segments
-            .last_mut()
-            .filter(|seg| !seg.closed && seg.play != Play::Done)
-        else {
-            return;
-        };
-        seg.closed = true;
-        if matches!(seg.play, Play::Held) {
-            let rest = seg.splitter.finish();
-            if rest.iter().any(|sentence| speaks(sentence)) {
-                self.reported |= report(seg, class, out);
-            }
-        }
-        match seg.play {
-            Play::Held => {
-                if seg.born == Born::Written {
-                    out.push(Do::Withdraw { id: seg.id.clone() });
-                }
-                seg.play = Play::Done;
-            }
-            Play::Bound(round) => out.push(Do::Think(Thought::Ended { round })),
-            Play::Reported | Play::Done => {}
-        }
-    }
-}
-
-/// 报好一段：后续先建再报；交回报了没有（报过的不再报）。
-fn report(seg: &mut Segment, class: Class, out: &mut Vec<Do>) -> bool {
-    if seg.play != Play::Held {
-        return false;
-    }
-    seg.play = Play::Reported;
-    if seg.born == Born::Fresh {
-        out.push(Do::Follow {
-            id: seg.id.clone(),
-            class,
-        });
-    }
-    out.push(Do::Ready { id: seg.id.clone() });
-    true
-}
-
-/// 切出来的一句有没有要念的字：去掉括号旁白还有字（`voice_engine::speaks`），并且念得出来。
-fn speaks(sentence: &str) -> bool {
-    voice_engine::speaks(sentence) && crate::parts::speakable(sentence).is_some()
 }

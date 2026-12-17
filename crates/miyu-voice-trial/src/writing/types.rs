@@ -359,6 +359,12 @@ pub enum Do {
         /// 那次调用的字。
         text: String,
     },
+    /// 主线被清空了（施工 LV-51，`context.compacted` 的 `trigger` 是 `clear`）：调核心的那一头重新记语音的说明和人名，推一条
+    /// 字幕事件 `cleared` 告诉打开场景的那个包。
+    Cleared {
+        /// 哪个会话。
+        session: String,
+    },
     /// 推字幕：这一条没回成、不会再回。
     Dropped {
         /// 文字的序号。

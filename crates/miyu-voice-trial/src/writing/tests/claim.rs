@@ -6,7 +6,7 @@ use serde_json::json;
 use voice_engine::{Clip, Thought};
 use voice_floor::Reason;
 
-use super::{MAIN, ended, event, post, say, started, started_by, tool, writing};
+use super::{MAIN, ended, event, post, say, started, started_by, tool, typed, writing};
 use crate::writing::{Class, Do, In, Writing};
 
 /// 场控开了一轮补谢（只带事实），第 1 件，在主线上开轮了、回应还没到。
@@ -59,7 +59,8 @@ fn a_facts_only_turn_pushed_before_the_answer_waits_for_it_with_what_came_after(
 #[test]
 fn a_turn_someone_else_started_while_the_host_waits_for_its_answer_is_foreign() {
     let mut writing = thanks();
-    // 别人开的一轮（一句不旁听的话开的）也只有 `trigger`。
+    // 别人开的一轮（一句不旁听的话开的）也只有 `trigger`；人的头代主人说的，算「主人」。
+    event(&mut writing, 0, MAIN, typed(49, "放首歌"));
     event(&mut writing, 1, MAIN, started_by(50, 49));
     let out = writing.handle(
         2,

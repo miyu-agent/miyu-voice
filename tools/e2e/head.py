@@ -1,6 +1,6 @@
 # 当本机的头连核心（docs/reference/connection.md），照命令行参数发一串请求，一行印一个回应。
 #   python3 -I head.py <数据根> '<方法> <JSON 参数>' …
-import json, os, socket, sys
+import json, os, socket, sys, time
 
 home = sys.argv[1]
 path = open(f"{home}/run/socket").read().strip()
@@ -13,7 +13,8 @@ n = 0
 def call(method, params):
     global n
     n += 1
-    rid = f"e2e-{n}"
+    # 每次连接都不一样（施工 LV-51）：核心照请求编号去重，两次连接都用 e2e-2 发不同的参数会被拒成 id_reused。
+    rid = f"e2e-{time.time_ns()}-{n}"
     f.write(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}, ensure_ascii=False) + "\n")
     f.flush()
     while True:

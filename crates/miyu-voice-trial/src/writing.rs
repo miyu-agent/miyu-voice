@@ -47,6 +47,8 @@ pub struct Writing {
     hush_until: Option<u64>,
     /// 认不上、在等开轮的回应来定的 `turn.started`（施工 LV-43）。
     parked: Vec<events::Park>,
+    /// 主线上最近的人发话（`message.user` 的序号，施工 LV-51）：外来的轮的 `trigger` 在这里面的才算「主人」。
+    typed: VecDeque<u64>,
 }
 
 impl Default for Writing {
@@ -70,6 +72,7 @@ impl Writing {
             facts: VecDeque::new(),
             hush_until: None,
             parked: Vec::new(),
+            typed: VecDeque::new(),
         }
     }
 
@@ -166,7 +169,13 @@ impl Writing {
     pub fn unfinished(&self) -> usize {
         self.jobs
             .iter()
-            .filter(|job| matches!(job.origin, Origin::Text(_)) && job.counts())
+            .filter(|job| {
+                // 不是人发话开的外来的轮照普通的文字单位算一个（施工 LV-51）。
+                matches!(
+                    job.origin,
+                    Origin::Text(_) | Origin::Foreign { typed: false }
+                ) && job.counts()
+            })
             .count()
     }
 
