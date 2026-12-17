@@ -62,7 +62,7 @@ fn a_name_said_with_different_characters_of_the_same_sound_counts() {
 
 #[test]
 fn only_sentences_that_were_fully_played_count() {
-    // 说到名字的那一句被人声打断停下了：不算说到，补一轮。
+    // 说到名字的那一句被人声打断停下了：那时不算说到。施工 LV-47 起这一轮留着，人说完以后那一句从头再播完，算说到了，不补。
     let mut stage = Stage::new(2).player().backend(200, 3_000, 2).texts(&[
         "谢谢老板，阿青",
         "破费了",
@@ -78,7 +78,10 @@ fn only_sentences_that_were_fully_played_count() {
         .iter()
         .map(|(_, start)| start.reason)
         .collect();
-    assert_eq!(reasons[..2], [Reason::Paid, Reason::Thanks]);
+    assert_eq!(reasons[..1], [Reason::Paid], "{reasons:?}");
+    assert!(!reasons.contains(&Reason::Thanks), "{reasons:?}");
+    let ids: Vec<u64> = stage.plays().iter().map(|(_, id)| *id).collect();
+    assert_eq!(ids[..3], [1, 1, 2], "说到名字的那一句从头再播");
 }
 
 /// 原来施工 LV-21 乙的场景（施工 LV-36 起规则变了）：一条普通文字先引起一轮（后端每句 `length` 毫秒、一共 `count` 句，照 `texts` 说），付费的文字（必须说到

@@ -188,7 +188,18 @@ impl Floor {
     }
 
     /// 打断这一轮：正在播的停掉（人声打断时剩下不到 500 毫秒的让它播完），排着的丢掉，交出「打断这一轮」，带着听到了哪里。
+    /// 人声打断的、原因能留着的（施工 LV-47）不打断，留着（`park.rs`）。
     pub(super) fn cut_off(&mut self, now: u64, cause: Cause, out: &mut Vec<Action>) {
+        if let Cause::Voice(heard) = cause
+            && self
+                .round
+                .as_ref()
+                .is_some_and(|round| super::park::parkable(round.reason))
+        {
+            let onset = self.voice.map_or(now, |voice| voice.onset);
+            self.park(now, heard, onset, out);
+            return;
+        }
         let (why, waited) = match cause {
             Cause::Voice(lasted) => (Why::Persisted, lasted),
             Cause::Hush => (Why::Hush, 0),
@@ -241,13 +252,14 @@ impl Floor {
         self.wait = None;
     }
 
-    /// 「让它停」：立刻停下、打断这一轮；队里排着的单位和欠的补谢都清掉（施工 LV-36）；之后一段时间不开始普通的文字单位、
-    /// 不确定、安静了很久。
+    /// 「让它停」：立刻停下、打断这一轮；留着的轮作废（施工 LV-47）；队里排着的单位和欠的补谢都清掉（施工 LV-36）；之后一段
+    /// 时间不开始普通的文字单位、不确定、安静了很久。
     pub(super) fn hush(&mut self, now: u64, out: &mut Vec<Action>) {
         self.hush_until = Some(now.saturating_add(self.config.hush));
+        let parked = self.drop_parked(now, None, Why::Hush, out);
         if self.playing.is_some() || self.round.is_some() {
             self.cut_off(now, Cause::Hush, out);
-        } else {
+        } else if parked == 0 {
             note(out, What::Ignore, Why::Hush, 0);
         }
         // 打断的那一轮收尾时可能刚记下要补上名字：一起清掉。
@@ -257,12 +269,17 @@ impl Floor {
     /// 收住正在跑的这一轮（施工 LV-19，[`crate::Event::Cancel`]）：欠的致谢不补（引起它的那几条不再回），再走打断的路；
     /// `close` 照「被打断」收尾，所以不翻倍。不设「让它停」之后的那段时间。不属于正在跑的那一轮的只记一笔。
     pub(super) fn cancel(&mut self, now: u64, id: u64, out: &mut Vec<Action>) {
-        match self.round.as_mut().filter(|round| round.id == id) {
-            Some(round) => {
-                round.owed.clear();
-                self.cut_off(now, Cause::Cancel, out);
-            }
-            None => self.not_this_round(id, out),
+        if let Some(round) = self.round.as_mut().filter(|round| round.id == id) {
+            round.owed.clear();
+            self.cut_off(now, Cause::Cancel, out);
+            return;
+        }
+        // 留着的轮也能收住（施工 LV-47）：照样作废。
+        for round in self.parked.iter_mut().filter(|round| round.id == id) {
+            round.owed.clear();
+        }
+        if self.drop_parked(now, Some(id), Why::Cancel, out) == 0 {
+            self.not_this_round(id, out);
         }
     }
 

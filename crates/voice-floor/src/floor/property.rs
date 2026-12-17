@@ -19,12 +19,14 @@
 //! 随机停几下；偶尔带的时刻比到的时刻还晚一点（采样换算的误差，场控要夹住）。
 
 mod check;
+mod park;
 
 use std::collections::BTreeMap;
 
 use super::rng::Rng;
 use crate::{Action, Event, Floor, FloorConfig, Judged, Kind, Mode, Sentence, To, Written};
 use check::{Queues, check, check_rounds, check_switch, check_units};
+use park::check_parked;
 
 /// 排着的事件的位置：时间和先后。
 type Key = (u64, u64);
@@ -328,6 +330,12 @@ impl World {
                 };
                 self.playing = Some((*id, at, key));
             }
+            // 停下但留着（施工 LV-47）：嘴停了，引擎不回报。
+            Action::Hold { .. } => {
+                if let Some((_, _, Some(key))) = self.playing.take() {
+                    self.scheduled.remove(&key);
+                }
+            }
             Action::Stop => {
                 if let Some((id, started, key)) = self.playing.take() {
                     if let Some(key) = key {
@@ -407,6 +415,7 @@ fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
     let mut capped = 0;
     let mut units = 0;
     let mut withdrawn = 0;
+    let mut parks = 0;
     for seed in 0..1_000 {
         let mut world = World::new(seed);
         world.script(300_000);
@@ -417,6 +426,13 @@ fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
         assert!(problems.is_empty(), "seed {seed}: {problems:?}");
         let problems = check_switch(&world.record);
         assert!(problems.is_empty(), "seed {seed}: {problems:?}");
+        let problems = check_parked(&world.record, 800_000);
+        assert!(problems.is_empty(), "seed {seed}: {problems:?}");
+        parks += world
+            .record
+            .iter()
+            .filter(|(_, item)| matches!(item, Item::Out(Action::Park { .. })))
+            .count();
         let mut queues = Queues::default();
         let problems = check_units(&world.record, &mut queues);
         assert!(problems.is_empty(), "seed {seed}: {problems:?}");
@@ -457,4 +473,6 @@ fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
     // 施工 LV-36：单位真的开了很多轮、真的撤了很多个。
     assert!(units > 10_000, "units {units}");
     assert!(withdrawn > 1_000, "withdrawn {withdrawn}");
+    // 施工 LV-47：真的有很多轮被人声打断、留着。
+    assert!(parks > 1_000, "parks {parks}");
 }

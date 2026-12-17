@@ -87,6 +87,16 @@ impl Brain for TalkBrain {
             texts: texts.to_vec(),
         });
     }
+
+    /// 有人口头让它停（施工 LV-47 乙）：引擎已经停了，在写的回答照「让它停」收拾（调核心的那一头做）。
+    fn hushed(&mut self) {
+        self.send(Work::Hushed);
+    }
+
+    /// 主人的名字：「认识的人」里标了主人的（和说话人的标签一样写）。
+    fn owners(&self) -> Vec<String> {
+        lock(&self.shared.owners).clone()
+    }
 }
 
 /// 行号里文字的序号：`T<序号>`、后续 `T<序号>+<n>`（施工 LV-37）；语音的行、场控开的轮、外来的轮的不算。

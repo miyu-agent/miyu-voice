@@ -85,6 +85,8 @@ impl Floor {
     pub(super) fn judged(&mut self, now: u64, judged: &Judged, out: &mut Vec<Action>) {
         let line = clip(&judged.line, ID_MAX);
         let end = judged.end.min(now);
+        // 留着的轮在等的那句话的结果（施工 LV-47）。
+        self.gate_judged(judged.end);
         match &judged.to {
             To::Ai => {
                 self.hot_mark = Some(self.hot_mark.map_or(end, |mark| mark.max(end)));
@@ -132,6 +134,18 @@ impl Floor {
         if self.voice.is_some() || self.playing.is_some() {
             return false;
         }
+        // 留着的轮在等打断它的那句话的结果：什么都不开（施工 LV-47）。
+        if !self.gate_open(now) {
+            return false;
+        }
+        // 人对 AI 说话的那一轮留着的：在等着的人对 AI 说的话后面、所有文字前面，人声静够了就接着说；没静够也不让文字先开。
+        if let Some(index) = self.parked_index(Reason::Addressed) {
+            if self.settled_at() > now {
+                return false;
+            }
+            self.resume_parked(now, index, out);
+            return true;
+        }
         self.prune(now);
         let Some(reason) = ORDER
             .into_iter()
@@ -148,10 +162,19 @@ impl Floor {
         if self.round.is_some() || self.voice.is_some() || self.playing.is_some() {
             return None;
         }
+        if self.parked_index(Reason::Addressed).is_some() {
+            return Some(self.settled_at());
+        }
         ORDER
             .into_iter()
             .filter_map(|reason| self.ready(reason))
             .min()
+    }
+
+    /// 最近一次人声结束以后静够 `settle` 的时刻；从来没有过人声的算一直静够。
+    pub(super) fn settled_at(&self) -> u64 {
+        self.voice_end
+            .map_or(0, |end| end.saturating_add(self.config.settle))
     }
 
     /// 某一种最早什么时候可以开始（假定一直是空档）；没有这一种的事、或者等到那时已经不算数了是 `None`。
@@ -161,29 +184,50 @@ impl Floor {
         let hush = self.hush_until.unwrap_or(0);
         let interval = slot(reason).map_or(0, |slot| self.interval(slot));
         // 由文字引起的轮：最近一次人声结束以后要静够 `settle`；从来没有过人声的算静够。
-        let settled = self
-            .voice_end
-            .map_or(0, |end| end.saturating_add(config.settle));
+        let settled = self.settled_at();
+        // 这一类留着的轮（施工 LV-47）是队头：它那一类的条件照旧，「报好」的时刻算它留下的时刻。
+        let parked = self.parked_as(reason).map(|round| round.activity);
+        let class_parked = self.parked_index(reason).is_some();
         match reason {
             // 主人的单位：队头好了就开，不等人声静够、聊得正热、「让它停」以后那段时间（它就是主人的话，施工 LV-43）。
+            Reason::Owner if parked.is_some() => Some(0),
             Reason::Owner => self.pending.owners.front()?.ready.map(|_| 0),
-            Reason::Thanks => (!self.pending.owed.is_empty()).then_some(settled),
+            Reason::Thanks => {
+                (parked.is_some() || !self.pending.owed.is_empty()).then_some(settled)
+            }
             Reason::Paid => {
                 // 队头没好就等，不越过它（施工 LV-36）；聊得正热最多等到报好以后 `paid_wait`。
-                let ready = self.pending.paid.front()?.ready?;
+                let ready = match parked {
+                    Some(at) => at,
+                    None => self.pending.paid.front()?.ready?,
+                };
                 let waited = hot_end.min(ready.saturating_add(config.paid_wait));
                 Some(waited.max(settled))
             }
             Reason::Named => {
-                let head = self.pending.texts.front()?;
-                head.ready?;
-                matches!(head.kind, Kind::Named).then_some(hot_end.max(settled))
+                if parked.is_none() {
+                    // 同一类留着的是普通的：它是队头，点名的不越过它。
+                    if class_parked {
+                        return None;
+                    }
+                    let head = self.pending.texts.front()?;
+                    head.ready?;
+                    if !matches!(head.kind, Kind::Named) {
+                        return None;
+                    }
+                }
+                Some(hot_end.max(settled))
             }
             Reason::Plain => {
-                let head = self.pending.texts.front()?;
-                head.ready?;
-                if !matches!(head.kind, Kind::Plain) {
-                    return None;
+                if parked.is_none() {
+                    if class_parked {
+                        return None;
+                    }
+                    let head = self.pending.texts.front()?;
+                    head.ready?;
+                    if !matches!(head.kind, Kind::Plain) {
+                        return None;
+                    }
                 }
                 // 离 AI 上次说完要过 `plain_after`（场景给的，施工 LV-17）；AI 还没说过话时不用等。
                 let plain_after = self.plain_after.unwrap_or(config.plain_after);
@@ -249,8 +293,12 @@ impl Floor {
         }
     }
 
-    /// 拿出这一种等着的事，开始一轮。
+    /// 拿出这一种等着的事，开始一轮；这一类有留着的轮的，接着说它（施工 LV-47）。
     fn take(&mut self, now: u64, reason: Reason, out: &mut Vec<Action>) {
+        if let Some(index) = self.parked_index(reason) {
+            self.resume_parked(now, index, out);
+            return;
+        }
         let pending = &mut self.pending;
         let (lines, owed, first): (Vec<String>, Vec<PaidPost>, Option<u64>) = match reason {
             Reason::Thanks => {

@@ -289,3 +289,17 @@ fn rounds_carry_their_seqs_and_dropped_texts_are_pushed() {
     quiet.push(json!({"kind": "dropped", "seq": 1, "why": "silent"}));
     assert!(quiet.queue.lock().unwrap().items.is_empty());
 }
+
+/// 施工 LV-47：被人声打断、停下但留着的一句推 `said`，`outcome` 是 `held`。
+#[test]
+fn a_held_sentence_is_said_with_the_held_outcome() {
+    let shared = Arc::new(Shared::default());
+    *shared.scene.lock().unwrap() = Some(scene(Some("fake-stage")));
+    let notifier = Notifier::new(Arc::clone(&shared));
+    notifier.entry(&Entry::Held { round: 3, id: 7 }, 5);
+    let (_, batch, _) = notifier.next();
+    assert_eq!(
+        batch[0],
+        json!({"kind": "said", "round": 3, "id": 7, "outcome": "held", "at": 5})
+    );
+}

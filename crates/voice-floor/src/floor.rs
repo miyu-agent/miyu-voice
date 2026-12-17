@@ -12,10 +12,14 @@
 //!
 //! 文字是一个个单位（施工 LV-36，`units.rs`）：交来时就排进它那一类的队（付费的一个队，点名和普通的一个队），宿主报好了
 //! 才能开，一个单位一轮；同一类照交来的先后，队头没好就等；排着的单位、文字单位的轮里排着的句子都不因为等久了丢掉。
+//!
+//! 被人声打断的轮（施工 LV-47，`park.rs`）：文字单位、补上名字、人对 AI 说话的轮不作废，留着（被打断的那一句和后面的都在），
+//! 等打断它的那句话有了结果、照平常开一轮的条件再接着说；「让它停」、换会话、收住才作废。
 
 mod cap;
 mod config;
 mod gap;
+mod park;
 mod rng;
 mod round;
 mod start;
@@ -40,6 +44,7 @@ pub use types::{
     Situation, Start, State, What, Why, Written,
 };
 
+use park::Gate;
 use rng::Rng;
 use round::Round;
 use start::Pending;
@@ -86,6 +91,12 @@ pub struct Floor {
     recent: VecDeque<u64>,
     /// 正在跑的那一轮。
     round: Option<Round>,
+    /// 被人声打断、留着的轮（施工 LV-47）：一类最多一个，照留下的先后。
+    parked: Vec<Round>,
+    /// 留着的轮在等打断它的那句话的结果（施工 LV-47）；没有留着的轮是 `None`。
+    gate: Option<Gate>,
+    /// 最近一次接着说的是哪一轮（施工 LV-47）：它的下一句不按同一轮的 0 间隔。
+    resumed: Option<u64>,
     /// 发出去的最后一个轮的编号。
     rounds: u64,
     previous: Previous,
@@ -184,6 +195,8 @@ pub struct Held {
     pub texts: usize,
     /// 队里的主人的单位（好没好都算，施工 LV-43）。
     pub owners: usize,
+    /// 被人声打断、留着的轮（施工 LV-47）。
+    pub parked: usize,
     /// 等这一轮播完再开始的「人对 AI 说的话」。
     pub addressed: usize,
     /// 要补上名字的付费文字。
@@ -217,6 +230,9 @@ impl Floor {
             ai_end: None,
             recent: VecDeque::new(),
             round: None,
+            parked: Vec::new(),
+            gate: None,
+            resumed: None,
             rounds: 0,
             previous: Previous::Nothing,
             wait: None,
@@ -262,6 +278,7 @@ impl Floor {
             self.expire_due(),
             self.release_due(),
             self.begin_due(),
+            self.gate_due(),
         ]
         .into_iter()
         .flatten()
@@ -297,7 +314,21 @@ impl Floor {
             held.text = round.text.chars().count();
         }
         held.recent = self.recent.len();
+        held.parked = self.parked.len();
         held
+    }
+
+    /// 还有没说完的（施工 LV-47：口头让它停只在这时认）：正在播、有正在跑的一轮、有留着的轮、队里有单位或者欠着补谢。
+    #[must_use]
+    pub fn unspoken(&self) -> bool {
+        let pending = &self.pending;
+        self.playing.is_some()
+            || self.round.is_some()
+            || !self.parked.is_empty()
+            || !pending.paid.is_empty()
+            || !pending.texts.is_empty()
+            || !pending.owners.is_empty()
+            || !pending.owed.is_empty()
     }
 
     /// 时间往前走；往回走的按上一次算。
@@ -346,7 +377,7 @@ impl Floor {
     }
 
     /// 到了时候的事按先后推下去，直到没有变化：播放超时、人声攒够 `cut_after` 和开口 8 秒、一轮超时、句子过期、一轮说够了
-    /// （施工 LV-23）、一轮收尾、播下一句、开始下一轮。
+    /// （施工 LV-23）、留着的轮写完了就收尾（施工 LV-47）、一轮收尾、播下一句、开始下一轮（或者接着说留着的）。
     fn pump(&mut self, now: u64, out: &mut Vec<Action>) {
         for _ in 0..PUMP_MAX {
             let changed = self.watch_play(now, out)
@@ -354,6 +385,7 @@ impl Floor {
                 || self.watch_round(now, out)
                 || self.expire(now, out)
                 || self.cap(now, out)
+                || self.settle_parked(now, out)
                 || self.finish(now, out)
                 || self.release(now, out)
                 || self.begin(now, out);

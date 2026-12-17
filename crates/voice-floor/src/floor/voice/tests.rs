@@ -1,7 +1,7 @@
 //! 施工单 LV-3 第六节：压低和打断、「让它停」、「对它说」。
 
 use crate::floor::stage::{Stage, sentence, to_ai, written};
-use crate::{Action, Event, Kind, Reached, Reason, State, What, Why};
+use crate::{Action, Event, Kind, Reason, State, What, Why};
 
 /// AI 在回甲的话：三句各 2 秒排着。交回舞台和第一句开播的时间。
 fn speaking(seed: u64) -> (Stage, u64) {
@@ -17,8 +17,11 @@ fn speaking(seed: u64) -> (Stage, u64) {
     (stage, first)
 }
 
+/// 停下的次数：施工 LV-47 起人声打断时正在播的那一句是停下但留着（`Hold`），也算。
 fn stops(stage: &Stage) -> usize {
-    stage.find(|action| *action == Action::Stop).len()
+    stage
+        .find(|action| matches!(action, Action::Stop | Action::Hold { .. }))
+        .len()
 }
 
 #[test]
@@ -47,37 +50,52 @@ fn a_voice_that_ends_after_300_ms_only_ducks_and_restores() {
     assert_eq!(ids, [1, 2, 3], "压低以后照常播完");
 }
 
+/// 施工 LV-47：人声攒够 800 毫秒，正在播的第 2 句停下但留着（`Hold`），这一轮留着（`Park`），不交「打断这一轮」；那句话
+/// 一直没有判断：人声结束以后 3 秒接着说，第 2 句从头再播，接着第 3 句。
 #[test]
-fn a_voice_that_lasts_800_ms_stops_and_interrupts_with_where_it_got_to() {
+fn a_voice_that_lasts_800_ms_holds_the_sentence_and_parks_the_round() {
     let (mut stage, first) = speaking(1);
-    // 第 2 句在 first + 2000 开播，播了 500 毫秒时有人开口，800 毫秒（默认的 cut_after，2026-12-15 从 700 改的）时停下：
-    // 第 2 句播了 1300 毫秒。
+    stage.at(first + 100, Event::RoundEnded { round: 1 });
+    // 第 2 句在 first + 2000 开播，播了 500 毫秒时有人开口，800 毫秒（默认的 cut_after，2026-12-15 从 700 改的）时停下。
     let onset = first + 2_500;
     stage.at(onset, Event::Onset { at: onset });
     stage.until(onset + 799);
     assert_eq!(stops(&stage), 0, "不到 800 毫秒不停");
     stage.until(onset + 800);
-    assert_eq!(stops(&stage), 1);
-    let interrupts = stage.find(|action| matches!(action, Action::Interrupt { .. }));
-    assert_eq!(interrupts.len(), 1);
-    assert_eq!(interrupts[0].0, onset + 800);
     assert_eq!(
-        interrupts[0].1,
-        Action::Interrupt {
-            round: 1,
-            reached: Reached {
-                done: vec![1],
-                cut: Some((2, 1_300)),
-            },
-        }
+        stage.find(|action| matches!(action, Action::Hold { .. } | Action::Park { .. })),
+        [
+            (onset + 800, Action::Hold { id: 2 }),
+            (onset + 800, Action::Park { round: 1 })
+        ]
     );
-    stage.at(onset + 3_000, Event::Quiet { at: onset + 3_000 });
-    stage.until(onset + 20_000);
+    assert!(
+        stage
+            .find(|action| matches!(action, Action::Interrupt { .. } | Action::Stop))
+            .is_empty()
+    );
+    assert_eq!(stage.floor.held().parked, 1);
+    let quiet = onset + 3_000;
+    stage.at(quiet, Event::Quiet { at: quiet });
+    stage.until(quiet + 2_999);
+    assert!(
+        stage
+            .find(|action| matches!(action, Action::Resume { .. }))
+            .is_empty(),
+        "3 秒以内等那句话的结果"
+    );
+    stage.until(quiet + 20_000);
+    assert_eq!(
+        stage.find(|action| matches!(action, Action::Resume { .. })),
+        [(quiet + 3_000, Action::Resume { round: 1 })]
+    );
     let ids: Vec<u64> = stage.plays().iter().map(|(_, id)| *id).collect();
-    assert_eq!(ids, [1, 2], "排着的第 3 句丢掉");
+    assert_eq!(ids, [1, 2, 2, 3], "第 2 句从头再播，接着第 3 句");
+    assert!(stage.noted(What::Finish(1)));
     assert_eq!(stage.floor.state(), State::Quiet);
 }
 
+/// 剩下不到 500 毫秒的照旧让它播完（算播完了）；这一轮照样留着，接着说的是第 3 句。
 #[test]
 fn a_sentence_with_less_than_500_ms_left_is_let_finish() {
     let (mut stage, first) = speaking(1);
@@ -87,17 +105,7 @@ fn a_sentence_with_less_than_500_ms_left_is_let_finish() {
     stage.until(onset + 800);
     assert_eq!(stops(&stage), 0, "剩下不到 500 毫秒不停");
     assert!(stage.noted(What::LetFinish(2)));
-    let interrupts = stage.find(|action| matches!(action, Action::Interrupt { .. }));
-    assert_eq!(
-        interrupts[0].1,
-        Action::Interrupt {
-            round: 1,
-            reached: Reached {
-                done: vec![1, 2],
-                cut: None,
-            },
-        }
-    );
+    assert!(stage.noted(What::Park(1)));
     stage.until(onset + 1_200);
     assert!(
         stage
@@ -109,7 +117,12 @@ fn a_sentence_with_less_than_500_ms_left_is_let_finish() {
     stage.at(onset + 3_000, Event::Quiet { at: onset + 3_000 });
     stage.until(onset + 20_000);
     let ids: Vec<u64> = stage.plays().iter().map(|(_, id)| *id).collect();
-    assert_eq!(ids, [1, 2], "后面排着的照样丢掉");
+    assert_eq!(ids, [1, 2, 3], "接着说第 3 句");
+    assert!(
+        stage
+            .find(|action| matches!(action, Action::Interrupt { .. }))
+            .is_empty()
+    );
 }
 
 #[test]

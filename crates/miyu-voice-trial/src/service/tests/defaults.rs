@@ -65,18 +65,20 @@ fn half_a_second_of_voice_only_ducks_with_the_trial_defaults() {
         assert!(actions.contains(&Action::Duck), "{voiced}: {actions:?}");
         assert!(actions.contains(&Action::Unduck), "{voiced}: {actions:?}");
         assert!(
-            !actions
-                .iter()
-                .any(|action| matches!(action, Action::Stop | Action::Interrupt { .. })),
+            !actions.iter().any(|action| matches!(
+                action,
+                Action::Stop | Action::Hold { .. } | Action::Interrupt { .. }
+            )),
             "{voiced} ms of voice cut the AI off: {actions:?}"
         );
     }
-    // 一秒的人声照样打断。
+    // 一秒的人声照样停下（施工 LV-47 起是停下但留着：`Hold`、`Park`，人说完以后接着说）。
     let actions = blip(1_000);
     assert!(
         actions
             .iter()
-            .any(|action| matches!(action, Action::Interrupt { .. })),
+            .any(|action| matches!(action, Action::Hold { .. })),
         "{actions:?}"
     );
+    assert!(actions.contains(&Action::Park { round: 1 }), "{actions:?}");
 }

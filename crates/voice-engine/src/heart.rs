@@ -112,8 +112,10 @@ pub struct Heart {
     pieces: VecDeque<listen::Waiting>,
     /// 台本的行的编号和说话人。
     lines: VecDeque<(String, String)>,
-    // 说这一头。
-    speech: Option<speak::Speech>,
+    // 说这一头。一轮一条流水线：正在跑的那一轮，加上场控留着的轮（施工 LV-47）各一条。
+    speeches: Vec<speak::Speech>,
+    /// 停下但留着的句子（施工 LV-47 `Hold`）：被停的那次播放晚到的「播完了、停了」认出来丢掉，不当成重播的那次。
+    ghosts: VecDeque<u64>,
     next_sentence: u64,
     given: VecDeque<play::Given>,
     /// 交出了「播这一句」、还没播完的那一句。
@@ -160,7 +162,8 @@ impl Heart {
             next_piece: 0,
             pieces: VecDeque::new(),
             lines: VecDeque::new(),
-            speech: None,
+            speeches: Vec::new(),
+            ghosts: VecDeque::new(),
             next_sentence: 0,
             given: VecDeque::new(),
             playing: None,
@@ -231,11 +234,18 @@ impl Heart {
     pub fn held(&self) -> HeartHeld {
         HeartHeld {
             pieces: self.pieces.len(),
-            speech: self.speech.as_ref().map_or(0, |speech| speech.items.len()),
+            speech: self
+                .speeches
+                .iter()
+                .map(|speech| speech.items.len())
+                .max()
+                .unwrap_or(0),
             split: self
-                .speech
-                .as_ref()
-                .map_or(0, |speech| speech.splitter.held()),
+                .speeches
+                .iter()
+                .map(|speech| speech.splitter.held())
+                .max()
+                .unwrap_or(0),
             given: self.given.len(),
             clips: self
                 .given
@@ -273,6 +283,9 @@ impl Heart {
             Action::Duck => self.mouth.set_volume(self.config.duck.clamp(0.0, 1.0)),
             Action::Unduck => self.mouth.set_volume(1.0),
             Action::Stop => self.stop(),
+            Action::Hold { id } => self.hold(id),
+            Action::Park { round } => self.park(round, true),
+            Action::Resume { round } => self.park(round, false),
             Action::Interrupt { round, reached } => self.interrupted(round, &reached),
             Action::Unsaid { ids } => self.unsaid_ids(&ids),
             Action::EndUtterance => self.jobs.push(Job::EndUtterance),
@@ -294,9 +307,9 @@ impl Heart {
                 // 这一轮正常到头了：被禁词拿掉的那几句告诉头脑没说出来（施工 LV-14）。
                 self.unsaid_merged(round, Vec::new());
                 let given = self
-                    .speech
-                    .as_ref()
-                    .filter(|speech| speech.round == round)
+                    .speeches
+                    .iter()
+                    .find(|speech| speech.round == round)
                     .map_or(0, |speech| speech.given);
                 let state = if given == 0 {
                     RoundState::Silent

@@ -340,7 +340,20 @@ fn a_sentence_let_finish_is_stopped_by_a_switch() {
             speak_max: None,
         },
     );
-    assert_eq!(acted_since(&stage, first + 1_700), [Action::Stop]);
+    // 施工 LV-47：被人声打断的那一轮留着，切换时作废（交打断，完整播完的一句都没有）。
+    assert_eq!(
+        acted_since(&stage, first + 1_700),
+        [
+            Action::Interrupt {
+                round: 1,
+                reached: crate::Reached {
+                    done: Vec::new(),
+                    cut: None
+                }
+            },
+            Action::Stop
+        ]
+    );
 }
 
 /// 原来第 3 条的「普通文字翻的倍忘掉」：AI 上一次说话以后，普通文字那一轮一句不出，下一条要离那一轮结束 8 秒（第 14100

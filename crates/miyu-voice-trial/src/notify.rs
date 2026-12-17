@@ -59,6 +59,10 @@ pub fn event(entry: &Entry, at: u64) -> Option<Value> {
             let outcome = if *finished { "finished" } else { "stopped" };
             json!({"kind": "said", "round": round, "id": id, "outcome": outcome})
         }
+        // 被人声打断、停下但留着的一句（施工 LV-47）：之后同一个 `id` 会再来一次 `saying`。
+        Entry::Held { round, id } => {
+            json!({"kind": "said", "round": round, "id": id, "outcome": "held"})
+        }
         // 带了禁词没念的一句（施工 LV-14）：不带字。
         Entry::Withheld { round, id, .. } => json!({"kind": "withheld", "round": round, "id": id}),
         // 说到了场景定的一轮最多说多久，收住了（施工 LV-23）：接着是这一轮的 `round interrupted`。

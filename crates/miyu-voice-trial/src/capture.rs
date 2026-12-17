@@ -9,10 +9,13 @@
 //! 两个变量要一起设，只设一个的报错退出。不用信号，不加依赖。
 //!
 //! 登记声纹（施工 LV-33 的 `people.enroll.start`，不带 `wav` 的）时，收到的每一块抄一份进 [`Tap`]，交给引擎的换成同样长的静音。
+//!
+//! 施工 LV-47 丁：宿主起来时先起这个线程（先拿锁、开麦克风，再加载模型）；引擎起来以前收到的声音丢掉（不攒、不补）。测试用的
+//! 录音照旧等引擎起来以后才开始喂（它不碰锁，提前喂只会丢掉开头）。麦克风的状态记进 [`MicStatus`]，`miyu talk status` 报。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use sherpa_onnx::LinearResampler;
@@ -20,6 +23,8 @@ use voice_common::mic::Mic;
 use voice_common::mic_lock::{LockError, MicLock};
 use voice_engine::Handle;
 use voice_hear::RATE;
+
+use crate::mic::{MicState, MicStatus};
 
 /// 测试用的麦克风文件。
 pub const TEST_MIC: &str = "MIYU_TALK_TEST_MIC";
@@ -212,15 +217,35 @@ impl Feeder {
     }
 }
 
-/// 一直收到 `quit`：设了测试的麦克风的喂那个文件，没设的开真的麦克风（`device` 是设备名，空的用默认的）。
-pub fn run(test: Option<TestMic>, device: &str, handle: &Handle, tap: &Tap, quit: &AtomicBool) {
+/// 一直收到 `quit`：设了测试的麦克风的喂那个文件，没设的开真的麦克风（`device` 是设备名，空的用默认的）。`handle` 是引擎
+/// 起来以后才有的口子（施工 LV-47 丁），麦克风的状态记进 `mic`。
+pub fn run(
+    test: Option<TestMic>,
+    device: &str,
+    handle: &OnceLock<Handle>,
+    tap: &Tap,
+    quit: &AtomicBool,
+    mic: &MicStatus,
+) {
     match test {
-        Some(mic) => play_file(Feeder::new(mic), handle, tap, quit),
-        None => hold_and_listen(device, handle, tap, quit),
+        Some(test) => {
+            mic.set(MicState::Test);
+            // 测试用的录音等引擎起来再喂：时间照喂的第一块起算。
+            while handle.get().is_none() {
+                if quit.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if let Some(handle) = handle.get() {
+                play_file(Feeder::new(test), handle, tap, quit);
+            }
+        }
+        None => hold_and_listen(device, handle, tap, quit, mic),
     }
 }
 
-/// 照真实的速度喂：每 32 毫秒一块（照开始的时刻排，不积累误差），放完以后一直喂静音；每喂一块看一次记号文件。
+/// 照真实的速度喂测试的声音，放完以后一直喂静音。
 fn play_file(mut feeder: Feeder, handle: &Handle, tap: &Tap, quit: &AtomicBool) {
     let began = Instant::now();
     let mut sent = 0usize;
@@ -238,8 +263,15 @@ fn play_file(mut feeder: Feeder, handle: &Handle, tap: &Tap, quit: &AtomicBool) 
     }
 }
 
-/// 拿锁、开麦、收，直到 `quit`；拿不到、开不了、出错的过一会儿再来（同一句只说一次）。
-fn hold_and_listen(device: &str, handle: &Handle, tap: &Tap, quit: &AtomicBool) {
+/// 拿麦克风锁、开麦克风、一块块交给引擎（引擎还没起来的丢掉）；拿不到锁的过一会儿再试，设备出错的关了重开。出错只在
+/// 原因变了时印一行。
+fn hold_and_listen(
+    device: &str,
+    handle: &OnceLock<Handle>,
+    tap: &Tap,
+    quit: &AtomicBool,
+    status: &MicStatus,
+) {
     let mut warned = None::<String>;
     let mut warn = |why: String| {
         if warned.as_deref() != Some(why.as_str()) {
@@ -251,10 +283,12 @@ fn hold_and_listen(device: &str, handle: &Handle, tap: &Tap, quit: &AtomicBool) 
         let _lock = match MicLock::for_dictation() {
             Ok(lock) => lock,
             Err(LockError::Busy) => {
+                status.waiting();
                 std::thread::sleep(RETRY);
                 continue;
             }
             Err(LockError::Unsafe(why)) => {
+                status.set(MicState::Failed(why.clone()));
                 warn(why);
                 std::thread::sleep(RETRY * 5);
                 continue;
@@ -263,21 +297,28 @@ fn hold_and_listen(device: &str, handle: &Handle, tap: &Tap, quit: &AtomicBool) 
         let mic = match Mic::open(Some(device).filter(|name| !name.is_empty())) {
             Ok(mic) => mic,
             Err(why) => {
+                status.set(MicState::Failed(why.clone()));
                 warn(why);
                 std::thread::sleep(RETRY * 5);
                 continue;
             }
         };
+        status.set(MicState::Open);
         let rate = i32::try_from(mic.rate).unwrap_or(48_000);
         let resampler = (mic.rate as usize != RATE)
             .then(|| LinearResampler::create(rate, 16_000))
             .flatten();
         while !quit.load(Ordering::SeqCst) {
             if let Some(why) = mic.failure() {
+                status.set(MicState::Failed(why.clone()));
                 warn(why);
                 break;
             }
             let Some(chunk) = mic.chunks.recv_timeout(Duration::from_millis(100)) else {
+                continue;
+            };
+            // 引擎还没起来（模型在加载）：这一块丢掉。
+            let Some(handle) = handle.get() else {
                 continue;
             };
             let block = match &resampler {

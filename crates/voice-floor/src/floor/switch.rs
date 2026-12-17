@@ -34,9 +34,15 @@ impl Floor {
             old.extend(round.queue.iter().map(|queued| queued.id));
             round.owed.clear();
         }
+        // 留着的轮（施工 LV-47）也属于旧的会话：一起作废，不看致谢。
+        for round in &mut self.parked {
+            old.extend(round.queue.iter().map(|queued| queued.id));
+            round.owed.clear();
+        }
         for id in old {
             push_capped(&mut self.old_ids, id, DONE_MAX);
         }
+        self.drop_parked(now, None, Why::Switch, out);
         if self.playing.is_some() || self.round.is_some() {
             self.cut_off(now, Cause::Switch, out);
         } else {

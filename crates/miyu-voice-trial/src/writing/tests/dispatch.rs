@@ -53,15 +53,49 @@ fn a_text_while_the_main_line_is_busy_forks_a_lane_and_the_fifth_waits() {
 }
 
 #[test]
-fn eight_unfinished_texts_make_the_ninth_unpaid_one_busy_but_not_a_paid_one() {
-    let mut writing = writing();
-    for seq in 1..=8 {
+fn three_unfinished_texts_make_the_fourth_unpaid_one_busy_but_not_a_paid_one() {
+    // 施工 LV-47：默认的上限从 8 改成 3。
+    let mut writing = super::with(crate::writing::Limits::default());
+    for seq in 1..=3 {
         post(&mut writing, 0, seq, Class::Plain);
     }
-    assert_eq!(writing.unfinished(), 8);
-    assert_eq!(writing.text(0, text(9, Class::Plain)), Err(Refused::Busy));
-    assert_eq!(writing.text(0, text(9, Class::Named)), Err(Refused::Busy));
-    assert!(writing.text(0, text(10, Class::Paid)).is_ok());
+    assert_eq!(writing.unfinished(), 3);
+    assert_eq!(writing.text(0, text(4, Class::Plain)), Err(Refused::Busy));
+    assert_eq!(writing.text(0, text(4, Class::Named)), Err(Refused::Busy));
+    assert!(writing.text(0, text(5, Class::Paid)).is_ok());
+}
+
+/// 施工 LV-47：被人声打断、场控留着的单位在宿主这边还没播完（没有交来这一轮的结束），照样算进 `busy` 的数。
+#[test]
+fn a_unit_whose_round_was_parked_still_counts_toward_busy() {
+    let mut writing = super::with(crate::writing::Limits::default());
+    post(&mut writing, 0, 1, Class::Plain);
+    writing.handle(
+        1,
+        In::Responded {
+            job: 1,
+            ok: true,
+            events: Vec::new(),
+        },
+    );
+    super::event(&mut writing, 2, super::MAIN, super::started(20, &[1]));
+    super::say(&mut writing, 3, super::MAIN, 20, "第一句。第二句。");
+    super::event(&mut writing, 4, super::MAIN, super::ended(20));
+    writing.handle(
+        5,
+        In::Start {
+            round: 1,
+            reason: Reason::Plain,
+            lines: vec!["T1".to_string()],
+            seqs: vec![1],
+            direct: false,
+        },
+    );
+    // 场控播了一句、被人声打断留着：宿主收不到任何事（没有打断，没有结束）。
+    post(&mut writing, 6, 2, Class::Plain);
+    post(&mut writing, 6, 3, Class::Plain);
+    assert_eq!(writing.unfinished(), 3);
+    assert_eq!(writing.text(7, text(4, Class::Plain)), Err(Refused::Busy));
 }
 
 #[test]

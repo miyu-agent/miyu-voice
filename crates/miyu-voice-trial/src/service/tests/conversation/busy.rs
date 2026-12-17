@@ -9,7 +9,7 @@ use crate::desk::{Scene, Work};
 use crate::writing::{Do, In};
 
 /// 施工 LV-43：`write` 认 `msg`、`external`（写错的 `bad_params`），交给在写的回答：主线空着当场开轮（排给调核心的那一头，带平台
-/// 编号）；没播完的不付费的到 8 个回 `busy`、不建，付费的照收；`status` 报 `units`、`writing`。
+/// 编号）；没播完的不付费的到 3 个（施工 LV-47 从 8 改的）回 `busy`、不建，付费的照收；`status` 报 `units`、`writing`。
 #[test]
 fn a_write_starts_writing_at_once_and_too_many_waiting_is_busy() {
     let rig = rig();
@@ -69,7 +69,7 @@ fn a_write_starts_writing_at_once_and_too_many_waiting_is_busy() {
             if session == "s9" && *to == [40] && *msgs == ["m40".to_string()]),
         "{respond:?}"
     );
-    for seq in 41..48 {
+    for seq in 41..43 {
         assert_eq!(
             call(
                 &rig.core,
@@ -84,12 +84,13 @@ fn a_write_starts_writing_at_once_and_too_many_waiting_is_busy() {
     let status = call(&rig.core, "conversation.status", &json!({}), None);
     assert_eq!(
         (status["units"].clone(), status["writing"].clone()),
-        (json!(8), json!(4))
+        (json!(3), json!(3))
     );
+    // 施工 LV-47：上限从 8 改成 3，第 4 条就回 `busy`。
     let busy = call(
         &rig.core,
         "conversation.write",
-        &write(48, "named"),
+        &write(43, "named"),
         Some("fake-live"),
     );
     assert_eq!(busy["error"]["data"]["reason"], "busy", "{busy}");

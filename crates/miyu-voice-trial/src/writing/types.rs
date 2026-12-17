@@ -13,7 +13,7 @@ pub struct Limits {
     pub lanes_text: usize,
     /// 场控开的轮、外来的轮可以用到第几条支线：4。
     pub lanes_floor: usize,
-    /// 没播完的文字单位到这么多，不付费的文字回 `busy`：8。
+    /// 没播完的文字单位到这么多，不付费的文字回 `busy`：3（施工 LV-47 从 8 改的：真模型回放里 8 太松，排着的要等半分钟以上）。
     pub busy: usize,
     /// 「让它停」以后多久里不付费的文字回 `busy`：30 秒。
     pub hush_ms: u64,
@@ -38,7 +38,7 @@ impl Default for Limits {
         Limits {
             lanes_text: 3,
             lanes_floor: 4,
-            busy: 8,
+            busy: 3,
             hush_ms: 30_000,
             idle_ms: 60_000,
             steps_after_yield: 40,

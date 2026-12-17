@@ -29,6 +29,8 @@ pub(super) struct Speech {
     pub(super) to: Option<String>,
     /// 这一轮交给场控了几句（施工 LV-9：结束时一句都没交的记成「它选择不说」）。
     pub(super) given: u64,
+    /// 场控把这一轮留着了（施工 LV-47）：开始新的一轮时不清掉这条流水线。
+    pub(super) parked: bool,
 }
 
 /// 流水线上的一件。
@@ -59,9 +61,13 @@ enum State {
 }
 
 impl Heart {
-    /// 场控说开始一轮：上一轮流水线上剩下的告诉头脑没说出来，新开一条流水线，再让头脑开始。
+    /// 场控说开始一轮：上一轮流水线上剩下的告诉头脑没说出来（留着的轮的不动，施工 LV-47），新开一条流水线，再让头脑开始。
     pub(super) fn started(&mut self, start: &Start) {
-        if let Some(old) = self.speech.take() {
+        let (kept, old): (Vec<Speech>, Vec<Speech>) = std::mem::take(&mut self.speeches)
+            .into_iter()
+            .partition(|speech| speech.parked);
+        self.speeches = kept;
+        for old in old {
             let round = old.round;
             let unsaid = self.drain(old);
             self.unsaid_merged(round, unsaid);
@@ -73,7 +79,7 @@ impl Heart {
         } else {
             None
         };
-        self.speech = Some(Speech {
+        self.speeches.push(Speech {
             round: start.round,
             splitter: Splitter::default(),
             items: VecDeque::new(),
@@ -82,23 +88,34 @@ impl Heart {
             ended: false,
             to,
             given: 0,
+            parked: false,
         });
         self.brain.start(start);
+    }
+
+    /// 编号是 `round` 的那条流水线。
+    pub(super) fn speech_mut(&mut self, round: u64) -> Option<&mut Speech> {
+        self.speeches
+            .iter_mut()
+            .find(|speech| speech.round == round)
+    }
+
+    /// 场控把这一轮留着了（`parked`）或者接着说了（施工 LV-47）。
+    pub(super) fn park(&mut self, round: u64, parked: bool) {
+        if let Some(speech) = self.speech_mut(round) {
+            speech.parked = parked;
+        }
     }
 
     /// 头脑的事件：不属于正在说的那一轮的（被打断了、结束了、没开始过）记一笔丢掉。
     pub(super) fn thought(&mut self, thought: Thought) {
         let round = thought.round();
-        let Some(speech) = self
-            .speech
-            .as_mut()
-            .filter(|speech| speech.round == round && !speech.ended)
-        else {
+        let Some(speech) = self.speech_mut(round).filter(|speech| !speech.ended) else {
             self.log.record(&Entry::Stale { what: Stale::Brain });
             return;
         };
         match thought {
-            Thought::Started { .. } => self.mark(Event::RoundStarted { round }),
+            Thought::Started { .. } => self.mark(round, Event::RoundStarted { round }),
             Thought::Text { text, .. } => {
                 let sentences = speech.splitter.push(&text);
                 self.sentences(round, sentences);
@@ -107,9 +124,9 @@ impl Heart {
                 // 开始用工具以前的半句先交出去，用工具的时候不让它悬着。
                 let rest = speech.splitter.finish();
                 self.sentences(round, rest);
-                self.mark(Event::ToolStarted { round });
+                self.mark(round, Event::ToolStarted { round });
             }
-            Thought::ToolReturned { .. } => self.mark(Event::ToolReturned { round }),
+            Thought::ToolReturned { .. } => self.mark(round, Event::ToolReturned { round }),
             Thought::Direct { .. } => {
                 // 主人直接说的轮：不受一轮最多说多久的闸管（施工 LV-23，场控那边）。
                 self.feed_floor(Event::Direct { round });
@@ -117,8 +134,8 @@ impl Heart {
             Thought::Ended { .. } => {
                 let rest = speech.splitter.finish();
                 self.sentences(round, rest);
-                self.mark(Event::RoundEnded { round });
-                if let Some(speech) = self.speech.as_mut().filter(|s| s.round == round) {
+                self.mark(round, Event::RoundEnded { round });
+                if let Some(speech) = self.speech_mut(round) {
                     speech.ended = true;
                 }
             }
@@ -149,11 +166,11 @@ impl Heart {
                 self.log.record(&Entry::Unspeakable { round, chars });
                 continue;
             };
-            self.make_room();
+            self.make_room(round);
             let Some(speech) = self
-                .speech
-                .as_mut()
-                .filter(|speech| speech.round == round && !speech.muted)
+                .speeches
+                .iter_mut()
+                .find(|speech| speech.round == round && !speech.muted)
             else {
                 unsaid.push(text);
                 continue;
@@ -189,11 +206,7 @@ impl Heart {
     /// 声音已经有了的一句（施工 LV-12）：先把切句攒着的半句交出去，再排在流水线最后，不交给合成；不属于正在说、还没说完的
     /// 那一轮的不播，记一笔，文字不空的告诉头脑没说出来。
     pub(super) fn voiced(&mut self, round: u64, text: String, clip: Clip) {
-        let Some(speech) = self
-            .speech
-            .as_mut()
-            .filter(|speech| speech.round == round && !speech.ended)
-        else {
+        let Some(speech) = self.speech_mut(round).filter(|speech| !speech.ended) else {
             self.log.record(&Entry::Stale { what: Stale::Voice });
             if !text.trim().is_empty() {
                 self.brain.unsaid(round, &[text]);
@@ -202,8 +215,12 @@ impl Heart {
         };
         let rest = speech.splitter.finish();
         self.sentences(round, rest);
-        self.make_room();
-        let Some(speech) = self.speech.as_mut().filter(|speech| speech.round == round) else {
+        self.make_room(round);
+        let Some(speech) = self
+            .speeches
+            .iter_mut()
+            .find(|speech| speech.round == round)
+        else {
             return;
         };
         self.next_sentence += 1;
@@ -226,17 +243,17 @@ impl Heart {
         self.release_speech();
     }
 
-    /// 头脑的别的事件排上流水线。
-    fn mark(&mut self, event: Event) {
-        self.make_room();
-        if let Some(speech) = self.speech.as_mut() {
+    /// 头脑的别的事件排上这一轮的流水线。
+    fn mark(&mut self, round: u64, event: Event) {
+        self.make_room(round);
+        if let Some(speech) = self.speech_mut(round) {
             speech.items.push_back(Item::Mark(event));
         }
     }
 
-    /// 流水线满了：丢最旧的一句（记一笔，告诉头脑没说出来），让后面的事件能交出去。
-    fn make_room(&mut self) {
-        while let Some(speech) = self.speech.as_mut() {
+    /// 这一轮的流水线满了：丢最旧的一句（记一笔，告诉头脑没说出来），让后面的事件能交出去。
+    fn make_room(&mut self, round: u64) {
+        while let Some(speech) = self.speech_mut(round) {
             if speech.items.len() < SPEECH_MAX {
                 return;
             }
@@ -265,7 +282,7 @@ impl Heart {
     /// 合成好了一句（或者失败了）。不在流水线上的（这一轮被打断了、这一句被丢了）记一笔丢掉。
     pub(super) fn synthesized(&mut self, round: u64, id: u64, result: Result<Clip, String>) {
         let limit = self.config.failures_max.max(1);
-        let Some(speech) = self.speech.as_mut().filter(|speech| speech.round == round) else {
+        let Some(speech) = self.speech_mut(round) else {
             self.log.record(&Entry::Stale {
                 what: Stale::Synthesized,
             });
@@ -306,7 +323,7 @@ impl Heart {
 
     /// 合成连着失败到了上限：这一轮剩下的不合成，告诉头脑没说出来，等这一轮结束。
     fn mute(&mut self, round: u64) {
-        let Some(speech) = self.speech.as_mut().filter(|speech| speech.round == round) else {
+        let Some(speech) = self.speech_mut(round) else {
             return;
         };
         speech.muted = true;
@@ -325,13 +342,20 @@ impl Heart {
         }
     }
 
-    /// 从流水线的最前面起，合成好了的句子和事件照先后交给场控；碰到还在合成的就停。
+    /// 每条流水线从最前面起，合成好了的句子和事件照先后交给场控；碰到还在合成的就停（施工 LV-47：几条各管各的）。
     fn release_speech(&mut self) {
+        let rounds: Vec<u64> = self.speeches.iter().map(|speech| speech.round).collect();
+        for round in rounds {
+            self.release_round(round);
+        }
+    }
+
+    /// 一条流水线照先后交给场控。交的时候场控可能开了新的一轮、清掉了这条，每次都照编号重新找。
+    fn release_round(&mut self, round: u64) {
         loop {
-            let Some(speech) = self.speech.as_mut() else {
+            let Some(speech) = self.speech_mut(round) else {
                 return;
             };
-            let round = speech.round;
             if matches!(
                 speech.items.front(),
                 None | Some(Item::Sentence(Pending {
@@ -349,7 +373,7 @@ impl Heart {
                     said,
                     state: state @ (State::Ready(_) | State::Withheld),
                 })) => {
-                    if let Some(speech) = self.speech.as_mut() {
+                    if let Some(speech) = self.speech_mut(round) {
                         speech.given += 1;
                     }
                     let (clip, withheld) = match state {
@@ -364,6 +388,7 @@ impl Heart {
                         said: said.clone(),
                         duration,
                         clip,
+                        spare: None,
                         fate: Fate::Queued,
                         withheld,
                     };

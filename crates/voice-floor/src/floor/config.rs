@@ -45,6 +45,9 @@ pub struct FloorConfig {
     /// 这一次人声区间里攒够多少毫秒的人声就停下、打断（停着的时候不算）：800 毫秒（2026-12-15 定，施工 LV-6；LV-3 到 LV-6
     /// 第一轮是 700 毫秒，容不下 Silero 拖长了约 0.18 秒的半秒左右的一声）。
     pub cut_after: u64,
+    /// 被人声打断、留着的轮（施工 LV-47）等打断它的那句话的结果最多等多久：从那一次人声结束算，默认 3000 毫秒；到了还没有
+    /// 当成不是对 AI 说的。
+    pub resume_wait: u64,
     /// 正在播的这一句剩下不到多久就让它播完：500 毫秒。
     pub nearly_done: u64,
     /// AI 在准备时人声持续超过多久，准备好的句子过期：8 秒。
@@ -85,6 +88,7 @@ impl Default for FloorConfig {
                 max: 4_000,
             },
             cut_after: 800,
+            resume_wait: 3_000,
             nearly_done: 500,
             hold_voice: 8_000,
             expire: 8_000,

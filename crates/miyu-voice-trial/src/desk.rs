@@ -88,6 +88,8 @@ pub enum Work {
         /// 哪一轮。
         round: u64,
     },
+    /// 有人口头让它停（施工 LV-47 乙）：引擎已经停了，在写的回答照「让它停」收拾。
+    Hushed,
     /// 没说出来的句子。
     Unsaid {
         /// 哪一轮。
@@ -261,6 +263,10 @@ impl Desk {
                 self.cancelled.insert(round);
             }
             Work::Unsaid { round, texts } => self.feed(In::Unsaid { round, texts }),
+            Work::Hushed => {
+                self.journal.note("hush", json!({"by": "voice"}));
+                self.feed(In::Hush);
+            }
             Work::Over { round, cut, played } => self.over(round, cut, played),
             Work::Scene { request, reply } => {
                 let _ = reply.try_send(self.scene(request));

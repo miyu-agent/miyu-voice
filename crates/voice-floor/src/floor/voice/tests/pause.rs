@@ -5,9 +5,10 @@ use super::{speaking, stops};
 use crate::floor::stage::{Stage, sentence, to_ai, written};
 use crate::{Action, Event, Floor, FloorConfig, Kind, Odd, Row, What, Why};
 
+/// 人声打断的时刻：施工 LV-47 起人对 AI 说话的轮被人声打断时留着（`Park`），不再交 `Interrupt`。
 fn interrupts(stage: &Stage) -> Vec<u64> {
     stage
-        .find(|action| matches!(action, Action::Interrupt { .. }))
+        .find(|action| matches!(action, Action::Interrupt { .. } | Action::Park { .. }))
         .iter()
         .map(|(at, _)| *at)
         .collect()
@@ -72,7 +73,7 @@ fn a_hum_a_pause_and_then_talking_cuts_when_800_ms_of_voice_add_up() {
     assert_eq!(stops(&stage), 1);
     assert_eq!(interrupts(&stage), [onset + 1_100]);
     assert!(stage.notes().iter().any(|(at, note)| *at == onset + 1_100
-        && note.what == What::Interrupt(1)
+        && note.what == What::Park(1)
         && note.why == Why::Persisted
         && note.waited == 800));
 }

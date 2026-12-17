@@ -93,10 +93,9 @@ fn a_sentence_with_nothing_to_say_is_not_synthesized() {
     assert!(unsaid(&stage).is_empty());
 }
 
-/// 第四节第 2 条第 4 项：播第一句时有人开口又停：嘴收到的音量先是 0.25 再是 1.0。第二句播着时有人开口持续到 800 毫秒（默认的 `cut_after`）：
-/// 先问嘴播到哪里、再停，头脑收到打断：第一句完整，第二句按嘴说的播了一半（1000 / 2000），文字按字符取到一半。
-#[test]
-fn ducking_restoring_and_a_cut_at_800_ms_tell_the_brain_what_was_heard() {
+/// 第四节第 2 条第 4 项：播第一句时有人开口又停，嘴收到的音量先是 0.25 再是 1.0；第二句播了一半。交回舞台、轮、第一句开播的
+/// 时间。
+fn second_sentence_playing() -> (Stage, u64, u64) {
     let mut stage = Stage::new(named_config());
     let round = begin(&mut stage);
     text(
@@ -112,29 +111,69 @@ fn ducking_restoring_and_a_cut_at_800_ms_tell_the_brain_what_was_heard() {
     let first = stage.plays()[0].0;
     stage.at(first + 200, Msg::Onset { at: first + 200 });
     stage.at(first + 500, Msg::Quiet { at: first + 500 });
-    let volumes = |stage: &Stage| {
-        stage
-            .calls()
-            .into_iter()
-            .filter_map(|call| match call {
-                Call::Volume(volume) => Some(volume),
-                _ => None,
-            })
-            .collect::<Vec<f32>>()
-    };
-    assert_eq!(volumes(&stage), [0.25, 1.0]);
+    let volumes: Vec<f32> = stage
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::Volume(volume) => Some(volume),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(volumes, [0.25, 1.0]);
     stage.advance(first + 1_000);
     assert_eq!(stage.plays()[1], (first + 1_000, 2));
-    // 第二句播了 500 毫秒时有人开口；嘴说播到 1000 毫秒（场控自己按时间算是 1300）。
+    // 第二句播了 500 毫秒；嘴说播到 1000 毫秒（场控自己按时间算是 1300）。
     *stage.position.lock().unwrap() = Some(1_000);
+    (stage, round, first)
+}
+
+/// 施工 LV-47：第二句播着时有人开口持续到 800 毫秒：停嘴，但不打断、不告诉头脑听到了哪里；字幕记「留着」。人说完以后（没有
+/// 判断，等 3 秒）第二句用留着的声音从头再播，不重新合成；被停的那次嘴晚报的「停了」认出来丢掉。
+#[test]
+fn ducking_and_a_hold_at_800_ms_keep_the_sentence_for_later() {
+    let (mut stage, round, first) = second_sentence_playing();
     stage.at(first + 1_500, Msg::Onset { at: first + 1_500 });
     stage.advance(first + 2_300);
     let calls = stage.calls();
-    let tail = &calls[calls.len() - 4..];
+    assert_eq!(calls[calls.len() - 2..], [Call::Volume(0.25), Call::Stop]);
+    assert_eq!(stage.logged(|e| *e == Entry::Held { round, id: 2 }), 1);
+    stage.at(first + 2_310, Msg::Mouth(Spoken::Stopped { id: 2 }));
+    stage.at(first + 3_000, Msg::Quiet { at: first + 3_000 });
+    stage.advance(first + 20_000);
+    let ids: Vec<u64> = stage.plays().iter().map(|(_, id)| *id).collect();
+    assert_eq!(ids, [1, 2, 2]);
+    assert_eq!(synthesized(&stage).len(), 2, "不重新合成");
+    assert!(
+        !stage
+            .calls()
+            .iter()
+            .any(|call| matches!(call, Call::Interrupt { .. } | Call::Unsaid { .. }))
+    );
+    assert_eq!(
+        stage.logged(|e| matches!(
+            e,
+            Entry::Said {
+                id: 2,
+                finished: true,
+                ..
+            }
+        )),
+        1,
+        "重播的那一次播完了"
+    );
+}
+
+/// 「让它停」照旧：先问嘴播到哪里、再停，头脑收到打断：第一句完整，第二句按嘴说的播了一半（1000 / 2000），文字按字符取到
+/// 一半；嘴晚报的「播完了」不交给场控，也不会再播。
+#[test]
+fn a_hush_mid_sentence_tells_the_brain_what_was_heard() {
+    let (mut stage, round, first) = second_sentence_playing();
+    stage.at(first + 1_500, Msg::Control(crate::Control::Hush));
+    let calls = stage.calls();
+    let tail = &calls[calls.len() - 3..];
     assert_eq!(
         tail,
         [
-            Call::Volume(0.25),
             Call::Position,
             Call::Stop,
             Call::Interrupt {
@@ -146,11 +185,7 @@ fn ducking_restoring_and_a_cut_at_800_ms_tell_the_brain_what_was_heard() {
             },
         ]
     );
-    let stop_at = stage.timed()[calls.len() - 2].0;
-    assert_eq!(stop_at, first + 2_300);
-    // 停下以后嘴晚报的「被停了」「播完了」都不交给场控，也不会再播。
-    stage.at(first + 2_300, Msg::Mouth(Spoken::Ended { id: 2 }));
-    stage.at(first + 3_000, Msg::Quiet { at: first + 3_000 });
+    stage.at(first + 1_500, Msg::Mouth(Spoken::Ended { id: 2 }));
     stage.advance(first + 20_000);
     assert_eq!(stage.plays().len(), 2);
     assert!(stage.logged(|e| *e == Entry::Stale { what: Stale::Mouth }) >= 1);

@@ -4,6 +4,7 @@ mod aside;
 mod banned;
 mod bounds;
 mod capped;
+mod hush;
 mod listen;
 mod real;
 mod speak;

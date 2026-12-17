@@ -84,9 +84,10 @@ impl Floor {
         if let Some(ai) = ai
             && ai.round == round.id
         {
-            // 同一轮接着说。用过工具、其间又有人说了话的，按另一轮算（等人声结束再按表）。
+            // 同一轮接着说。用过工具、或者被打断留着以后接着说的（施工 LV-47），其间又有人说了话的，按另一轮算（等人声结束
+            // 再按表）。
             let voice_since = voice_end.is_some_and(|end| end > ai.at);
-            if round.tools == 0 || !voice_since {
+            if (round.tools == 0 && self.resumed != Some(round.id)) || !voice_since {
                 return (Row::SameRound, Some(ai.at));
             }
         }

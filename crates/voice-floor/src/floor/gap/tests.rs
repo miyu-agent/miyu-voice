@@ -72,11 +72,13 @@ fn interrupted(seed: u64) -> (Stage, u64) {
 fn after_an_interruption_the_next_sentence_never_follows_with_no_gap() {
     for seed in 0..1_000 {
         let (stage, quiet) = interrupted(seed);
-        let interrupts = stage.find(|action| matches!(action, Action::Interrupt { round: 1, .. }));
-        assert_eq!(interrupts.len(), 1, "seed {seed}");
+        // 施工 LV-47：第 1 轮被人声打断留着（不交打断），甲对 AI 说的那一轮先回。
+        let parks = stage.find(|action| matches!(action, Action::Park { round: 1 }));
+        assert_eq!(parks.len(), 1, "seed {seed}");
         let plays = stage.plays();
         let ids: Vec<u64> = plays.iter().map(|(_, id)| *id).collect();
-        // 第 3 句（排着的）、第 4 句（旧那一轮晚到的）都不播；新一轮的第一句离人声结束不少于 200 毫秒。
+        // 第 2 句（被打断的）、第 3 句（排着的）、第 4 句（留着的那一轮晚到的）等第 2 轮回完再说（这里第 2 轮一直没结束）；新一轮
+        // 的第一句离人声结束不少于 200 毫秒。
         assert_eq!(ids, [1, 2, 5], "seed {seed}");
         let gap = plays[2].0 - quiet;
         assert!((200..=600).contains(&gap), "seed {seed}: gap {gap}");

@@ -10,6 +10,7 @@ mod engine;
 mod enroll;
 mod journal;
 mod known;
+mod mic;
 mod models;
 mod notify;
 mod parts;
@@ -192,6 +193,10 @@ fn print(method: &str, answer: &Value) {
         _ => {
             println!("talk: {}", if answer["on"] == true { "on" } else { "off" });
             println!("running: {}", answer["running"] == true);
+            // 施工 LV-47 丁：麦克风那一行照人的语言写好了。
+            if let Some(mic) = answer["mic"]["text"].as_str() {
+                println!("{mic}");
+            }
             let people = answer["people"].as_array().cloned().unwrap_or_default();
             println!("people: {}", people.len());
             for person in &people {

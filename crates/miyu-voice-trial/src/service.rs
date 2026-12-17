@@ -26,6 +26,7 @@ use crate::capture::{self, Tap};
 use crate::desk::{Desk, PLUGIN, QUEUE_MAX, Shared, TalkBrain, Work};
 use crate::journal::{EngineLog, Journal};
 use crate::known::{Ear, Known, Tools};
+use crate::mic::MicStatus;
 use crate::models::Models;
 use crate::notify::Notifier;
 use crate::parts::{self, SpeakerMouth, Stt, Tts};
@@ -59,6 +60,10 @@ pub struct Service {
     work: OnceLock<SyncSender<Work>>,
     /// 给场景的调用方推字幕用的事件。
     notifier: Arc<Notifier>,
+    /// 麦克风的状态（施工 LV-47 丁）。
+    mic: Arc<MicStatus>,
+    /// 连着的核心（`status` 照它给的人的语言写麦克风那一行）。
+    core: OnceLock<Core>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -93,6 +98,8 @@ impl Service {
             engine: Mutex::new(None),
             handle: OnceLock::new(),
             work: OnceLock::new(),
+            mic: Arc::default(),
+            core: OnceLock::new(),
         })
     }
 
@@ -193,18 +200,23 @@ impl Service {
                 std::process::exit(miyu_ext::EXIT_CONFIG);
             }
         };
+        let _ = self.core.set(core.clone());
+        // 先拿麦克风（施工 LV-47 丁）：加载模型要二十秒左右，这段时间麦克风不空着；引擎起来以前收到的声音丢掉。
+        let (service, device) = (Arc::clone(self), settings.microphone.clone());
+        std::thread::spawn(move || {
+            capture::run(
+                test,
+                &device,
+                &service.handle,
+                &service.tap,
+                &service.quit,
+                &service.mic,
+            );
+        });
         if let Err(why) = self.start_engine(core, &settings) {
             eprintln!("miyu-voice-trial: {why}");
             self.journal.note("start", json!({"error": why}));
-            return;
         }
-        let (Some(handle), service) = (self.handle.get().cloned(), Arc::clone(self)) else {
-            return;
-        };
-        let device = settings.microphone;
-        std::thread::spawn(move || {
-            capture::run(test, &device, &handle, &service.tap, &service.quit);
-        });
     }
 
     fn start_engine(&self, core: &Core, settings: &Settings) -> Result<(), String> {
@@ -323,9 +335,14 @@ impl Service {
             .iter()
             .map(crate::people::Person::shown)
             .collect();
+        let language = self
+            .core
+            .get()
+            .map_or_else(|| "en".to_string(), Core::language);
         json!({
             "on": self.address.load(Ordering::SeqCst),
             "running": self.handle.get().is_some(),
+            "mic": self.mic.json(&language),
             "people": people,
             "session": lock(&self.shared.session).clone(),
             "scene": lock(&self.shared.scene).as_ref().map(|scene| scene.venue.clone()),

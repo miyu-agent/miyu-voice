@@ -133,9 +133,12 @@ pub(super) fn slot(reason: Reason) -> Option<usize> {
 }
 
 impl Floor {
-    /// 正在跑的那一轮，并且编号是 `id`。
+    /// 编号是 `id` 的轮：正在跑的那一轮，或者留着的轮（施工 LV-47：后端的事件、句子、播放照旧收）。
     fn this_round(&mut self, id: u64) -> Option<&mut super::Round> {
-        self.round.as_mut().filter(|round| round.id == id)
+        if self.round.as_ref().is_some_and(|round| round.id == id) {
+            return self.round.as_mut();
+        }
+        self.parked.iter_mut().find(|round| round.id == id)
     }
 
     pub(super) fn round_started(&mut self, now: u64, id: u64, out: &mut Vec<Action>) {
@@ -344,84 +347,6 @@ impl Floor {
         )
     }
 
-    /// 一轮太久没有任何事件：当作结束，排着的交「没说出来」。正在播它的句子时不算。
-    pub(super) fn watch_round(&mut self, now: u64, out: &mut Vec<Action>) -> bool {
-        match self.round_due() {
-            Some(due) if now >= due => {}
-            _ => return false,
-        }
-        let Some(round) = self.round.as_mut() else {
-            return false;
-        };
-        round.ending = Ending::Timeout;
-        round.activity = now;
-        note(out, What::Ignore, Why::Odd(Odd::RoundTimeout), 0);
-        if !round.queue.is_empty() {
-            let ids: Vec<u64> = round.queue.drain(..).map(|queued| queued.id).collect();
-            note(out, What::Unsaid(ids.len()), Why::Odd(Odd::RoundTimeout), 0);
-            out.push(Action::Unsaid { ids });
-        }
-        true
-    }
-
-    pub(super) fn round_due(&self) -> Option<u64> {
-        let round = self.round.as_ref()?;
-        if round.ending == Ending::Timeout
-            || self
-                .playing
-                .as_ref()
-                .is_some_and(|playing| playing.round == round.id)
-        {
-            return None;
-        }
-        Some(round.activity.saturating_add(self.config.round_idle))
-    }
-
-    /// 等不到空档的句子：从等起算超过 8 秒就不播，交「没说出来」。排在同一轮正在播的那一句后面的不算；文字单位的轮、补上
-    /// 名字的轮不过期（施工 LV-36）。
-    pub(super) fn expire(&mut self, now: u64, out: &mut Vec<Action>) -> bool {
-        let limit = self.config.expire;
-        let playing = self.playing.as_ref().map(|playing| playing.round);
-        let Some(round) = self.round.as_mut() else {
-            return false;
-        };
-        if playing == Some(round.id) || round.keeps() {
-            return false;
-        }
-        let late = |since: u64| now >= since.saturating_add(limit);
-        let ids: Vec<u64> = round
-            .queue
-            .iter()
-            .filter(|queued| late(queued.since))
-            .map(|queued| queued.id)
-            .collect();
-        if ids.is_empty() {
-            return false;
-        }
-        round.queue.retain(|queued| !late(queued.since));
-        let count = ids.len();
-        out.push(Action::Unsaid { ids });
-        note(out, What::Unsaid(count), Why::Expired, limit);
-        true
-    }
-
-    pub(super) fn expire_due(&self) -> Option<u64> {
-        let round = self.round.as_ref()?;
-        if round.keeps()
-            || self
-                .playing
-                .as_ref()
-                .is_some_and(|playing| playing.round == round.id)
-        {
-            return None;
-        }
-        round
-            .queue
-            .iter()
-            .map(|queued| queued.since.saturating_add(self.config.expire))
-            .min()
-    }
-
     /// 后端说结束了（或者超时），排着的也播完、过期了：收尾。
     pub(super) fn finish(&mut self, now: u64, out: &mut Vec<Action>) -> bool {
         let Some(round) = self.round.as_ref() else {
@@ -486,6 +411,8 @@ impl Floor {
         }
     }
 }
+
+mod timeout;
 
 #[cfg(test)]
 mod tests;

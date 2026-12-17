@@ -22,6 +22,7 @@ mod banned;
 mod config;
 mod entry;
 mod heart;
+pub mod hush;
 mod runtime;
 mod split;
 mod types;
@@ -76,6 +77,12 @@ pub trait Brain {
     fn cancel(&mut self, round: u64);
     /// 这一轮里这几句没说出来（照先后）。
     fn unsaid(&mut self, round: u64, texts: &[String]);
+    /// 麦克风这一头有人口头让它停（施工 LV-47 乙）：引擎已经交场控「让它停」，头脑照「让它停」收拾它那一头（在写的回答）。
+    fn hushed(&mut self) {}
+    /// 主人的名字（施工 LV-47 乙：口头让它停时，名单不空只认名单里的人；空的谁说都认）。和说话人的标签照原样比。
+    fn owners(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// 合成：一句文字 → 一段声音和它的时长。阻塞，只在合成的线程上叫，一次一句、照先后。

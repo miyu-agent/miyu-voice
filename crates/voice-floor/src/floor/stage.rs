@@ -160,6 +160,12 @@ impl Stage {
                     self.schedule(at, Event::PlayStopped { id, played });
                 }
             }
+            // 停下但留着（施工 LV-47）：嘴停了，引擎不回报「停了」（场控自己已经收拾好）。
+            Action::Hold { .. } if self.player => {
+                if let Some((_, _, key)) = self.playing.take() {
+                    self.scheduled.remove(&key);
+                }
+            }
             Action::Start(start) => self.answer(at, start),
             Action::Interrupt { round, .. } => {
                 for key in self.round_keys.remove(round).unwrap_or_default() {

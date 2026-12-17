@@ -126,9 +126,10 @@ fn a_round_with_only_a_voice_is_not_silent() {
     );
 }
 
-/// 场控的路照旧：播着的时候有人开口就压低，攒够人声就停、打断，听到了哪里照它的文字算。
+/// 场控的路照旧：播着的时候有人开口就压低，攒够人声就停（施工 LV-47：留着，不打断）；人说完以后用朗读工具交来的那份声音
+/// 从头再播（声音已经有了的一句，不经合成）。「让它停」时听到了哪里照它的文字算。
 #[test]
-fn a_voice_is_ducked_and_cut_like_any_sentence() {
+fn a_voice_is_ducked_held_and_replayed_like_any_sentence() {
     let mut stage = Stage::new(named_config());
     stage.say(0, "小满，说点什么");
     let round = stage.round();
@@ -137,10 +138,22 @@ fn a_voice_is_ducked_and_cut_like_any_sentence() {
     stage.think(1_400, Thought::Ended { round });
     stage.advance(2_000);
     let first = stage.plays()[0].0;
-    *stage.position.lock().unwrap() = Some(2_000);
     stage.at(first + 1_000, Msg::Onset { at: first + 1_000 });
     assert!(stage.calls().contains(&Call::Volume(0.25)));
     stage.advance(first + 2_000);
+    assert!(
+        !stage
+            .calls()
+            .iter()
+            .any(|call| matches!(call, Call::Interrupt { .. }))
+    );
+    stage.at(first + 2_500, Msg::Quiet { at: first + 2_500 });
+    stage.advance(first + 6_000);
+    let ids: Vec<u64> = stage.plays().iter().map(|(_, id)| *id).collect();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0], ids[1], "同一句从头再播");
+    *stage.position.lock().unwrap() = Some(2_000);
+    stage.at(first + 6_100, Msg::Control(crate::Control::Hush));
     let heard = stage.calls().into_iter().find_map(|call| match call {
         Call::Interrupt { heard, .. } => Some(heard),
         _ => None,

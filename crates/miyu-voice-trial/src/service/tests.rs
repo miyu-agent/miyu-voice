@@ -53,6 +53,9 @@ fn methods_say_so_when_the_engine_is_not_running() {
     assert_eq!(status["on"], false);
     assert_eq!(status["running"], false);
     assert_eq!(status["people"], json!([]));
+    // 施工 LV-47 丁：麦克风那一行（这里没起收音的线程：还没打开）。
+    assert_eq!(status["mic"]["state"], "starting");
+    assert_eq!(status["mic"]["text"], "Microphone: not opened yet");
     for name in ["", "#2", "阿青?", "阿青？"] {
         let refused = method(&core, "people.enroll.start", json!({"name": name}));
         assert_eq!(

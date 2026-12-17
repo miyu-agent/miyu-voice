@@ -286,3 +286,38 @@ fn a_lane_that_cannot_be_subscribed_is_deleted() {
     let responds = params(&core, "session.respond");
     assert_eq!(responds.last().unwrap()["session"], "lane2");
 }
+
+/// 施工 LV-47 乙：有人口头让它停，头脑交来 `Hushed`：照「让它停」收拾在写的回答（还在跑的线打断），之后 30 秒里不付费的文字
+/// 回 `busy`。头脑给引擎的主人名单就是「认识的人」里标了主人的。
+#[test]
+fn a_spoken_hush_stops_the_writing_like_the_hotkey() {
+    let (core, client, _) = rig();
+    let (mut desk, shared, _) = super::desk(&client);
+    desk.handle(Work::Open);
+    post(&mut desk, &shared, 40, Class::Plain);
+    push(&mut desk, &shared, "s1", started(50, &[40]));
+    desk.handle(Work::Hushed);
+    assert_eq!(interrupted(&core), [json!("s1")]);
+    let refused = shared.writing.lock().unwrap().text(
+        crate::desk::now_ms(),
+        crate::writing::Text {
+            seq: 41,
+            class: Class::Plain,
+            content: "加油".to_string(),
+            name: "观众".to_string(),
+            external: None,
+            msg: None,
+        },
+    );
+    assert!(refused.is_err(), "让它停以后 30 秒里回 busy");
+    *shared.owners.lock().unwrap() = vec!["阿青".to_string()];
+    let (work, queue) = std::sync::mpsc::sync_channel(4);
+    let mut brain = crate::desk::TalkBrain::new(
+        work,
+        Arc::new(crate::journal::Journal::new(None)),
+        Arc::clone(&shared),
+    );
+    assert_eq!(voice_engine::Brain::owners(&brain), ["阿青"]);
+    voice_engine::Brain::hushed(&mut brain);
+    assert!(matches!(queue.try_recv(), Ok(Work::Hushed)));
+}

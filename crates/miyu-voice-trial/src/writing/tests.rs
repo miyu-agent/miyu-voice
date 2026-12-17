@@ -17,8 +17,12 @@ use super::{Class, Do, In, Limits, Text, Writing, heard};
 pub(super) const MAIN: &str = "main";
 
 /// 有了主线的。
+/// 测线的规则用的：上限放到 8（施工 LV-47 起默认 3，几条线同时写的测试要五六条文字）；测上限的用 [`with`] 和默认的。
 pub(super) fn writing() -> Writing {
-    with(Limits::default())
+    with(Limits {
+        busy: 8,
+        ..Limits::default()
+    })
 }
 
 pub(super) fn with(limits: Limits) -> Writing {

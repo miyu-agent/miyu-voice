@@ -104,6 +104,7 @@ impl Heart {
                 basis: voice_floor::Basis::Nothing,
             });
         let said = text.clone();
+        let hush = self.hush_heard(&text, &waiting.speaker, waiting.confidence);
         let line = self.brain.record(&Line {
             speaker: waiting.speaker.clone(),
             start: waiting.start,
@@ -125,12 +126,30 @@ impl Heart {
         });
         // 这一句可能是最近 5 分钟里的第二个人声：先让场控知道是主动还是保守，再交判断（开始一轮时的当前情况要对）。
         self.watch_mode();
+        if hush {
+            // 口头让它停（施工 LV-47 乙）：照「让它停」，这一句不交场控判断，不为它开一轮。
+            self.log.record(&Entry::HushHeard { line });
+            self.brain.hushed();
+            self.feed_floor(Event::Hush);
+            return;
+        }
         self.feed_floor(Event::Judged(Judged {
             speaker: waiting.speaker,
             to: verdict.to,
             line,
             end: waiting.end,
         }));
+    }
+
+    /// 这一句算不算口头让它停（施工 LV-47 乙）：是那几种说法，场控这时有没说完的（AI 在说、有留着的、排着的），说的人可以
+    /// （头脑给的主人名单不空时只认名单里的、把握确定的人；空的话麦克风这一头谁说都认）。
+    fn hush_heard(&self, text: &str, speaker: &str, confidence: Confidence) -> bool {
+        if !crate::hush::is_hush(text) || !self.floor.unspoken() {
+            return false;
+        }
+        let owners = self.brain.owners();
+        owners.is_empty()
+            || (confidence == Confidence::Sure && owners.iter().any(|owner| owner == speaker))
     }
 
     /// 文字参与者来了一条（施工 LV-9）：记进行号的本子（说话人是发的人），交给「对谁说」（判断念没念这一条），再交给场控。

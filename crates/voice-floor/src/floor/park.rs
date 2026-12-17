@@ -1,0 +1,241 @@
+//! 被人声打断以后接着说（施工 LV-47）。
+//!
+//! 人声攒够 `cut_after` 时正在说的一轮，原因是文字单位（付费、点名、普通、主人）、补上名字、人对 AI 说话的，不作废：
+//! 正在播的那一句剩下不到 500 毫秒的让它播完，别的交 [`Action::Hold`]（停下但留着，整句放回排着的句子的最前面），这一轮
+//! 挪进留着的轮（[`Action::Park`]），不交「打断这一轮」。留着的轮一类最多一个，算它那一类队的队头（人对 AI 说话的那一类在
+//! 「等着的人对 AI 说的话」后面、所有文字前面）。
+//!
+//! 接着说（[`Action::Resume`]）要两样：打断它的那句话有了结果（收到一个结束不早于那一次人声开口的判断，或者人声结束以后过了
+//! `resume_wait` 还没有，当成不是对 AI 说的），等的时候不开别的轮（那句话是对 AI 说的，判断一到场控就为它开一轮，不在这里
+//! 拦）；再照它那一类平常开一轮的条件。留着的轮后端说结束了、排着的也空了，就地按正常结束收尾。「让它停」、换会话、收住
+//! 时作废（照旧交「打断这一轮」，听到了哪里是完整播完的那几句）。
+
+use super::round::{Closing, Ending, Queued, Round};
+use super::{AiEnd, Floor, note};
+use crate::{Action, Previous, Reached, Reason, What, Why};
+
+/// 在等打断它的那句话的结果。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Gate {
+    /// 那一次人声开口的时刻：结束不早于它的判断算那句话的结果。
+    pub(super) onset: u64,
+    /// 结果到了。
+    pub(super) known: bool,
+}
+
+/// 被人声打断时留着的原因：文字单位、补上名字、人对 AI 说话。安静了很久、不确定的照旧作废。
+pub(super) fn parkable(reason: Reason) -> bool {
+    matches!(
+        reason,
+        Reason::Paid
+            | Reason::Named
+            | Reason::Plain
+            | Reason::Owner
+            | Reason::Thanks
+            | Reason::Addressed
+    )
+}
+
+/// 留着的轮占哪一类（一类最多一个）：点名和普通同一类。
+fn class(reason: Reason) -> u8 {
+    match reason {
+        Reason::Paid => 0,
+        Reason::Named | Reason::Plain => 1,
+        Reason::Owner => 2,
+        Reason::Thanks => 3,
+        Reason::Addressed => 4,
+        Reason::Unsure | Reason::Silence => 5,
+    }
+}
+
+impl Floor {
+    /// 人声打断正在跑的这一轮：留着（见模块说明）。`heard` 是这一次人声攒了多少，`onset` 是它开口的时刻。
+    pub(super) fn park(&mut self, now: u64, heard: u64, onset: u64, out: &mut Vec<Action>) {
+        let Some(mut round) = self.round.take() else {
+            return;
+        };
+        let nearly_done = self.config.nearly_done;
+        if let Some(playing) = self
+            .playing
+            .as_mut()
+            .filter(|playing| playing.round == round.id)
+        {
+            let started = playing.started.unwrap_or(playing.emitted);
+            let played = now.saturating_sub(started).min(playing.duration);
+            if playing.duration - played < nearly_done {
+                // 快播完了：让它播完（播完时照编号找到留着的这一轮，记成完整播完）。
+                if !playing.finishing {
+                    playing.finishing = true;
+                    note(out, What::LetFinish(playing.id), Why::Persisted, heard);
+                }
+            } else if let Some(playing) = self.playing.take() {
+                out.push(Action::Hold { id: playing.id });
+                note(out, What::Hold(playing.id), Why::Persisted, heard);
+                round.spoken = round.spoken.saturating_add(played);
+                self.ai_end = Some(AiEnd {
+                    at: now,
+                    round: round.id,
+                    spoken: round.spoken,
+                });
+                round.queue.push_front(Queued {
+                    id: playing.id,
+                    text: playing.text,
+                    duration: playing.duration,
+                    since: now,
+                    before_tool: false,
+                });
+            }
+        }
+        round.activity = now;
+        let id = round.id;
+        if self.resumed == Some(id) {
+            self.resumed = None;
+        }
+        // 同一类已经有留着的（照规则不会有）：旧的作废，不让它悄悄留着。
+        if let Some(index) = self
+            .parked
+            .iter()
+            .position(|old| class(old.reason) == class(round.reason))
+        {
+            let old = self.parked.remove(index);
+            self.discard(now, &old, Why::Persisted, out);
+        }
+        self.parked.push(round);
+        self.gate = Some(Gate {
+            onset,
+            known: false,
+        });
+        self.previous = Previous::Interrupted;
+        self.wait = None;
+        out.push(Action::Park { round: id });
+        note(out, What::Park(id), Why::Persisted, heard);
+    }
+
+    /// 作废留着的轮：`which` 是 `None` 的全部（「让它停」、换会话），`Some` 的只那一轮（收住）。交回作废了几轮。
+    pub(super) fn drop_parked(
+        &mut self,
+        now: u64,
+        which: Option<u64>,
+        why: Why,
+        out: &mut Vec<Action>,
+    ) -> usize {
+        let (gone, kept): (Vec<Round>, Vec<Round>) = std::mem::take(&mut self.parked)
+            .into_iter()
+            .partition(|round| which.is_none_or(|id| round.id == id));
+        self.parked = kept;
+        let count = gone.len();
+        for round in &gone {
+            self.discard(now, round, why, out);
+        }
+        if self.parked.is_empty() {
+            self.gate = None;
+        }
+        count
+    }
+
+    /// 一轮留着的作废：交「打断这一轮」，听到了哪里是它完整播完的那几句。
+    fn discard(&mut self, now: u64, round: &Round, why: Why, out: &mut Vec<Action>) {
+        let reached = Reached {
+            done: round.done.clone(),
+            cut: None,
+        };
+        out.push(Action::Interrupt {
+            round: round.id,
+            reached,
+        });
+        note(out, What::Interrupt(round.id), why, 0);
+        let wait = self.wait;
+        self.close(now, round, Closing::Cut, out);
+        self.wait = wait;
+    }
+
+    /// 留着的轮后端说结束了、排着的也空了（被打断的就是最后一句，并且让它播完了）：就地按正常结束收尾。
+    pub(super) fn settle_parked(&mut self, now: u64, out: &mut Vec<Action>) -> bool {
+        let playing = self.playing.as_ref().map(|playing| playing.round);
+        let Some(index) = self.parked.iter().position(|round| {
+            round.ending != Ending::No && round.queue.is_empty() && playing != Some(round.id)
+        }) else {
+            return false;
+        };
+        let round = self.parked.remove(index);
+        let closing = if round.ending == Ending::Timeout {
+            Closing::TimedOut
+        } else {
+            Closing::Done
+        };
+        // 收尾不动正在跑的那一轮在等的间隔。
+        let wait = self.wait;
+        self.close(now, &round, closing, out);
+        self.wait = wait;
+        if self.parked.is_empty() {
+            self.gate = None;
+        }
+        true
+    }
+
+    /// 收到一句话的判断：结束不早于打断它的那一次人声开口的，算那句话的结果。
+    pub(super) fn gate_judged(&mut self, end: u64) {
+        if let Some(gate) = self.gate.as_mut()
+            && end >= gate.onset
+        {
+            gate.known = true;
+        }
+    }
+
+    /// 那句话的结果有了没有（没有留着的轮算有了）：到了，或者那一次人声结束以后过了 `resume_wait`。
+    pub(super) fn gate_open(&self, now: u64) -> bool {
+        match self.gate {
+            None => true,
+            Some(gate) if gate.known => true,
+            Some(_) => self.gate_due().is_some_and(|due| now >= due),
+        }
+    }
+
+    /// 等结果最晚等到什么时候：那一次人声已经结束了才有。
+    pub(super) fn gate_due(&self) -> Option<u64> {
+        let gate = self.gate.filter(|gate| !gate.known)?;
+        if self.voice.is_some() {
+            return None;
+        }
+        let end = self.voice_end.filter(|end| *end >= gate.onset)?;
+        Some(end.saturating_add(self.config.resume_wait))
+    }
+
+    /// 这一类留着的轮在 `parked` 里的位置。
+    pub(super) fn parked_index(&self, reason: Reason) -> Option<usize> {
+        self.parked
+            .iter()
+            .position(|round| class(round.reason) == class(reason))
+    }
+
+    /// 这一类留着的轮（ORDER 里看队头用）：原因要和问的一样（点名和普通同一类，但规则不同）。
+    pub(super) fn parked_as(&self, reason: Reason) -> Option<&Round> {
+        self.parked_index(reason)
+            .and_then(|index| self.parked.get(index))
+            .filter(|round| round.reason == reason)
+    }
+
+    /// 接着说第 `index` 个留着的轮：回到正在跑的一轮，排着的句子重新起算等空档。
+    pub(super) fn resume_parked(&mut self, now: u64, index: usize, out: &mut Vec<Action>) {
+        if index >= self.parked.len() {
+            return;
+        }
+        let mut round = self.parked.remove(index);
+        self.resumed = Some(round.id);
+        round.activity = now;
+        for queued in &mut round.queue {
+            queued.since = queued.since.max(now);
+        }
+        let (id, reason) = (round.id, round.reason);
+        self.round = Some(round);
+        self.wait = None;
+        if self.parked.is_empty() {
+            self.gate = None;
+        }
+        out.push(Action::Resume { round: id });
+        note(out, What::Resume(id), Why::Rule(reason), 0);
+    }
+}
+
+#[cfg(test)]
+mod tests;

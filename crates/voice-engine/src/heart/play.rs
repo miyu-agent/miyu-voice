@@ -1,4 +1,4 @@
-//! 播这一头：场控说播、停、打断、没说出来时照做；嘴报的事件交回场控；算「听到了哪里」。
+//! 播这一头：场控说播、停、停下但留着（施工 LV-47）、打断、没说出来时照做；嘴报的事件交回场控；算「听到了哪里」。
 
 use voice_floor::{Event, Input, Reached, Reply};
 
@@ -18,6 +18,8 @@ pub(super) struct Given {
     pub(super) duration: u64,
     /// 还没交给嘴的声音。
     pub(super) clip: Option<Clip>,
+    /// 交给嘴的那一份的拷贝（施工 LV-47）：被人声打断、停下但留着时放回 `clip`，接着说时不用重新合成；播完、作废时丢掉。
+    pub(super) spare: Option<Clip>,
     pub(super) fate: Fate,
     /// 带了禁词（施工 LV-14）：场控说播时不播，报「停了、播了 0 毫秒」。
     pub(super) withheld: bool,
@@ -57,6 +59,7 @@ impl Heart {
             .find(|given| given.id == id)
             .and_then(|given| {
                 given.fate = Fate::Playing;
+                given.spare.clone_from(&given.clip);
                 given.clip.take()
             });
         let Some(clip) = clip else {
@@ -84,11 +87,35 @@ impl Heart {
             self.cut_at = Some((id, position));
             if let Some(given) = self.given.iter_mut().find(|given| given.id == id) {
                 given.fate = Fate::Gone;
+                given.spare = None;
             }
             self.later.push_back(Event::PlayStopped {
                 id,
                 played: position.unwrap_or(0),
             });
+        }
+    }
+
+    /// 场控说停下这一句、但留着（施工 LV-47）：停嘴（照「停下」加一次「停过」，排着没开始播的那一段不播），这一句回到「排在
+    /// 场控里」，声音放回去；字幕记一笔「留着」（之后同一句会再记一次开始播）。被停的那次播放晚到的报告记下来丢掉。不告诉场控
+    /// 停了（场控自己已经收拾好），不告诉头脑。
+    pub(super) fn hold(&mut self, id: u64) {
+        self.mouth.stop();
+        self.stops += 1;
+        if self.playing.take_if(|playing| *playing == id).is_some() {
+            push_capped(&mut self.ghosts, id, STOPPED_MAX);
+        }
+        let Some(given) = self.given.iter_mut().find(|given| given.id == id) else {
+            return;
+        };
+        given.fate = Fate::Queued;
+        if given.clip.is_none() {
+            given.clip = given.spare.take();
+        }
+        let round = given.round;
+        if self.announced == Some(id) {
+            self.announced = None;
+            self.log.record(&Entry::Held { round, id });
         }
     }
 
@@ -121,10 +148,16 @@ impl Heart {
             if given.round == round && given.fate == Fate::Queued {
                 given.fate = Fate::Gone;
                 given.clip = None;
+                given.spare = None;
                 unsaid.push((given.id, given.text.clone()));
             }
         }
-        if let Some(speech) = self.speech.take_if(|speech| speech.round == round) {
+        if let Some(index) = self
+            .speeches
+            .iter()
+            .position(|speech| speech.round == round)
+        {
+            let speech = self.speeches.remove(index);
             unsaid.extend(self.drain(speech));
         }
         if let Some(spoken) = capped {
@@ -169,6 +202,7 @@ impl Heart {
             };
             given.fate = Fate::Gone;
             given.clip = None;
+            given.spare = None;
             let item = (given.id, given.text.clone());
             match rounds.iter_mut().find(|(round, _)| *round == given.round) {
                 Some((_, texts)) => texts.push(item),
@@ -188,6 +222,14 @@ impl Heart {
             | Spoken::Stopped { id }
             | Spoken::Failed { id, .. } => *id,
         };
+        // 停下但留着的那一次播放的结果（施工 LV-47）：嘴一次播放只报一个结果，照先后在重播以前到，认出来丢掉。
+        if !matches!(spoken, Spoken::Started { .. })
+            && let Some(index) = self.ghosts.iter().position(|ghost| *ghost == id)
+        {
+            self.ghosts.remove(index);
+            self.log.record(&Entry::Stale { what: Stale::Mouth });
+            return;
+        }
         if self.playing != Some(id) {
             self.log.record(&Entry::Stale { what: Stale::Mouth });
             return;
@@ -254,11 +296,13 @@ impl Heart {
             return;
         };
         given.fate = Fate::Done;
+        given.spare = None;
         let question = given.said.trim_end().ends_with(['?', '？']);
+        let round = given.round;
         let to = self
-            .speech
-            .as_ref()
-            .filter(|speech| speech.round == given.round)
+            .speeches
+            .iter()
+            .find(|speech| speech.round == round)
             .and_then(|speech| speech.to.clone());
         self.whom.feed(Input::Reply(Reply {
             to,

@@ -35,6 +35,8 @@ pub(crate) enum Call {
         heard: Heard,
     },
     Cancel(u64),
+    /// 头脑听说有人口头让它停（施工 LV-47）。
+    Hushed,
     Unsaid {
         round: u64,
         texts: Vec<String>,
@@ -69,6 +71,8 @@ impl Book {
 pub(crate) struct FakeBrain {
     pub(crate) book: Book,
     pub(crate) lines: u64,
+    /// 主人的名字（施工 LV-47 乙）。
+    pub(crate) owners: Shared<Vec<String>>,
 }
 
 impl Brain for FakeBrain {
@@ -111,6 +115,14 @@ impl Brain for FakeBrain {
             texts: texts.to_vec(),
         });
     }
+
+    fn hushed(&mut self) {
+        self.book.add(Call::Hushed);
+    }
+
+    fn owners(&self) -> Vec<String> {
+        self.owners.lock().unwrap().clone()
+    }
 }
 
 pub(crate) struct FakeMouth {
@@ -150,6 +162,8 @@ pub(crate) struct Stage {
     pub(crate) book: Book,
     pub(crate) entries: Shared<Vec<Entry>>,
     pub(crate) position: Shared<Option<u64>>,
+    /// 头脑给的主人名单（施工 LV-47 乙）。
+    pub(crate) owners: Shared<Vec<String>>,
     pub(crate) now: u64,
     /// 交给认字、还没交回的片段。
     pub(crate) recognizing: Vec<u64>,
@@ -187,11 +201,13 @@ impl Stage {
         let book = Book::default();
         let entries: Shared<Vec<Entry>> = Arc::default();
         let position: Shared<Option<u64>> = Arc::default();
+        let owners: Shared<Vec<String>> = Arc::default();
         let heart = Heart::new(
             config,
             Box::new(FakeBrain {
                 book: book.clone(),
                 lines: 0,
+                owners: Arc::clone(&owners),
             }),
             Arc::new(FakeMouth {
                 book: book.clone(),
@@ -205,6 +221,7 @@ impl Stage {
             book,
             entries,
             position,
+            owners,
             now: 0,
             recognizing: Vec::new(),
             synthesizing: VecDeque::new(),

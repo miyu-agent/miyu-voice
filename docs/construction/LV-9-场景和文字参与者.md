@@ -61,7 +61,7 @@
 | `msg` | 可选（LV-43 加的）。这一条记进会话时的 `venue.msg`：宿主开轮时写进「只回这几条」那块事实（`msg=<它>`），抄进支线时原样带上。写了必须是非空、不超过 128 字节、不带控制字符的字符串，不然 `bad_params` |
 | `external` | 可选（LV-43 加的）。这一条记进会话时的 `as.external`（例如 `live:u1001`）：抄进支线、记回主线（`venue.delivered` 的 `to`）用。写法同 `msg` |
 
-回应：`{}`。没有场景、或者不是打开场景的那个包调的：回错误 `no_scene`。不是付费的文字、而宿主里还没播完的回答已经有 8 条，或者在「让它停」以后 30 秒里：回错误 `busy`（LV-43 加的），这一条宿主没收下（调用的一方当成被限流丢掉）；付费的不回 `busy`。经核心的 `bus.call` 到调用方时，错误的 `reason` 是核心的 `method_failed`，宿主的错误码在 `data.code`（LV-43 端到端实测：`{"reason": "method_failed", "code": "busy", "message": …}`），调用方照 `data.code` 认。
+回应：`{}`。没有场景、或者不是打开场景的那个包调的：回错误 `no_scene`。不是付费的文字、而宿主里还没播完的回答已经有 3 条（LV-47 从 8 改的；被人声打断、留着等接着说的也算），或者在「让它停」以后 30 秒里：回错误 `busy`（LV-43 加的），这一条宿主没收下（调用的一方当成被限流丢掉）；付费的不回 `busy`。经核心的 `bus.call` 到调用方时，错误的 `reason` 是核心的 `method_failed`，宿主的错误码在 `data.code`（LV-43 端到端实测：`{"reason": "method_failed", "code": "busy", "message": …}`），调用方照 `data.code` 认。
 
 引擎拿到以后：记进行号的本子（之后开始一轮时这个序号可以出现在 `to` 里），交给「对谁说」（判断主播是不是在念这条弹幕），交给场控（`Event::Written`）。LV-43 起宿主同时马上安排模型写（主线空着在主线上开轮，忙着就分叉一条支线），写出第一句才告诉场控「好了」，场控轮到它才播；写的时候进了工具调用的，手里的播完就让出场，后来写出来的话排在队尾再播。
 
@@ -77,7 +77,7 @@
 |---|---|
 | `heard` | `speaker`、`text`、`to`（`ai`、`other`、`unsure`、`post`）：听到并记下的一句话 |
 | `saying` | `round`、`id`、`text`、`duration_ms`：AI 的一句开始播了 |
-| `said` | `round`、`id`、`outcome`（`finished`、`stopped`）：这一句播完或者被停了 |
+| `said` | `round`、`id`、`outcome`（`finished`、`stopped`、`held`）：这一句播完或者被停了。`held`（LV-47 加的）是被人声打断、停下但留着：人说完以后同一个 `id` 会再来一次 `saying`（从头再播），这一轮不推 `interrupted` |
 | `round` | `round`、`state`（`started`、`ended`、`interrupted`、`silent`）：一轮的开始和结束。LV-43 起每个 `state` 都带 `seqs`：这一轮回的是哪几条文字（`conversation.write` 的 `seq` 的数组；文字的回答和它的后续是那一条，补谢是欠谢的那几条，主人说的、不确定、安静太久的轮是空的） |
 | `withheld` | `round`、`id`（LV-14 加的）：这一句带了禁词，没有念、没有字幕；不带文字。这一句没有 `saying`、`said` |
 | `runaway` | LV-43 起不再推（LV-19 加的「一轮光调工具」的闸拿掉了：写的时候进了工具调用就让出场，不再挡着别人）；让出场以后乱转被收住的，推 `dropped`（`why` 是 `runaway`） |

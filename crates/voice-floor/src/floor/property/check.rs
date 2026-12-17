@@ -62,7 +62,12 @@ impl Ledger {
 }
 
 /// 由文字引起的轮（含补上名字的）要等人声静够 1500 毫秒。
-fn check_settled(at: u64, reason: Reason, voice_end: Option<u64>, problems: &mut Vec<String>) {
+pub(super) fn check_settled(
+    at: u64,
+    reason: Reason,
+    voice_end: Option<u64>,
+    problems: &mut Vec<String>,
+) {
     let by_text = matches!(
         reason,
         Reason::Paid | Reason::Named | Reason::Plain | Reason::Thanks
@@ -127,7 +132,10 @@ pub(super) fn check(record: &[(u64, Item)]) -> Vec<String> {
             Item::Out(Action::Merge { round, .. }) => {
                 to_person.insert(*round, true);
             }
-            Item::Out(Action::Stop) => end_playing(&mut playing, at, &mut ai_end, &mut spoken),
+            Item::Out(Action::Stop | Action::Hold { .. }) => {
+                end_playing(&mut playing, at, &mut ai_end, &mut spoken);
+            }
+
             // 一轮说够了（施工 LV-23）只在没有在播的句子时收住，不在一句中间切。
             Item::Out(Action::Capped { round, .. }) if playing.is_some() => {
                 problems.push(format!(
@@ -202,6 +210,7 @@ pub(super) fn check_rounds(record: &[(u64, Item)], before: u64) -> Vec<String> {
     let mut sentence_round: BTreeMap<u64, u64> = BTreeMap::new();
     let mut last: BTreeMap<u64, u64> = BTreeMap::new();
     let mut closed: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut parked: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
     for (at, item) in record {
         let touch = match item {
             Item::Out(Action::Start(start)) => Some(start.round),
@@ -219,13 +228,32 @@ pub(super) fn check_rounds(record: &[(u64, Item)], before: u64) -> Vec<String> {
                 Event::PlayStarted { id } | Event::PlayEnded { id } | Event::PlayStopped { id, .. },
             )
             | Item::Out(Action::Play { id }) => sentence_round.get(id).copied(),
+            // 留着的轮（施工 LV-47）等多久不算：留着的时候作废、收尾的照留下以前的最后一个事件算；接着说算一个事件。
+            Item::Out(Action::Park { round }) => {
+                parked.insert(*round);
+                None
+            }
+            Item::Out(Action::Resume { round }) => {
+                parked.remove(round);
+                Some(*round)
+            }
             Item::Out(Action::Interrupt { round, .. }) => {
-                closed.entry(*round).or_insert(*at);
+                let end = if parked.contains(round) {
+                    last.get(round).copied().unwrap_or(*at)
+                } else {
+                    *at
+                };
+                closed.entry(*round).or_insert(end);
                 None
             }
             Item::Out(Action::Log(note)) => {
                 if let What::Finish(round) = note.what {
-                    closed.entry(round).or_insert(*at);
+                    let end = if parked.contains(&round) {
+                        last.get(&round).copied().unwrap_or(*at)
+                    } else {
+                        *at
+                    };
+                    closed.entry(round).or_insert(end);
                 }
                 None
             }
