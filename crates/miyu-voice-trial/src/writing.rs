@@ -104,7 +104,12 @@ impl Writing {
                 seqs,
                 direct,
             } => {
-                if matches!(reason, Reason::Paid | Reason::Named | Reason::Plain) {
+                // 宿主建的单位（文字的、外来的轮写出来的「主人」那一类，施工 LV-42 补上主人的：原来当成场控开的轮另去请求模型，
+                // 没有可回的行、开不了，那一段一句都没播）绑上那一段。
+                if matches!(
+                    reason,
+                    Reason::Paid | Reason::Named | Reason::Plain | Reason::Owner
+                ) {
                     self.bind(round, lines.first().map(String::as_str), &mut out);
                 } else {
                     let id = self.take_id();

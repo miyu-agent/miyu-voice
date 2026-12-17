@@ -79,3 +79,36 @@ fn events_it_does_not_know_change_nothing() {
     assert!(writing.main_busy());
     assert_eq!(writing.unfinished(), 1);
 }
+
+/// 施工 LV-42（新核心上实测出来的）：外来的轮写的那一段，场控为它开「主人」那一类的轮时绑上它，照它写的念；不另去请求模型
+/// （原来当成场控开的轮另去请求，没有可回的行、开不了，一句都没念）。
+#[test]
+fn the_round_for_an_owner_unit_says_what_the_foreign_turn_wrote() {
+    let mut writing = writing();
+    event(&mut writing, 1, MAIN, started(50, &[7]));
+    say(&mut writing, 2, MAIN, 50, "主播你好，我听到了。");
+    event(&mut writing, 3, MAIN, ended(50));
+    let out = writing.handle(
+        4,
+        crate::writing::In::Start {
+            round: 9,
+            reason: voice_floor::Reason::Owner,
+            lines: vec!["M50".to_string()],
+            seqs: Vec::new(),
+            direct: false,
+        },
+    );
+    // 外来的轮是主人的话：先告诉引擎这一轮不受一轮最多说多久的闸管（同主人直接说的）。
+    assert_eq!(
+        out,
+        [
+            Do::Think(voice_engine::Thought::Direct { round: 9 }),
+            Do::Think(voice_engine::Thought::Started { round: 9 }),
+            Do::Think(voice_engine::Thought::Text {
+                round: 9,
+                text: "主播你好，我听到了。".to_string()
+            }),
+            Do::Think(voice_engine::Thought::Ended { round: 9 })
+        ]
+    );
+}

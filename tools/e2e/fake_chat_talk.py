@@ -14,7 +14,8 @@
 #                                                                 人话）里含这几个字的请求用；不写 match 的照旧给最早来的
 #                                                                 请求（只带 match 的项不会被不含它的请求取走）
 #   "again_delay": 2                                              带 again 的：之后每次接着叫以前等这么久（秒）
-#   "then": {"chunks": ["…"]}                                     带 again 的：叫完了以后（最后一次工具结果之后）照这一项回字，不写的回空
+#   "then": {"chunks": ["…"]}                                     带 again 的：叫完了以后（最后一次工具结果之后）照这一项回字，不写的回空；
+#                                                                 施工 LV-42 起不带 again 也行（叫一次工具，结果回来以后照它回字）
 # 最后一条消息是工具结果（或者工具结果后面只跟着当前情况那一句）的请求不取控制文件，回空的（工具说了结束这一轮的，核心本来就不该再来问；带 again 的照它接着叫）；
 # 不带工具的请求是核心的旁务（起标题），也不取控制文件。几条线同时在问时，带 again 的那一项照它的 match 认是哪一条线的。
 import http.server, json, os, re, sys, threading, time
@@ -126,11 +127,12 @@ class H(http.server.BaseHTTPRequestHandler):
                         AGAINS.remove(entry)
         else:
             behavior = next_behavior(current_lines(messages))
-            if behavior.get("again"):
+            # 施工 LV-42：只写 then、不写 again 的（叫一次工具，工具结果回来以后照 then 回字）也记下。
+            if behavior.get("again") or behavior.get("then"):
                 with LOCK:
                     match = behavior.get("match") or ""
                     AGAINS[:] = [a for a in AGAINS if a["match"] != match]
-                    AGAINS.append({"match": match, "behavior": behavior, "left": int(behavior["again"])})
+                    AGAINS.append({"match": match, "behavior": behavior, "left": int(behavior.get("again", 0))})
         with LOCK, open(LOG, "a") as f:
             f.write(json.dumps({"t": round(time.time(), 3), "path": self.path, "messages": messages,
                                 "tools": offered, "behavior": behavior}, ensure_ascii=False) + "\n")
