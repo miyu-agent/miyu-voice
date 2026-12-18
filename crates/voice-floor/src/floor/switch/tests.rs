@@ -186,11 +186,12 @@ fn owed_thanks_and_cooldowns_are_forgotten() {
 }
 
 /// 第 5 条：切换时有人正在说话：压低的音量不在切换时恢复，人声结束才恢复；这一句照常判断、算新会话里的话，开始的一轮
-/// 回它，第一句离人声结束 200 到 600 毫秒。
+/// 回它，第一句离人声结束 200 到 600 毫秒。施工 LV-62：原来在第 1 句播了 300 毫秒时开口；开口就停以后那样不压低，所以改成
+/// 第 1 句还剩 400 毫秒时开口（照旧压低、让它播完）。
 #[test]
 fn a_voice_going_on_at_the_switch_is_heard_out() {
     let (mut stage, first) = speaking(6);
-    let onset = first + 300;
+    let onset = first + 1_600;
     stage.at(onset, Event::Onset { at: onset });
     let at = onset + 200;
     stage.at(
@@ -324,10 +325,17 @@ fn the_unsure_cooldown_is_forgotten() {
     assert_eq!(run(true), [3_000, 8_000]);
 }
 
-/// 第 1 条：被人声打断、剩下不到 500 毫秒让它播完的那一句，切换时也立刻停（同「让它停」）。
+/// 第 1 条：被人声打断、剩下不到 500 毫秒让它播完的那一句，切换时也立刻停（同「让它停」）。施工 LV-62：原来在第 1 句播了
+/// 800 毫秒时开口、攒够 800 毫秒时剩 400 毫秒让它播完；现在开口就停，要「让它播完」得是被短的一声停过、重播时只压低的那一句
+/// （丙）：第 1 句播了 300 毫秒时短的一声，重播；重播了 800 毫秒时再开口，攒够 800 毫秒时剩 400 毫秒。
 #[test]
 fn a_sentence_let_finish_is_stopped_by_a_switch() {
     let (mut stage, first) = speaking(10);
+    stage.at(first + 300, Event::Onset { at: first + 300 });
+    stage.at(first + 500, Event::Quiet { at: first + 500 });
+    stage.until(first + 800);
+    let first = first + 800;
+    assert_eq!(stage.plays().last(), Some(&(first, 1)), "重播");
     let onset = first + 800;
     stage.at(onset, Event::Onset { at: onset });
     stage.until(first + 1_650);

@@ -267,7 +267,8 @@ fn speaking_to_the_ai_during_a_text_round_waits_until_it_is_played() {
     let mut stage = Stage::new(11).player();
     stage.post(0, written("t1", Kind::Named));
     stage.at(100, sentence(1, 1, 3_000));
-    // 一句 300 毫秒的话，不够打断；这时后端还没说结束（原来会并进这一轮）。
+    // 一句 300 毫秒的话，不够打断；这时后端还没说结束（原来会并进这一轮）。施工 LV-62：开口就停下第 1 句，短的一声以后
+    // （800 + 300）从头重播，播完是 4100（原来压低着接着播，3100 播完）。
     stage.at(500, Event::Onset { at: 500 });
     stage.at(800, Event::Quiet { at: 800 });
     stage.at(900, to_ai("l2", 800));
@@ -282,7 +283,7 @@ fn speaking_to_the_ai_during_a_text_round_waits_until_it_is_played() {
     stage.until(10_000);
     let got = starts(&stage);
     assert_eq!(got.len(), 2);
-    assert_eq!(got[1], (3_100, Reason::Addressed, vec!["l2".to_string()]));
+    assert_eq!(got[1], (4_100, Reason::Addressed, vec!["l2".to_string()]));
 }
 
 #[test]

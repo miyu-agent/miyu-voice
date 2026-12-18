@@ -126,10 +126,10 @@ fn a_round_with_only_a_voice_is_not_silent() {
     );
 }
 
-/// 场控的路照旧：播着的时候有人开口就压低，攒够人声就停（施工 LV-47：留着，不打断）；人说完以后用朗读工具交来的那份声音
-/// 从头再播（声音已经有了的一句，不经合成）。「让它停」时听到了哪里照它的文字算。
+/// 场控的路照旧：播着的时候有人开口就停（施工 LV-62，原来是先压低），攒够人声就留着这一轮（施工 LV-47：不打断）；人说完以后
+/// 用朗读工具交来的那份声音从头再播（声音已经有了的一句，不经合成）。「让它停」时听到了哪里照它的文字算。
 #[test]
-fn a_voice_is_ducked_held_and_replayed_like_any_sentence() {
+fn a_voice_is_held_and_replayed_like_any_sentence() {
     let mut stage = Stage::new(named_config());
     stage.say(0, "小满，说点什么");
     let round = stage.round();
@@ -139,7 +139,8 @@ fn a_voice_is_ducked_held_and_replayed_like_any_sentence() {
     stage.advance(2_000);
     let first = stage.plays()[0].0;
     stage.at(first + 1_000, Msg::Onset { at: first + 1_000 });
-    assert!(stage.calls().contains(&Call::Volume(0.25)));
+    assert_eq!(stage.calls().last(), Some(&Call::Stop));
+    assert!(!stage.calls().contains(&Call::Volume(0.25)));
     stage.advance(first + 2_000);
     assert!(
         !stage

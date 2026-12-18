@@ -7,7 +7,8 @@
 //! - 每一轮都会收尾（结束或者被打断），不会卡住：离和它有关的最后一个事件不超过 80 秒。
 //! - `deadline()` 总是晚于现在。
 //! - 每一次因为人声打断（停下、让它播完）的时候，这一次人声区间里攒的人声不少于 800 毫秒（施工 LV-6，默认的
-//!   `cut_after`）。
+//!   `cut_after`）。人一开口就停下的那一句（施工 LV-62，原因记「开口」）不算在这一条里，另外查：只在开口时停，重播离人声
+//!   结束不少于 300 毫秒，同一句因为短的一声只重来一次（留着一轮以后不算）。
 //! - 换会话（施工 LV-11，`Switch` 也在随机事件里）：`Switch` 以后、下一个交进来的事件以前，不交「开始一轮」；切换以后开始
 //!   的轮不回切换以前交进来的行。
 //! - 单位（施工 LV-36）：文字先交来（`Written`、`Follow`），过一会儿报好，有时撤掉、有时报好以后又撤、有时一直不好。检查里
@@ -25,7 +26,7 @@ use std::collections::BTreeMap;
 
 use super::rng::Rng;
 use crate::{Action, Event, Floor, FloorConfig, Judged, Kind, Mode, Sentence, To, Written};
-use check::{Queues, check, check_rounds, check_switch, check_units};
+use check::{Queues, check, check_onset, check_rounds, check_switch, check_units};
 use park::check_parked;
 
 /// 排着的事件的位置：时间和先后。
@@ -416,6 +417,7 @@ fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
     let mut units = 0;
     let mut withdrawn = 0;
     let mut parks = 0;
+    let mut onset_holds = 0;
     for seed in 0..1_000 {
         let mut world = World::new(seed);
         world.script(300_000);
@@ -426,12 +428,22 @@ fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
         assert!(problems.is_empty(), "seed {seed}: {problems:?}");
         let problems = check_switch(&world.record);
         assert!(problems.is_empty(), "seed {seed}: {problems:?}");
+        let problems = check_onset(&world.record);
+        assert!(problems.is_empty(), "seed {seed}: {problems:?}");
         let problems = check_parked(&world.record, 800_000);
         assert!(problems.is_empty(), "seed {seed}: {problems:?}");
         parks += world
             .record
             .iter()
             .filter(|(_, item)| matches!(item, Item::Out(Action::Park { .. })))
+            .count();
+        onset_holds += world
+            .record
+            .iter()
+            .filter(|(_, item)| {
+                matches!(item, Item::Out(Action::Log(note))
+                    if note.why == crate::Why::Onset && matches!(note.what, crate::What::Hold(_)))
+            })
             .count();
         let mut queues = Queues::default();
         let problems = check_units(&world.record, &mut queues);
@@ -475,4 +487,6 @@ fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
     assert!(withdrawn > 1_000, "withdrawn {withdrawn}");
     // 施工 LV-47：真的有很多轮被人声打断、留着。
     assert!(parks > 1_000, "parks {parks}");
+    // 施工 LV-62：真的有很多句在人开口时停下。
+    assert!(onset_holds > 1_000, "onset holds {onset_holds}");
 }

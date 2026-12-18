@@ -20,7 +20,7 @@ fn plain_speaking(seed: u64) -> (Stage, u64) {
     (stage, first)
 }
 
-/// 第 2 句播到一半有人开口说 2 秒：交回开口和人声结束的时刻。
+/// 第 2 句播到一半有人开口说 2 秒（施工 LV-62：开口就停下第 2 句，攒够 800 毫秒时留着这一轮）：交回开口和人声结束的时刻。
 fn interrupt(stage: &mut Stage, first: u64) -> (u64, u64) {
     let onset = first + 2_500;
     stage.at(onset, Event::Onset { at: onset });
@@ -59,7 +59,7 @@ fn a_parked_text_unit_goes_back_to_the_head_of_its_queue() {
     assert_eq!(
         stage.find(|action| matches!(action, Action::Hold { .. } | Action::Park { .. })),
         [
-            (onset + 800, Action::Hold { id: 2 }),
+            (onset, Action::Hold { id: 2 }),
             (onset + 800, Action::Park { round: 1 })
         ]
     );
@@ -225,7 +225,9 @@ fn silence_and_unsure_rounds_are_still_dropped() {
     assert!(!stage.noted(What::Park(1)));
 }
 
-/// 留着的轮后端说完了，被打断的那一句又让它播完了（排着的空了）：就地收尾，不用接着说。
+/// 留着的轮后端说完了，被打断的那一句又让它播完了（排着的空了）：就地收尾，不用接着说。施工 LV-62：原来是第 1 句播了
+/// 1 秒时开口、攒够 800 毫秒时剩 200 毫秒让它播完；现在开口就停，攒够时那一句已经放回去了，要「让它播完」只剩一条路：第 1 句
+/// 被短的一声停过、重播时只压低（丙），重播到还剩 200 毫秒时攒够 800 毫秒。
 #[test]
 fn a_parked_round_with_nothing_left_finishes_where_it_is() {
     let mut stage = Stage::new(9).player();
@@ -233,12 +235,17 @@ fn a_parked_round_with_nothing_left_finishes_where_it_is() {
     stage.at(10, sentence(1, 1, 2_000));
     stage.at(20, Event::RoundEnded { round: 1 });
     let first = stage.plays()[0].0;
-    let onset = first + 1_000;
+    stage.at(first + 300, Event::Onset { at: first + 300 });
+    stage.at(first + 500, Event::Quiet { at: first + 500 });
+    stage.until(first + 800);
+    assert_eq!(ids(&stage), [1, 1]);
+    let replay = first + 800;
+    let onset = replay + 1_000;
     stage.at(onset, Event::Onset { at: onset });
     stage.until(onset + 800);
     assert!(stage.noted(What::LetFinish(1)));
     assert!(stage.noted(What::Park(1)));
-    stage.until(first + 2_000);
+    stage.until(replay + 2_000);
     assert!(stage.noted(What::Finish(1)));
     assert!(resumes(&stage).is_empty());
     assert_eq!(stage.floor.held().parked, 0);

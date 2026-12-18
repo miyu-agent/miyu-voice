@@ -16,10 +16,11 @@ fn interrupts(stage: &Stage) -> Vec<u64> {
 
 #[test]
 fn a_400_ms_blip_whose_end_arrives_late_only_ducks() {
-    // 第 1 句播着（还剩 1500 毫秒）时进来 400 毫秒的一声：开口的消息晚 300 毫秒到，停顿的消息在开口后 600 毫秒到，
-    // 结束的消息在开口后 1000 毫秒才到。
+    // 第 1 句播着时进来 400 毫秒的一声：开口的消息晚 300 毫秒到，停顿的消息在开口后 600 毫秒到，结束的消息在开口后 1000
+    // 毫秒才到。施工 LV-62：开口的消息到时这一句还剩 500 毫秒以上的，开口就停（`onset/tests.rs`）；这里照旧压低的，要开口的
+    // 消息到时只剩不到 500 毫秒：原来是还剩 1500 毫秒时开口，改成还剩 700 毫秒（消息到时剩 400 毫秒）。
     let (mut stage, first) = speaking(1);
-    let onset = first + 500;
+    let onset = first + 1_300;
     stage.at(onset + 300, Event::Onset { at: onset });
     stage.at(onset + 600, Event::Pause { at: onset + 400 });
     stage.until(onset + 999);
@@ -53,9 +54,11 @@ fn a_hum_a_pause_and_then_talking_cuts_when_800_ms_of_voice_add_up() {
     let onset = first + 100;
     stage.at(onset + 300, Event::Onset { at: onset });
     stage.at(onset + 400, Event::Pause { at: onset + 200 });
-    // 停着的时候不到点：开口后 800 毫秒不停。
+    // 施工 LV-62：开口的消息一到就停下第 1 句（不压低），之后不再停。
+    assert_eq!(stops(&stage), 1);
+    // 停着的时候不到点：开口后 800 毫秒不留着。
     stage.until(onset + 799);
-    assert_eq!(stops(&stage), 0);
+    assert!(interrupts(&stage).is_empty());
     assert!(
         stage
             .floor
@@ -68,9 +71,9 @@ fn a_hum_a_pause_and_then_talking_cuts_when_800_ms_of_voice_add_up() {
     // 到点的时刻是「这一截的开始，加上还差多少」：500 + (800 - 200)。
     assert_eq!(stage.floor.deadline(), Some(onset + 1_100));
     stage.until(onset + 1_099);
-    assert_eq!(stops(&stage), 0);
+    assert!(interrupts(&stage).is_empty());
     stage.until(onset + 1_100);
-    assert_eq!(stops(&stage), 1);
+    assert_eq!(stops(&stage), 1, "留着时不再停");
     assert_eq!(interrupts(&stage), [onset + 1_100]);
     assert!(stage.notes().iter().any(|(at, note)| *at == onset + 1_100
         && note.what == What::Park(1)

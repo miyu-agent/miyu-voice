@@ -17,15 +17,18 @@ fn speaking(seed: u64) -> (Stage, u64) {
     (stage, first)
 }
 
-/// 停下的次数：施工 LV-47 起人声打断时正在播的那一句是停下但留着（`Hold`），也算。
+/// 停下的次数：施工 LV-47 起人声打断时正在播的那一句是停下但留着（`Hold`），也算；施工 LV-62 起人开口时就停下的也是
+/// `Hold`。
 fn stops(stage: &Stage) -> usize {
     stage
         .find(|action| matches!(action, Action::Stop | Action::Hold { .. }))
         .len()
 }
 
+/// 施工 LV-62：原来只压低、恢复音量，第 1 句接着播完。现在开口就停下第 1 句（不压低），人声 300 毫秒就结束（短的一声），
+/// 结束以后 300 毫秒从头重播第 1 句，接着照常播完；不留着、不打断。
 #[test]
-fn a_voice_that_ends_after_300_ms_only_ducks_and_restores() {
+fn a_voice_that_ends_after_300_ms_holds_and_replays_the_sentence() {
     let (mut stage, first) = speaking(1);
     let onset = first + 500;
     stage.at(onset, Event::Onset { at: onset });
@@ -39,33 +42,44 @@ fn a_voice_that_ends_after_300_ms_only_ducks_and_restores() {
         })
         .map(|(_, action)| action.clone())
         .collect();
-    assert_eq!(around, [Action::Duck, Action::Unduck]);
-    assert_eq!(stops(&stage), 0);
+    assert_eq!(around, [Action::Hold { id: 1 }]);
+    assert_eq!(stops(&stage), 1);
     assert!(
         stage
-            .find(|action| matches!(action, Action::Interrupt { .. }))
+            .find(|action| matches!(
+                action,
+                Action::Interrupt { .. } | Action::Park { .. } | Action::Duck
+            ))
             .is_empty()
     );
-    let ids: Vec<u64> = stage.plays().iter().map(|(_, id)| *id).collect();
-    assert_eq!(ids, [1, 2, 3], "压低以后照常播完");
+    let plays = stage.plays();
+    assert_eq!(plays[1], (onset + 600, 1), "人声结束以后 300 毫秒重播");
+    let ids: Vec<u64> = plays.iter().map(|(_, id)| *id).collect();
+    assert_eq!(ids, [1, 1, 2, 3], "重播以后照常播完");
 }
 
-/// 施工 LV-47：人声攒够 800 毫秒，正在播的第 2 句停下但留着（`Hold`），这一轮留着（`Park`），不交「打断这一轮」；那句话
-/// 一直没有判断：人声结束以后 3 秒接着说，第 2 句从头再播，接着第 3 句。
+/// 施工 LV-47：人声攒够 800 毫秒，这一轮留着（`Park`），不交「打断这一轮」；那句话一直没有判断：人声结束以后 3 秒接着说，
+/// 第 2 句从头再播，接着第 3 句。施工 LV-62：正在播的第 2 句在开口时就停下但留着（`Hold`），原来是攒够 800 毫秒时才停。
 #[test]
 fn a_voice_that_lasts_800_ms_holds_the_sentence_and_parks_the_round() {
     let (mut stage, first) = speaking(1);
     stage.at(first + 100, Event::RoundEnded { round: 1 });
-    // 第 2 句在 first + 2000 开播，播了 500 毫秒时有人开口，800 毫秒（默认的 cut_after，2026-12-15 从 700 改的）时停下。
+    // 第 2 句在 first + 2000 开播，播了 500 毫秒时有人开口：马上停下；800 毫秒（默认的 cut_after，2026-12-15 从 700 改的）时留着。
     let onset = first + 2_500;
     stage.at(onset, Event::Onset { at: onset });
     stage.until(onset + 799);
-    assert_eq!(stops(&stage), 0, "不到 800 毫秒不停");
+    assert_eq!(stops(&stage), 1, "开口就停");
+    assert!(
+        stage
+            .find(|action| matches!(action, Action::Park { .. }))
+            .is_empty(),
+        "不到 800 毫秒不留着"
+    );
     stage.until(onset + 800);
     assert_eq!(
         stage.find(|action| matches!(action, Action::Hold { .. } | Action::Park { .. })),
         [
-            (onset + 800, Action::Hold { id: 2 }),
+            (onset, Action::Hold { id: 2 }),
             (onset + 800, Action::Park { round: 1 })
         ]
     );
@@ -95,16 +109,22 @@ fn a_voice_that_lasts_800_ms_holds_the_sentence_and_parks_the_round() {
     assert_eq!(stage.floor.state(), State::Quiet);
 }
 
-/// 剩下不到 500 毫秒的照旧让它播完（算播完了）；这一轮照样留着，接着说的是第 3 句。
+/// 剩下不到 500 毫秒的照旧让它播完（算播完了）、压低；人声攒够 800 毫秒时这一轮照样留着，接着说的是第 3 句。施工 LV-62：
+/// 原来在第 2 句还剩 1100 毫秒时开口（攒够 800 毫秒那一刻剩 300 毫秒，记「让它播完」）；开口就停以后，剩下不到 500 毫秒
+/// 要在开口时就不到，所以改成还剩 300 毫秒时开口，这一句在攒够以前就播完了，不再记「让它播完」。
 #[test]
 fn a_sentence_with_less_than_500_ms_left_is_let_finish() {
     let (mut stage, first) = speaking(1);
-    // 第 2 句在 first + 2000 开播；first + 2900 开口，800 毫秒以后这一句播了 1700 毫秒，只剩 300 毫秒。
-    let onset = first + 2_900;
+    // 第 2 句在 first + 2000 开播；first + 3700 开口，这一句只剩 300 毫秒。
+    let onset = first + 3_700;
     stage.at(onset, Event::Onset { at: onset });
+    assert_eq!(
+        stage.find(|action| *action == Action::Duck),
+        [(onset, Action::Duck)],
+        "照旧压低"
+    );
     stage.until(onset + 800);
     assert_eq!(stops(&stage), 0, "剩下不到 500 毫秒不停");
-    assert!(stage.noted(What::LetFinish(2)));
     assert!(stage.noted(What::Park(1)));
     stage.until(onset + 1_200);
     assert!(

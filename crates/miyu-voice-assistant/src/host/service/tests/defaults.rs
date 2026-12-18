@@ -1,5 +1,6 @@
 //! 施工 LV-6（2026-12-15 定的两个默认值）：试用包真正用的场控配置（`EngineConfig::default()`）和第二个人声检测器的
-//! `PAUSE` 合起来，容得下半秒左右的一声。不用模型文件：人声的时刻照 28 分钟录音上量到的样子写。
+//! `PAUSE` 合起来，容得下半秒左右的一声（施工 LV-62 起算短的一声：开口就停、人声结束以后重播，不留着这一轮）。不用模型
+//! 文件：人声的时刻照 28 分钟录音上量到的样子写。
 //!
 //! 量到的样子（`lv6/` 的回放）：Silero 报开口比真实的开口晚约 314 毫秒；人声停下以后，第二个检测器在 `PAUSE` 秒后报停顿，
 //! 结束在 0.6 秒后报。录音上 0.5～0.7 秒那一档里最长的一段，Silero 看到的长度是 0.68 秒。
@@ -58,21 +59,32 @@ fn blip(voiced: u64) -> Vec<Action> {
 }
 
 #[test]
-fn half_a_second_of_voice_only_ducks_with_the_trial_defaults() {
-    // 端到端「短促的一声」（0.4 秒的声音，Silero 看到 0.59 秒）和录音上 0.5～0.7 秒那一档里最长的（0.68 秒）：只压低、恢复。
+fn half_a_second_of_voice_is_a_short_blip_with_the_trial_defaults() {
+    // 端到端「短促的一声」（0.4 秒的声音，Silero 看到 0.59 秒）和录音上 0.5～0.7 秒那一档里最长的（0.68 秒）：算短的一声。
+    // 原来是只压低、恢复；施工 LV-62 起开口就停下这一句（`Hold`），人声结束以后从头重播，这一轮不留着、不打断。
     for voiced in [590, 680] {
         let actions = blip(voiced);
-        assert!(actions.contains(&Action::Duck), "{voiced}: {actions:?}");
-        assert!(actions.contains(&Action::Unduck), "{voiced}: {actions:?}");
+        assert!(
+            actions.contains(&Action::Hold { id: 1 }),
+            "{voiced}: {actions:?}"
+        );
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|action| **action == Action::Play { id: 1 })
+                .count(),
+            2,
+            "{voiced} ms of voice: replayed once: {actions:?}"
+        );
         assert!(
             !actions.iter().any(|action| matches!(
                 action,
-                Action::Stop | Action::Hold { .. } | Action::Interrupt { .. }
+                Action::Stop | Action::Park { .. } | Action::Interrupt { .. } | Action::Duck
             )),
-            "{voiced} ms of voice cut the AI off: {actions:?}"
+            "{voiced} ms of voice parked or cut the round: {actions:?}"
         );
     }
-    // 一秒的人声照样停下（施工 LV-47 起是停下但留着：`Hold`、`Park`，人说完以后接着说）。
+    // 一秒的人声照样停下、留着（施工 LV-47：`Hold`、`Park`，人说完以后接着说）。
     let actions = blip(1_000);
     assert!(
         actions

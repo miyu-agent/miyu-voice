@@ -1,4 +1,5 @@
-//! 性质测试的检查：照事件和动作的记录核对间隔表、不插话、人声打断时攒够的人声、每一轮都收尾。
+//! 性质测试的检查：照事件和动作的记录核对间隔表、不插话、人声打断时攒够的人声、每一轮都收尾；人一开口就停下的句子
+//! （施工 LV-62，`check_onset`）只在开口时停、离人声结束 300 毫秒以后才重播、因为短的一声只重来一次。
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -186,6 +187,48 @@ pub(super) fn check(record: &[(u64, Item)]) -> Vec<String> {
                 playing = Some((*id, round, at));
             }
             _ => {}
+        }
+    }
+    problems
+}
+
+/// 人一开口就停下的句子（施工 LV-62，原因记「开口」的 `Hold`）：只在刚交进来一个开口时停；之后再播它离人声结束不少于
+/// 300 毫秒；同一句因为短的一声重播过以后不再在开口时停（这一轮留着以后不算）。交回违反的地方。
+pub(super) fn check_onset(record: &[(u64, Item)]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut heard = Ledger::default();
+    // 开口时停下的句子：编号、重播过没有。留着一轮以后清掉（之后再播不受「只重来一次」管）。
+    let mut stopped: BTreeMap<u64, bool> = BTreeMap::new();
+    let mut after_onset = false;
+    for (at, item) in record {
+        let at = *at;
+        match item {
+            Item::In(event) => {
+                heard.event(at, event);
+                after_onset = matches!(event, Event::Onset { .. });
+            }
+            Item::Out(Action::Log(note)) if note.why == crate::Why::Onset => {
+                if let What::Hold(id) = note.what {
+                    if !after_onset {
+                        problems.push(format!("{at}: {id} held at onset without an onset"));
+                    }
+                    if stopped.insert(id, false) == Some(true) {
+                        problems.push(format!("{at}: {id} held at onset again after a replay"));
+                    }
+                }
+            }
+            Item::Out(Action::Park { .. }) => stopped.clear(),
+            Item::Out(Action::Play { id }) => {
+                if let Some(replayed) = stopped.get_mut(id) {
+                    *replayed = true;
+                    if let Some(end) = heard.end
+                        && at < end + 300
+                    {
+                        problems.push(format!("{at}: {id} replayed {} ms after a voice", at - end));
+                    }
+                }
+            }
+            Item::Out(_) => {}
         }
     }
     problems

@@ -64,7 +64,7 @@ pub enum Why {
     Running,
     /// 播：按间隔表的哪一行。
     Row(Row),
-    /// 有人开口了。
+    /// 有人开口了：压低音量，或者（施工 LV-62）停下正在播的这一句、留着从头再播（[`What::Hold`]）。
     Onset,
     /// 这一次人声区间里攒够了 `cut_after`（默认 800 毫秒）的人声。
     Persisted,

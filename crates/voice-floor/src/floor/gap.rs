@@ -5,6 +5,9 @@
 //! 算：1000 到 2500 毫秒，上一轮连续说了 15 秒以上时 2000 到 4000 毫秒。之前没有任何声音：立刻。
 //!
 //! 被打断、「让它停」、过期、不说话以后，这一轮都结束了，下一句一定属于另一轮，所以一定走上面的某一行，没有零间隔的路径。
+//!
+//! 人一开口就停下的那一句、人声是短的一声（施工 LV-62，`onset.rs`）：这一轮没有结束，从人声结束算过 `after_short`（300 毫秒）
+//! 重播它，记成同一轮里接着说。
 
 use super::config::Span;
 use super::round::Round;
@@ -13,7 +16,8 @@ use crate::{Action, Row, What, Why};
 
 impl Floor {
     /// 「播这一句」唯一的出口：没有人声、没有在播、这一轮有排着的句子，并且间隔表要的时间到了，就播最前面那一句。
-    /// 要等的间隔随机取一次留着，同一个情况（同一轮、同一行、同一个起点）不重取。
+    /// 要等的间隔随机取一次留着，同一个情况（同一轮、同一行、同一个起点）不重取。短的一声以后重播开口时停下的那一句（施工
+    /// LV-62）不取间隔，到 `replay_at` 的时刻播。
     pub(super) fn release(&mut self, now: u64, out: &mut Vec<Action>) -> bool {
         if self.voice.is_some() || self.playing.is_some() {
             return false;
@@ -25,9 +29,14 @@ impl Floor {
             return false;
         }
         let id = round.id;
-        let (row, from) = self.row(round);
-        let target = self.target(id, row, from);
-        let at = from.map_or(now, |from| from.saturating_add(target));
+        let (row, from, at) = if let Some(at) = self.replay_at() {
+            (Row::SameRound, self.voice_end, at)
+        } else {
+            let (row, from) = self.row(round);
+            let target = self.target(id, row, from);
+            let at = from.map_or(now, |from| from.saturating_add(target));
+            (row, from, at)
+        };
         if now < at {
             return false;
         }
@@ -59,6 +68,7 @@ impl Floor {
         self.doubled = [0; 2];
         self.pending.unsure = None;
         self.wait = None;
+        self.replayed(head.id);
         out.push(Action::Play { id: head.id });
         note(out, What::Play(head.id), Why::Row(row), waited);
         true
@@ -68,6 +78,9 @@ impl Floor {
     pub(super) fn release_due(&self) -> Option<u64> {
         if self.voice.is_some() || self.playing.is_some() {
             return None;
+        }
+        if let Some(at) = self.replay_at() {
+            return Some(at);
         }
         let round = self.round.as_ref()?;
         if round.queue.is_empty() {

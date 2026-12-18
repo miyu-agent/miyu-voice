@@ -177,6 +177,8 @@ pub(crate) struct Stage {
     playing: Option<u64>,
     /// 最近一次播的活带着的「停下」次数。
     pub(crate) last_stops: Option<u64>,
+    /// 交给嘴的每一段声音：句子的编号和那一段声音（施工 LV-62：看重播的是不是整段）。
+    pub(crate) clips: Vec<(u64, Clip)>,
 }
 
 /// 默认的「念得出来」：原样念。
@@ -230,6 +232,7 @@ impl Stage {
             stops_seen: 0,
             playing: None,
             last_stops: None,
+            clips: Vec::new(),
         }
     }
 
@@ -340,6 +343,7 @@ impl Stage {
             Job::Play { id, clip, stops } => {
                 self.book.add(Call::Play(id));
                 self.last_stops = Some(stops);
+                self.clips.push((id, clip.clone()));
                 if self.auto_mouth {
                     self.playing = Some(id);
                     self.schedule(self.now, Msg::Mouth(Spoken::Started { id }));

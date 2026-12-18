@@ -94,7 +94,8 @@ fn a_sentence_with_nothing_to_say_is_not_synthesized() {
 }
 
 /// 第四节第 2 条第 4 项：播第一句时有人开口又停，嘴收到的音量先是 0.25 再是 1.0；第二句播了一半。交回舞台、轮、第一句开播的
-/// 时间。
+/// 时间。施工 LV-62：剩下 500 毫秒以上时开口就停、不压低；这里看压低，所以开口从第一句播了 200 毫秒改到播了 700 毫秒（剩
+/// 300 毫秒），人声结束从 500 改到 900。
 fn second_sentence_playing() -> (Stage, u64, u64) {
     let mut stage = Stage::new(named_config());
     let round = begin(&mut stage);
@@ -109,8 +110,8 @@ fn second_sentence_playing() -> (Stage, u64, u64) {
     stage.synth(1_300, Ok(2_000));
     stage.advance(1_700);
     let first = stage.plays()[0].0;
-    stage.at(first + 200, Msg::Onset { at: first + 200 });
-    stage.at(first + 500, Msg::Quiet { at: first + 500 });
+    stage.at(first + 700, Msg::Onset { at: first + 700 });
+    stage.at(first + 900, Msg::Quiet { at: first + 900 });
     let volumes: Vec<f32> = stage
         .calls()
         .into_iter()
@@ -128,15 +129,30 @@ fn second_sentence_playing() -> (Stage, u64, u64) {
 }
 
 /// 施工 LV-47：第二句播着时有人开口持续到 800 毫秒：停嘴，但不打断、不告诉头脑听到了哪里；字幕记「留着」。人说完以后（没有
-/// 判断，等 3 秒）第二句用留着的声音从头再播，不重新合成；被停的那次嘴晚报的「停了」认出来丢掉。
+/// 判断，等 3 秒）第二句用留着的声音从头再播，不重新合成；被停的那次嘴晚报的「停了」认出来丢掉。施工 LV-62：嘴在开口时就停、
+/// 不压低（原来是先压低、800 毫秒时才停），800 毫秒时场控留着这一轮。
 #[test]
-fn ducking_and_a_hold_at_800_ms_keep_the_sentence_for_later() {
+fn a_hold_at_onset_and_a_park_at_800_ms_keep_the_sentence_for_later() {
     let (mut stage, round, first) = second_sentence_playing();
     stage.at(first + 1_500, Msg::Onset { at: first + 1_500 });
-    stage.advance(first + 2_300);
     let calls = stage.calls();
-    assert_eq!(calls[calls.len() - 2..], [Call::Volume(0.25), Call::Stop]);
+    assert_eq!(calls.last(), Some(&Call::Stop), "开口就停");
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| **call == Call::Volume(0.25))
+            .count(),
+        1
+    );
+    stage.advance(first + 2_300);
+    assert_eq!(stage.calls().len(), calls.len(), "800 毫秒时嘴上没有别的事");
     assert_eq!(stage.logged(|e| *e == Entry::Held { round, id: 2 }), 1);
+    assert_eq!(
+        stage.logged(
+            |e| matches!(e, Entry::Floor(note) if note.what == voice_floor::What::Park(round))
+        ),
+        1
+    );
     stage.at(first + 2_310, Msg::Mouth(Spoken::Stopped { id: 2 }));
     stage.at(first + 3_000, Msg::Quiet { at: first + 3_000 });
     stage.advance(first + 20_000);
@@ -160,6 +176,102 @@ fn ducking_and_a_hold_at_800_ms_keep_the_sentence_for_later() {
         )),
         1,
         "重播的那一次播完了"
+    );
+}
+
+/// 施工 LV-62 验收第 2 条：第二句播着时有人开口就停，人声 300 毫秒就结束（短的一声）：300 毫秒以后第二句用同一段声音从头
+/// 再播（不重新合成、不留着、不打断）；字幕记一次「留着」、两次「开始播」，重播的那一次播完。嘴晚报的被停的那次「停了」在重播
+/// 开始以后才到：认出来丢掉，不把重播的那一次当成停了。
+#[test]
+fn a_short_blip_replays_the_held_sentence_from_the_start() {
+    let mut stage = Stage::new(named_config()).manual_mouth();
+    let round = begin(&mut stage);
+    text(
+        &mut stage,
+        1_200,
+        round,
+        "今天天气很好。我们去公园散步吧好吗？",
+    );
+    stage.think(1_250, Thought::Ended { round });
+    stage.synth(1_300, Ok(1_000));
+    stage.synth(1_300, Ok(2_000));
+    stage.advance(1_700);
+    let first = stage.plays()[0].0;
+    stage.at(first, Msg::Mouth(Spoken::Started { id: 1 }));
+    stage.at(first + 1_000, Msg::Mouth(Spoken::Ended { id: 1 }));
+    assert_eq!(stage.plays()[1], (first + 1_000, 2));
+    stage.at(first + 1_000, Msg::Mouth(Spoken::Started { id: 2 }));
+    stage.at(first + 1_500, Msg::Onset { at: first + 1_500 });
+    assert_eq!(stage.calls().last(), Some(&Call::Stop));
+    stage.at(first + 1_800, Msg::Quiet { at: first + 1_800 });
+    stage.advance(first + 2_099);
+    assert_eq!(stage.plays().len(), 2);
+    stage.advance(first + 2_100);
+    assert_eq!(stage.plays()[2], (first + 2_100, 2));
+    stage.at(first + 2_100, Msg::Mouth(Spoken::Started { id: 2 }));
+    // 被停的那次播放晚到的报告。
+    stage.at(first + 2_150, Msg::Mouth(Spoken::Stopped { id: 2 }));
+    assert_eq!(
+        stage.logged(|e| *e == Entry::Stale { what: Stale::Mouth }),
+        1
+    );
+    stage.at(first + 4_100, Msg::Mouth(Spoken::Ended { id: 2 }));
+    stage.advance(first + 20_000);
+    let clips: Vec<&Clip> = stage
+        .clips
+        .iter()
+        .filter(|(id, _)| *id == 2)
+        .map(|(_, clip)| clip)
+        .collect();
+    assert_eq!(clips.len(), 2, "同一句的声音放了两次");
+    assert!(clips[0] == clips[1], "第二次是整段，从头");
+    assert_eq!(clips[1].duration, 2_000);
+    assert_eq!(synthesized(&stage).len(), 2, "不重新合成");
+    assert_eq!(stage.logged(|e| *e == Entry::Held { round, id: 2 }), 1);
+    assert_eq!(
+        stage.logged(|e| matches!(e, Entry::Saying { id: 2, .. })),
+        2
+    );
+    assert_eq!(
+        stage.logged(|e| matches!(
+            e,
+            Entry::Said {
+                id: 2,
+                finished: true,
+                ..
+            }
+        )),
+        1,
+        "重播的那一次播完了"
+    );
+    assert_eq!(
+        stage.logged(|e| matches!(
+            e,
+            Entry::Said {
+                id: 2,
+                finished: false,
+                ..
+            }
+        )),
+        0
+    );
+    assert!(!stage.calls().iter().any(|call| matches!(
+        call,
+        Call::Interrupt { .. } | Call::Unsaid { .. } | Call::Volume(_)
+    )));
+    assert_eq!(
+        stage.logged(
+            |e| matches!(e, Entry::Floor(note) if matches!(note.what, voice_floor::What::Park(_)))
+        ),
+        0
+    );
+    assert_eq!(
+        stage.logged(|e| *e
+            == Entry::Round {
+                round,
+                state: crate::RoundState::Ended
+            }),
+        1
     );
 }
 

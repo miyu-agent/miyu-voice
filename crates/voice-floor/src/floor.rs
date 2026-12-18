@@ -15,10 +15,14 @@
 //!
 //! 被人声打断的轮（施工 LV-47，`park.rs`）：文字单位、补上名字、人对 AI 说话的轮不作废，留着（被打断的那一句和后面的都在），
 //! 等打断它的那句话有了结果、照平常开一轮的条件再接着说；「让它停」、换会话、收住才作废。
+//!
+//! 人一开口就停（施工 LV-62，`onset.rs`）：能留着的轮正在播一句、剩下的不少于 500 毫秒时，开口的那一刻就停下这一句（放回排着的
+//! 最前面），不再压低着接着播；人声攒够 `cut_after` 再留着这一轮，没攒够（短的一声）就在人声结束以后从这一句的开头接着播。
 
 mod cap;
 mod config;
 mod gap;
+mod onset;
 mod park;
 mod rng;
 mod round;
@@ -44,6 +48,7 @@ pub use types::{
     Situation, Start, State, What, Why, Written,
 };
 
+use onset::Stopped;
 use park::Gate;
 use rng::Rng;
 use round::Round;
@@ -97,6 +102,8 @@ pub struct Floor {
     gate: Option<Gate>,
     /// 最近一次接着说的是哪一轮（施工 LV-47）：它的下一句不按同一轮的 0 间隔。
     resumed: Option<u64>,
+    /// 人一开口就停下的那一句（施工 LV-62）：还没定是不是短的一声，或者因为短的一声重播过了。
+    stopped: Option<Stopped>,
     /// 发出去的最后一个轮的编号。
     rounds: u64,
     previous: Previous,
@@ -235,6 +242,7 @@ impl Floor {
             parked: Vec::new(),
             gate: None,
             resumed: None,
+            stopped: None,
             rounds: 0,
             previous: Previous::Nothing,
             wait: None,
@@ -349,7 +357,7 @@ impl Floor {
 
     fn apply(&mut self, now: u64, event: Event, out: &mut Vec<Action>) {
         match event {
-            Event::Onset { at } => self.onset(at.min(now), out),
+            Event::Onset { at } => self.onset(now, at.min(now), out),
             Event::Pause { at } => self.pause(at.min(now), out),
             Event::Resume { at } => self.resume(at.min(now), out),
             Event::Quiet { at } => self.quiet(at.min(now), out),

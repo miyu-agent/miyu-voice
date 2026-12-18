@@ -9,9 +9,11 @@
 //! `resume_wait` 还没有，当成不是对 AI 说的），等的时候不开别的轮（那句话是对 AI 说的，判断一到场控就为它开一轮，不在这里
 //! 拦）；再照它那一类平常开一轮的条件。留着的轮后端说结束了、排着的也空了，就地按正常结束收尾。「让它停」、换会话、收住
 //! 时作废（照旧交「打断这一轮」，听到了哪里是完整播完的那几句）。
+//!
+//! 施工 LV-62 起正在播的那一句多半在人开口时已经停下、放回去了（`onset.rs`）：攒够 `cut_after` 时这里只留着这一轮，不再停。
 
 use super::round::{Closing, Ending, Queued, Round};
-use super::{AiEnd, Floor, note};
+use super::{AiEnd, Floor, Playing, note};
 use crate::{Action, Previous, Reached, Reason, What, Why};
 
 /// 在等打断它的那句话的结果。
@@ -48,6 +50,35 @@ fn class(reason: Reason) -> u8 {
     }
 }
 
+/// 停下正在播的这一句、留着（施工 LV-47、LV-62）：交 [`Action::Hold`]、记一笔，这一句整句放回 `round` 排着的句子的最前面，
+/// 播了的算进这一轮说了多久。交回 AI 的声音停在哪里。
+pub(super) fn hold(
+    now: u64,
+    playing: Playing,
+    round: &mut Round,
+    why: Why,
+    waited: u64,
+    out: &mut Vec<Action>,
+) -> AiEnd {
+    let started = playing.started.unwrap_or(playing.emitted);
+    let played = now.saturating_sub(started).min(playing.duration);
+    out.push(Action::Hold { id: playing.id });
+    note(out, What::Hold(playing.id), why, waited);
+    round.spoken = round.spoken.saturating_add(played);
+    round.queue.push_front(Queued {
+        id: playing.id,
+        text: playing.text,
+        duration: playing.duration,
+        since: now,
+        before_tool: false,
+    });
+    AiEnd {
+        at: now,
+        round: round.id,
+        spoken: round.spoken,
+    }
+}
+
 impl Floor {
     /// 人声打断正在跑的这一轮：留着（见模块说明）。`heard` 是这一次人声攒了多少，`onset` 是它开口的时刻。
     pub(super) fn park(&mut self, now: u64, heard: u64, onset: u64, out: &mut Vec<Action>) {
@@ -69,23 +100,11 @@ impl Floor {
                     note(out, What::LetFinish(playing.id), Why::Persisted, heard);
                 }
             } else if let Some(playing) = self.playing.take() {
-                out.push(Action::Hold { id: playing.id });
-                note(out, What::Hold(playing.id), Why::Persisted, heard);
-                round.spoken = round.spoken.saturating_add(played);
-                self.ai_end = Some(AiEnd {
-                    at: now,
-                    round: round.id,
-                    spoken: round.spoken,
-                });
-                round.queue.push_front(Queued {
-                    id: playing.id,
-                    text: playing.text,
-                    duration: playing.duration,
-                    since: now,
-                    before_tool: false,
-                });
+                self.ai_end = Some(hold(now, playing, &mut round, Why::Persisted, heard, out));
             }
         }
+        // 开口时停下的那一句（施工 LV-62）跟着这一轮留着；之后再播它不再受「只因为短的一声重来一次」管。
+        self.stopped = None;
         round.activity = now;
         let id = round.id;
         if self.resumed == Some(id) {

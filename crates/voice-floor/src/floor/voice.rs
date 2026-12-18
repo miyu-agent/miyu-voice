@@ -1,6 +1,6 @@
 //! 压低和打断：人声开口、停一下、接着说、结束；这一次人声区间里攒够 `cut_after`（默认 800 毫秒）的人声就停下（停着的时候不算，施工 LV-6），
 //! 剩下不到 500 毫秒让它播完，准备时人声超过 8 秒句子过期（文字单位的轮、补上名字的轮不过期，施工 LV-36），「让它停」，
-//! 「对它说」的开和关。
+//! 「对它说」的开和关。施工 LV-62 起能留着的轮正在播一句时，人一开口就停下这一句（`onset.rs`），不压低；这里管剩下的几种。
 //!
 //! 听的事件带人声真实的时刻（调用者已经把晚于现在的夹到现在）：攒的人声和人声结束的时刻都照它算，不照事件到的时刻。
 
@@ -25,8 +25,9 @@ pub(super) enum Cause {
 }
 
 impl Floor {
-    /// 有人开口了（`at` 是真实开口的时刻）：AI 正在播就压低音量，不停。
-    pub(super) fn onset(&mut self, at: u64, out: &mut Vec<Action>) {
+    /// 有人开口了（`at` 是真实开口的时刻）：能留着的轮正在播一句的，现在（`now`）就停下这一句（施工 LV-62）；别的 AI 正在播
+    /// 就压低音量，不停。
+    pub(super) fn onset(&mut self, now: u64, at: u64, out: &mut Vec<Action>) {
         if self.voice.is_some() {
             note(out, What::Ignore, Why::Odd(crate::Odd::DoubleOnset), 0);
             return;
@@ -39,6 +40,9 @@ impl Floor {
             decided: false,
             held: false,
         });
+        if self.stop_at_onset(now, out) {
+            return;
+        }
         if self.playing.is_some() && !self.ducked {
             self.ducked = true;
             out.push(Action::Duck);
@@ -128,7 +132,8 @@ impl Floor {
             .is_some_and(|round| round.played > 0 && !round.working)
     }
 
-    /// 攒够 `cut_after` 人声的时候（停着的时候不到点）、开口 8 秒的时候各看一次。
+    /// 攒够 `cut_after` 人声的时候（停着的时候不到点）、开口 8 秒的时候各看一次。开口时停下的那一句还没定的（施工 LV-62），
+    /// 攒够了照样留着这一轮。
     pub(super) fn watch_voice(&mut self, now: u64, out: &mut Vec<Action>) -> bool {
         let Some(voice) = self.voice else {
             return false;
@@ -140,7 +145,7 @@ impl Floor {
                 decided: true,
                 ..voice
             });
-            if self.ai_speaking() {
+            if self.ai_speaking() || self.holding().is_some() {
                 self.cut_off(now, Cause::Voice(heard), out);
             }
             return true;
@@ -171,7 +176,7 @@ impl Floor {
         let voice = self.voice?;
         let cut = voice
             .since
-            .filter(|_| !voice.decided && self.ai_speaking())
+            .filter(|_| !voice.decided && (self.ai_speaking() || self.holding().is_some()))
             .map(|since| {
                 let left = self.config.cut_after.saturating_sub(voice.heard);
                 since.saturating_add(left)
@@ -237,6 +242,8 @@ impl Floor {
                 self.end_playing(now, false);
             }
         }
+        // 开口时停下的那一句（施工 LV-62）跟着这一轮作废。
+        self.stopped = None;
         if let Some(round) = self.round.take() {
             let id = round.id;
             out.push(Action::Interrupt { round: id, reached });
