@@ -13,9 +13,11 @@ pub struct Limits {
     pub hush_ms: u64,
     /// 还没让出场、不是主人直接说的活，多久没有核心的事件就收住：60 秒。
     pub idle_ms: u64,
-    /// 让出场以后、不是主人直接说的活，最多再调几批工具：12（施工 LV-60 从 40 改的：只有一条主线，它占着就挡着所有人；没有量过）。
+    /// 让出场以后、不是主人直接说的活，最多再调几批工具：24（施工 LV-60 从 40 改成 12：只有一条主线，它占着就挡着所有人；
+    /// 2026-12-18 项目主人改成 24，和下面的 120 秒一起；没有量过）。
     pub steps_after_yield: u32,
-    /// 让出场以后、不是主人直接说的活，最多再跑多久：60 秒（施工 LV-60 从 180 秒改的，同上，没有量过）。
+    /// 让出场以后、不是主人直接说的活，最多再跑多久：120 秒（施工 LV-60 从 180 秒改成 60 秒；2026-12-18 项目主人改成 120 秒：
+    /// 60 秒不够干活，120 秒是 agent 常用的数；没有量过）。
     pub time_after_yield_ms: u64,
     /// 主线缓存最多记多少条旁听：512。
     pub heard_max: usize,
@@ -29,8 +31,8 @@ impl Default for Limits {
             busy: 3,
             hush_ms: 30_000,
             idle_ms: 60_000,
-            steps_after_yield: 12,
-            time_after_yield_ms: 60_000,
+            steps_after_yield: 24,
+            time_after_yield_ms: 120_000,
             heard_max: 512,
             retries: 3,
         }

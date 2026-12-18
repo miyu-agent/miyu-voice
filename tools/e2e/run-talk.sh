@@ -65,7 +65,7 @@
 #   尾巴里，又补了一份，「两份吗」那一条的请求里看语音的说明有几份。假模型的窗口写小（20000）、最大输出 1000、压缩线 20%，不然压不了（nothing_to_compact）。
 # paid、runaway 施工 LV-43 起改了：paid 另有一条普通文字同时在写，补谢照旧排在它前面；runaway 的那一条头一次调工具就让出场
 # （撤掉），后台调满 40 批以后收住、推 dropped（runaway），第二条改在 5 秒来、照常播、不等它（假模型最多接着调 50 次）。施工 LV-60
-# 起上限是 12 批，第二条等它被收住、在主线上开轮以后播（原来在支线上不等它）。
+# 起上限是 12 批（2026-12-18 改成 24 批），第二条等它被收住、在主线上开轮以后播（原来在支线上不等它）。
 # 要的环境变量：MIYU_VOICE_E2E（暂存目录，绝对路径）、MIYU_HOME（空的数据根）、TALK_AUDIO（一男一女的 16 kHz 单声道录音，
 # 男的是主播：LV-1 的素材，片段的时刻照它写死）、TALK_ASR（SenseVoice 模型目录）、TALK_VAD（silero_vad.onnx）、
 # TALK_SPK（wespeaker_zh_cnceleb_resnet34.onnx）。可选：MIYU_BIN（默认 PATH 里的 miyu）、PROFILE（debug）、CHAT_PORT、TTS_PORT。

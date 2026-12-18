@@ -206,12 +206,13 @@ fn a_reported_unit_that_starts_a_tool_plays_what_it_has_and_then_ends() {
     );
 }
 
-/// 施工 LV-60 丙：上限从 40 批改成 12 批（只有一条主线，它占着就挡着所有人）：让出场以后第 13 批收住。
+/// 施工 LV-60 丙：上限从 40 批改成 12 批（只有一条主线，它占着就挡着所有人）；2026-12-18 项目主人改成 24 批：让出场以后
+/// 第 25 批收住。
 #[test]
-fn after_yielding_more_than_12_tool_batches_cancels_but_not_a_direct_round() {
+fn after_yielding_more_than_24_tool_batches_cancels_but_not_a_direct_round() {
     let mut writing = running();
     tool(&mut writing, 3, MAIN, 20);
-    for step in 0..12 {
+    for step in 0..24 {
         let out = tool(&mut writing, 4 + step, MAIN, 20);
         assert!(out.is_empty(), "step {step}: {out:?}");
     }
@@ -258,14 +259,15 @@ fn after_yielding_more_than_12_tool_batches_cancels_but_not_a_direct_round() {
     }
 }
 
-/// 施工 LV-60 丙：上限从 180 秒改成 60 秒；从让出场的那一刻算，不看之后最近一次动静（那是让出场以前的「多久没动静」）。
+/// 施工 LV-60 丙：上限从 180 秒改成 60 秒，2026-12-18 项目主人改成 120 秒；从让出场的那一刻算，不看之后最近一次动静（那是
+/// 让出场以前的「多久没动静」，60 秒）。
 #[test]
 fn after_yielding_the_time_limit_applies_instead_of_the_idle_one() {
     let mut writing = running();
     tool(&mut writing, 1_000, MAIN, 20);
     tool(&mut writing, 50_000, MAIN, 20);
-    assert!(writing.handle(60_999, In::Tick).is_empty());
-    let out = writing.handle(61_000, In::Tick);
+    assert!(writing.handle(120_999, In::Tick).is_empty());
+    let out = writing.handle(121_000, In::Tick);
     assert_eq!(
         out,
         [
