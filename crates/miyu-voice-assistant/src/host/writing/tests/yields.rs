@@ -206,11 +206,12 @@ fn a_reported_unit_that_starts_a_tool_plays_what_it_has_and_then_ends() {
     );
 }
 
+/// 施工 LV-60 丙：上限从 40 批改成 12 批（只有一条主线，它占着就挡着所有人）：让出场以后第 13 批收住。
 #[test]
-fn after_yielding_more_than_40_tool_batches_cancels_but_not_a_direct_round() {
+fn after_yielding_more_than_12_tool_batches_cancels_but_not_a_direct_round() {
     let mut writing = running();
     tool(&mut writing, 3, MAIN, 20);
-    for step in 0..40 {
+    for step in 0..12 {
         let out = tool(&mut writing, 4 + step, MAIN, 20);
         assert!(out.is_empty(), "step {step}: {out:?}");
     }
@@ -257,16 +258,14 @@ fn after_yielding_more_than_40_tool_batches_cancels_but_not_a_direct_round() {
     }
 }
 
+/// 施工 LV-60 丙：上限从 180 秒改成 60 秒；从让出场的那一刻算，不看之后最近一次动静（那是让出场以前的「多久没动静」）。
 #[test]
 fn after_yielding_the_time_limit_applies_instead_of_the_idle_one() {
     let mut writing = running();
     tool(&mut writing, 1_000, MAIN, 20);
-    assert!(
-        writing.handle(100_000, In::Tick).is_empty(),
-        "让出场以后不看多久没动静"
-    );
-    assert!(writing.handle(180_999, In::Tick).is_empty());
-    let out = writing.handle(181_000, In::Tick);
+    tool(&mut writing, 50_000, MAIN, 20);
+    assert!(writing.handle(60_999, In::Tick).is_empty());
+    let out = writing.handle(61_000, In::Tick);
     assert_eq!(
         out,
         [
@@ -279,6 +278,29 @@ fn after_yielding_the_time_limit_applies_instead_of_the_idle_one() {
             }
         ]
     );
+    // 主人直接说的：让出场以后跑多久都不收。
+    let mut writing = super::writing();
+    writing.handle(
+        0,
+        In::Start {
+            round: 1,
+            reason: Reason::Addressed,
+            lines: vec!["L1".to_string()],
+            seqs: vec![30],
+            direct: true,
+        },
+    );
+    writing.handle(
+        1,
+        In::Responded {
+            job: 1,
+            ok: true,
+            events: Vec::new(),
+        },
+    );
+    event(&mut writing, 2, MAIN, started(40, &[30]));
+    tool(&mut writing, 1_000, MAIN, 40);
+    assert!(writing.handle(600_000, In::Tick).is_empty());
 }
 
 #[test]

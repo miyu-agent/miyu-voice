@@ -169,11 +169,12 @@ fn a_merge_follows_the_same_rule() {
     assert_eq!(directs, [Some(json!(true)), Some(json!(true)), None]);
 }
 
-/// 施工 LV-19：带 `direct` 的开始、并进先告诉引擎（`Thought::Direct`），引擎就不收住这一轮；不带的不告诉。
+/// 施工 LV-19：带 `direct` 的开始、并进先告诉引擎（`Thought::Direct`），引擎就不收住这一轮；不带的不告诉。施工 LV-60：第二轮
+/// 等第一轮在主线上的那一轮结束才开（第一轮还在写字，不打断），开的时候才告诉引擎。
 #[test]
 fn a_direct_respond_tells_the_engine() {
     let (_core, client, _) = rig();
-    let (mut desk, _, thoughts) = desk(&client);
+    let (mut desk, shared, thoughts) = desk(&client);
     desk.handle(Work::Open);
     for (id, line) in [("L1", line("#2", "我问一下")), ("L2", owner("小满，在吗"))] {
         desk.handle(Work::Record {
@@ -188,8 +189,28 @@ fn a_direct_respond_tells_the_engine() {
         lines: vec!["L2".to_string()],
     });
     desk.handle(Work::Start(start(2, Reason::Addressed, &["L2"])));
+    assert_eq!(*thoughts.lock().unwrap(), [Thought::Direct { round: 1 }]);
+    super::push(
+        &mut desk,
+        &shared,
+        "s1",
+        json!({"kind": "turn.started", "seq": 50, "turn": 50, "body": {"triggers": [10]}}),
+    );
+    super::push(
+        &mut desk,
+        &shared,
+        "s1",
+        json!({"kind": "turn.ended", "seq": 60, "turn": 50, "body": {"reason": "completed"}}),
+    );
+    let directs: Vec<Thought> = thoughts
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|thought| matches!(thought, Thought::Direct { .. }))
+        .cloned()
+        .collect();
     assert_eq!(
-        *thoughts.lock().unwrap(),
+        directs,
         [Thought::Direct { round: 1 }, Thought::Direct { round: 2 }]
     );
 }

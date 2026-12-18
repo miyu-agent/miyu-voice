@@ -7,7 +7,7 @@
 //! 默认值。`status` 交回最近一次切换交给引擎的数。场景给的 `speak_max_ms`（施工 LV-23，一轮最多说多久）也在同一个
 //! `Control::Switch` 里；关场景、没给、0 都是没有闸，`status` 回 0。
 //! `write` 交给在写的回答（施工 LV-43）：收不下回 `busy`；收下了先把行号和序号交给调核心的那一头、交给引擎（场控建单位），
-//! 再开轮或者分叉。`status` 另报 `units`（还没播完的文字单位）、`writing`（正在写的线，主线算一条）。
+//! 再开轮（主线忙就等，施工 LV-60）。`status` 另报 `units`（还没播完的文字单位）、`writing`（正在写的线：只有主线，0 或者 1）。
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -241,7 +241,7 @@ impl Service {
 
     /// `conversation.write`：交给在写的回答（施工 LV-43）。收不下（不付费的、没播完的太多或者在「让它停」以后的那段时间里）回
     /// `busy`，什么都不建；收下了先把行号和序号交给调核心的那一头、交给引擎（场控建单位，「对谁说」记下），再做在写的回答交回的事
-    /// （主线空着就开轮，忙着就分叉）。
+    /// （主线空着就开轮，忙着就等）。`external` 照旧检查、收下，现在用不到（施工 LV-60：直播包 0.1.0 还在交，不能拒）。
     fn write(&self, params: &Value, from: Option<&str>) -> Result<Value, MethodError> {
         let opened = lock(&self.shared.scene)
             .as_ref()
@@ -266,7 +266,7 @@ impl Service {
             .to_string();
         let kind = kind(params)?;
         let msg = optional_id(&params["msg"], "msg")?;
-        let external = optional_id(&params["external"], "external")?;
+        optional_id(&params["external"], "external")?;
         let words = match &kind {
             Kind::Paid { words } => words.clone(),
             _ => Vec::new(),
@@ -282,14 +282,7 @@ impl Service {
             .get()
             .ok_or_else(|| MethodError::new("not_ready", "The voice engine is not running."))?;
         let id = format!("T{seq}");
-        let unit = Text {
-            seq,
-            class,
-            content: text.clone(),
-            name: sender.clone(),
-            external,
-            msg,
-        };
+        let unit = Text { seq, class, msg };
         let core = {
             let mut writing = lock(&self.shared.writing);
             let todos = writing

@@ -10,7 +10,7 @@
 //! 场景（施工 LV-9，`scene.rs`）：别的包经总线把一个 `live` 的场所会话交过来，场所、会话、主人的身份、别人身份的前缀作为一组
 //! （[`Place`]）一起换。文字参与者的一行（`T<序号>`）由交进来的那一方记进会话，这里只把行号和序号对上（[`Work::Text`]）。
 //!
-//! 施工 LV-43 起开轮、分叉、打断都由「在写的回答」（[`crate::host::writing`]，在 [`Shared::writing`] 里，一把锁）决定：头脑的事、引擎的
+//! 施工 LV-43 起开轮、打断都由「在写的回答」（[`crate::host::writing`]，在 [`Shared::writing`] 里，一把锁）决定：头脑的事、引擎的
 //! 一轮结束、调核心的结果、钟（每秒一次）交给它（`rounds.rs`），它交回的事里交引擎的在锁里当场交（[`Shared::apply`]），调核心的
 //! 照先后做（`core.rs`），做完把结果再交回去；做的时候生出来的排在自己的一条队里先做。
 
@@ -105,14 +105,12 @@ pub enum Work {
         texts: Vec<String>,
     },
     /// 引擎记下一轮到头了（施工 LV-43，`journal.rs` 的 `EngineLog`）：正常结束、它选择不说、被打断（打断的「听到了哪里」由
-    /// [`Work::Interrupt`] 交），带这一轮完整播完的句子的原文。
+    /// [`Work::Interrupt`] 交）。
     Over {
         /// 哪一轮。
         round: u64,
         /// 被打断的（含收住的）。
         cut: bool,
-        /// 完整播完的几句。
-        played: Vec<String>,
     },
     /// 打开、换、关掉场景（施工 LV-9）；做完把结果交回 `reply`。
     Scene {
@@ -287,7 +285,7 @@ impl Desk {
                 self.journal.note("hush", json!({"by": "voice"}));
                 self.feed(In::Hush);
             }
-            Work::Over { round, cut, played } => self.over(round, cut, played),
+            Work::Over { round, cut } => self.over(round, cut),
             Work::Scene { request, reply } => {
                 let _ = reply.try_send(self.scene(request));
             }

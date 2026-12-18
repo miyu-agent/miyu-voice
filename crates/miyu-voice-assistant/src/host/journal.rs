@@ -110,20 +110,12 @@ impl Journal {
     }
 }
 
-/// 记着几句开始播了的句子、几轮播完了的句子。
-const PLAYED_MAX: usize = 64;
-
-/// 交给引擎的记录：记进记录，字幕用的那几种另交给推事件的队列（施工 LV-9）。施工 LV-43 起另把每一轮完整播完的句子（照
-/// `Saying` 的原文、`Said {finished}`）记着，一轮到头（`Round` 的结束、它选择不说、被打断）时连同它们交给调核心的那一头
-/// （[`Work::Over`]），和头脑的事进同一条队、先后不乱。
+/// 交给引擎的记录：记进记录，字幕用的那几种另交给推事件的队列（施工 LV-9）。施工 LV-43 起一轮到头（`Round` 的结束、它选择
+/// 不说、被打断）时另告诉调核心的那一头（[`Work::Over`]），和头脑的事进同一条队、先后不乱。
 pub struct EngineLog {
     journal: Arc<Journal>,
     notifier: Arc<Notifier>,
     work: Option<SyncSender<Work>>,
-    /// 开始播了的句子：轮、编号、原文。
-    saying: VecDeque<(u64, u64, String)>,
-    /// 每一轮完整播完的句子的原文。
-    played: VecDeque<(u64, Vec<String>)>,
 }
 
 impl EngineLog {
@@ -138,43 +130,13 @@ impl EngineLog {
             journal,
             notifier,
             work,
-            saying: VecDeque::new(),
-            played: VecDeque::new(),
         }
     }
 
-    /// 播完了的一句记到它那一轮下面。
-    fn finished(&mut self, round: u64, id: u64) {
-        let Some(text) = self
-            .saying
-            .iter()
-            .find(|(of, said, _)| *of == round && *said == id)
-            .map(|(_, _, text)| text.clone())
-        else {
-            return;
-        };
-        if let Some((_, texts)) = self.played.iter_mut().find(|(of, _)| *of == round) {
-            texts.push(text);
-            return;
-        }
-        self.played.push_back((round, vec![text]));
-        while self.played.len() > PLAYED_MAX {
-            self.played.pop_front();
-        }
-    }
-
-    /// 一轮到头：连同它完整播完的句子交给调核心的那一头。
-    fn over(&mut self, round: u64, cut: bool) {
-        let played = self
-            .played
-            .iter()
-            .position(|(of, _)| *of == round)
-            .and_then(|at| self.played.remove(at))
-            .map(|(_, texts)| texts)
-            .unwrap_or_default();
-        self.saying.retain(|(of, _, _)| *of != round);
+    /// 一轮到头：告诉调核心的那一头。
+    fn over(&self, round: u64, cut: bool) {
         if let Some(work) = &self.work
-            && work.try_send(Work::Over { round, cut, played }).is_err()
+            && work.try_send(Work::Over { round, cut }).is_err()
         {
             self.journal
                 .note("desk", json!({"dropped": "over", "round": round}));
@@ -191,24 +153,10 @@ impl Log for EngineLog {
             .map_or(0, |since| since.as_millis());
         self.notifier
             .entry(entry, u64::try_from(at).unwrap_or(u64::MAX));
-        match entry {
-            Entry::Saying {
-                round, id, text, ..
-            } => {
-                self.saying.push_back((*round, *id, text.clone()));
-                while self.saying.len() > PLAYED_MAX {
-                    self.saying.pop_front();
-                }
-            }
-            Entry::Said {
-                round,
-                id,
-                finished: true,
-            } => self.finished(*round, *id),
-            Entry::Round { round, state } if *state != RoundState::Started => {
-                self.over(*round, *state == RoundState::Interrupted);
-            }
-            _ => {}
+        if let Entry::Round { round, state } = entry
+            && *state != RoundState::Started
+        {
+            self.over(*round, *state == RoundState::Interrupted);
         }
     }
 }

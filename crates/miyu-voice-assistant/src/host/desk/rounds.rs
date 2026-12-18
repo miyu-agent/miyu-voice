@@ -91,13 +91,13 @@ impl Desk {
 
     /// 引擎记下一轮到头了：正常结束的、收住的（先收到过 [`super::Work::Cancel`]）交给在写的回答；被打断的已经经
     /// [`super::Work::Interrupt`] 交过了。
-    pub(super) fn over(&mut self, round: u64, cut: bool, played: Vec<String>) {
+    pub(super) fn over(&mut self, round: u64, cut: bool) {
         let how = if self.cancelled.remove(&round) {
-            Over::Cancelled { played }
+            Over::Cancelled
         } else if cut {
             return;
         } else {
-            Over::Ended { played }
+            Over::Ended
         };
         self.feed(In::Over { round, how });
     }

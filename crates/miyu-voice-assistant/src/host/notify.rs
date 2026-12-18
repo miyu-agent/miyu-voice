@@ -203,6 +203,7 @@ pub fn why(why: Why) -> &'static str {
         Why::Failed => "failed",
         Why::Runaway => "runaway",
         Why::Timeout => "timeout",
+        Why::Preempted => "preempted",
         Why::Stopped => "stopped",
         Why::Switched => "switched",
     }

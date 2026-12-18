@@ -2,15 +2,17 @@
 //! 纯逻辑：不看钟、不连网、不调核心；进来的是事件和此刻（[`Writing::handle`]、[`Writing::text`]），出去的是要做的事
 //! （[`Do`]），由调用者（D 步的 `desk`、`service`）照先后去做、把结果再交回来。
 //!
-//! - 一条文字一交来就分派：主线空着在主线上开轮，主线忙、写着的支线不到上限就分叉一条支线（分叉、订阅、抄、开轮四小步），
-//!   都占着就等。场控开的轮（主人说的、不确定、安静太久、补谢）同样分派，排在文字的前面，可以多用一条支线。
+//! - 只有一条线（主线：语音会话、场景的会话，施工 LV-60）：一条文字一交来就分派，主线空着在主线上开轮，忙着就等，那一轮
+//!   结束就算空（不等写的话播完，写可以比播超前）。场控开的轮（主人说的、不确定、安静太久、补谢）同样分派，排在文字的前面。
+//!   主人说的轮来了而主线上那一件让出场了、手里没有待播的句子、不是主人直接说的：打断它（`dropped` 的 `why` 是 `preempted`），
+//!   先开主人的轮；在写字的、主人直接说的照旧等。长的活由主会话自己派给后台的子代理，回报开的轮是外来的轮。
 //! - 模型写出来的字存在这一段里，切出第一句（去掉括号旁白还有字、念得出来）就报好；场控开了轮再照先后交给引擎。
 //! - 写的时候进了工具调用就让出场：开了轮的手里的播完就收尾，没开轮的撤掉；之后又写出来的话是后续（`<编号>+<n>`）。
 //!   让出场以后只防乱转（批数、时长的上限），主人直接说的不管。
 //! - 先后在场控（LV-36）：这里只管报好、撤掉、建后续。
 //! - 主线上不是宿主开的轮（外来的轮）：主线算忙，写出来的话是一段「主人」的话。
 //!
-//! 认轮照旧用 [`crate::host::turns::Turns`]，每条线一个；`Turns` 交回的头脑事件里的「轮」是这里的活的编号。
+//! 认轮照旧用 [`crate::host::turns::Turns`]，跟着主线；`Turns` 交回的头脑事件里的「轮」是这里的活的编号。
 
 mod events;
 mod heard;
@@ -21,28 +23,25 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 
 use voice_engine::Thought;
 use voice_floor::Reason;
 
 use crate::host::turns::Turns;
 
-pub use heard::Line;
 use job::{Job, Origin, Write};
-use lines::Lane;
 pub use types::{Ask, Class, Do, Fact, In, Limits, Over, Refused, Text, Why};
 
 /// 在写的回答。
 pub struct Writing {
     limits: Limits,
     main: Option<String>,
-    /// 每条线一个认轮的。
-    turns: BTreeMap<String, Turns>,
+    /// 主线的认轮。
+    turns: Turns,
     heard: heard::Cache,
     jobs: Vec<Job>,
     next: u64,
-    lanes: Vec<Lane>,
     facts: VecDeque<Fact>,
     hush_until: Option<u64>,
     /// 认不上、在等开轮的回应来定的 `turn.started`（施工 LV-43）。
@@ -65,10 +64,9 @@ impl Writing {
             heard: heard::Cache::new(limits.heard_max),
             limits,
             main: None,
-            turns: BTreeMap::new(),
+            turns: Turns::default(),
             jobs: Vec::new(),
             next: 0,
-            lanes: Vec::new(),
             facts: VecDeque::new(),
             hush_until: None,
             parked: Vec::new(),
@@ -132,10 +130,6 @@ impl Writing {
             } => self.merge(round, seqs, direct, &mut out),
             In::Event { session, event } => self.event(now, &session, &event, &mut out),
             In::Responded { job, ok, events } => self.responded(now, job, ok, events, &mut out),
-            In::Forked { job, lane, upto } => self.forked(job, lane, upto, &mut out),
-            In::ForkFailed { job } => self.retry(job, &mut out),
-            In::Subscribed { job, ok } => self.subscribed(job, ok, &mut out),
-            In::Copied { job, pairs } => self.copied(job, &pairs, &mut out),
             In::Voice { job, text, clip } => {
                 if let Some(job) = self.job_mut(job) {
                     job.last_event = now;
@@ -158,10 +152,10 @@ impl Writing {
         out
     }
 
-    /// 正在写的线有几条（主线算一条，`conversation.status` 的 `writing`，施工 LV-43）。
+    /// 正在写的线有几条（`conversation.status` 的 `writing`，施工 LV-43）：只有主线，忙是 1、空是 0（施工 LV-60）。
     #[must_use]
     pub fn writing(&self) -> usize {
-        usize::from(self.main_busy()) + self.lanes_writing()
+        usize::from(self.main_busy())
     }
 
     /// 没播完的文字单位有几件：还没让出场的，或者手里有报好了、开了轮的段的（让出场、手里没有待播句子的不算）。
@@ -201,42 +195,25 @@ impl Writing {
         }
     }
 
-    /// 引擎报场控开的一轮到头了。
+    /// 引擎报场控开的一轮到头了：被打断的、被收住的还在跑（没让出场）就打断它；主线上被打断的记「听到了哪里」（主线空了再记）。
     fn over(&mut self, round: u64, how: Over, out: &mut Vec<Do>) {
         let main = self.main.clone();
-        let line_chars = self.limits.line_chars;
         let Some(job) = self.jobs.iter_mut().find(|job| job.bound(round)) else {
             return;
         };
         job.done(round);
         let running = matches!(job.write, Write::Running | Write::Responding);
-        let cut = !matches!(how, Over::Ended { .. }) && job.yielded.is_none() && running;
+        let cut = how != Over::Ended && job.yielded.is_none() && running;
         if cut {
             job.cut = true;
             if let Some(session) = job.session(main.as_deref()) {
                 out.push(Do::Interrupt { session });
             }
         }
-        let played = match how {
-            Over::Ended { played } | Over::Cancelled { played } => played,
-            Over::Interrupted { heard } => {
-                if job.on_main() {
-                    self.facts.push_back(Fact::Interrupted(heard));
-                    return;
-                }
-                heard.done.into_iter().chain(heard.cut).collect()
-            }
-        };
-        if let (job::Place::Lane(Some(lane)), Some(turn)) = (&job.place, job.turn) {
-            let texts = heard::split(&played, line_chars);
-            if !texts.is_empty() {
-                out.push(Do::Deliver {
-                    line: lane.clone(),
-                    turn,
-                    to: job.to(),
-                    texts,
-                });
-            }
+        if let Over::Interrupted { heard } = how
+            && job.on_main()
+        {
+            self.facts.push_back(Fact::Interrupted(heard));
         }
     }
 
@@ -278,7 +255,7 @@ impl Writing {
         job.fail(why, out);
     }
 
-    /// 「让它停」、换场景：在写的全部取消（后台跑的也是），支线全部退订，主线上写好了没开轮的记「没说出来」，全部拿掉。
+    /// 「让它停」、换场景：在写的全部取消（后台跑的也是），主线上写好了没开轮的记「没说出来」，全部拿掉。
     fn stop_all(&mut self, why: Why, out: &mut Vec<Do>) {
         let main = self.main.clone();
         for job in std::mem::take(&mut self.jobs) {
@@ -300,24 +277,10 @@ impl Writing {
                 out.push(Do::Dropped { seq: text.seq, why });
             }
         }
-        for lane in std::mem::take(&mut self.lanes) {
-            self.turns.remove(&lane.session);
-            out.push(Do::Unsubscribe {
-                session: lane.session.clone(),
-            });
-            // 没开过轮的支线核心不会封存：删掉（探针第 3 条）。
-            if !lane.opened {
-                out.push(Do::Delete {
-                    session: lane.session,
-                });
-            }
-        }
         self.parked.clear();
-        // 主线的认轮也重来：打断的那几轮推来的结束不再对上任何一件活。
+        // 认轮也重来：打断的那几轮推来的结束不再对上任何一件活。
         if let Some(main) = &self.main {
-            let mut turns = Turns::default();
-            turns.follow(main);
-            self.turns.insert(main.clone(), turns);
+            self.turns.follow(main);
         }
     }
 
@@ -325,12 +288,10 @@ impl Writing {
     fn switch(&mut self, main: Option<String>, out: &mut Vec<Do>) {
         self.stop_all(Why::Switched, out);
         self.facts.clear();
-        self.turns.clear();
         self.heard = heard::Cache::new(self.limits.heard_max);
+        self.turns = Turns::default();
         if let Some(main) = &main {
-            let mut turns = Turns::default();
-            turns.follow(main);
-            self.turns.insert(main.clone(), turns);
+            self.turns.follow(main);
         }
         self.main = main;
     }

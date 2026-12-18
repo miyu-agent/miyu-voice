@@ -1,13 +1,14 @@
-//! 在写的回答的测试（施工 LV-37）：每一行状态机的转移至少一条（施工单「结果」里对上）。这里是共用的造事件的小函数和几条
-//! 小的；分派、支线、让出场、到头、让它停、外来的轮各在 `tests/` 下一个文件。
+//! 在写的回答的测试（施工 LV-37）：每一行状态机的转移至少一条（施工单「结果」里对上）。这里是共用的造事件的小函数和一条
+//! 小的；分派、只有主线（施工 LV-60）、主人说的轮打断让出场的、让出场、到头、让它停、外来的轮各在 `tests/` 下一个文件。
 
 mod claim;
 mod dispatch;
 mod foreign;
 mod interleave;
-mod lanes;
+mod one_line;
 mod outside;
 mod over;
+mod preempt;
 mod stop;
 mod yields;
 
@@ -18,7 +19,7 @@ use super::{Class, Do, In, Limits, Text, Writing, heard};
 pub(super) const MAIN: &str = "main";
 
 /// 有了主线的。
-/// 测线的规则用的：上限放到 8（施工 LV-47 起默认 3，几条线同时写的测试要五六条文字）；测上限的用 [`with`] 和默认的。
+/// 测分派用的：`busy` 的上限放到 8（施工 LV-47 起默认 3，排着的测试要五六条文字）；测上限的用 [`with`] 和默认的。
 pub(super) fn writing() -> Writing {
     with(Limits {
         busy: 8,
@@ -38,14 +39,11 @@ pub(super) fn with(limits: Limits) -> Writing {
     writing
 }
 
-/// 序号 `seq` 的一条文字：身份 `live:u<seq>`，平台编号 `m<seq>`。
+/// 序号 `seq` 的一条文字：平台编号 `m<seq>`。
 pub(super) fn text(seq: u64, class: Class) -> Text {
     Text {
         seq,
         class,
-        content: format!("第{seq}条弹幕"),
-        name: format!("观众{seq}"),
-        external: Some(format!("live:u{seq}")),
         msg: Some(format!("m{seq}")),
     }
 }
@@ -157,84 +155,18 @@ pub(super) fn respond(out: &[Do]) -> Option<(u64, String, Vec<u64>)> {
     })
 }
 
-/// 把一件分叉的活一路做到开轮：分叉点 `upto`，抄进去的依次是 `first`、`first+1`……；交回支线的开轮。
-pub(super) fn open_lane(
-    writing: &mut Writing,
-    now: u64,
-    job: u64,
-    lane: &str,
-    upto: u64,
-    first: u64,
-) -> Vec<Do> {
-    let out = writing.handle(
-        now,
-        In::Forked {
-            job,
-            lane: lane.to_string(),
-            upto,
-        },
-    );
-    assert!(
-        out.contains(&Do::Subscribe {
-            job,
-            lane: lane.to_string(),
-            after: upto
-        }),
-        "{out:?}"
-    );
-    let out = writing.handle(now, In::Subscribed { job, ok: true });
-    let lines = out.iter().find_map(|todo| match todo {
-        Do::Copy { lines, .. } => Some(lines.clone()),
-        _ => None,
-    });
-    let Some(lines) = lines else {
-        return out;
-    };
-    let pairs = lines
-        .iter()
-        .zip(first..)
-        .map(|(line, at)| (line.seq, at))
-        .collect();
-    writing.handle(now, In::Copied { job, pairs })
-}
-
+/// 主线缓存（施工 LV-37）记的是推来的外部身份的人话的平台编号，开轮时填「只回这几条」；别的事件不记。
 #[test]
-fn a_line_is_read_from_a_pushed_message_and_other_events_are_not() {
-    let line = heard::Line::from_event(&user(4, "你好", "live:u1"));
-    assert_eq!(
-        line,
-        Some(heard::Line {
-            seq: 4,
-            text: "你好".to_string(),
-            external: "live:u1".to_string(),
-            name: Some("观众4".to_string()),
-            msg: Some("m4".to_string()),
-        })
-    );
-    assert_eq!(heard::Line::from_event(&started(5, &[4])), None);
-}
-
-#[test]
-fn what_goes_back_to_the_main_line_is_cut_into_lines_of_at_most_1365_characters() {
-    let short = vec!["第一句。".to_string(), "第二句。".to_string()];
-    assert_eq!(heard::split(&short, 1_365), ["第一句。第二句。"]);
-    let long = vec!["长".repeat(1_400), "尾巴。".to_string()];
-    let lines = heard::split(&long, 1_365);
-    assert_eq!(
-        lines
-            .iter()
-            .map(|line| line.chars().count())
-            .collect::<Vec<_>>(),
-        [1_365, 38]
-    );
-    // 接上下一句会超的另起一行。
-    let two = vec!["甲".repeat(1_000), "乙".repeat(500)];
-    assert_eq!(
-        heard::split(&two, 1_365)
-            .iter()
-            .map(|line| line.chars().count())
-            .collect::<Vec<_>>(),
-        [1_000, 500]
-    );
-    assert!(heard::split(&["  ".to_string()], 1_365).is_empty());
+fn the_cache_keeps_the_platform_number_of_a_pushed_message_and_nothing_else() {
+    let mut cache = heard::Cache::new(2);
+    cache.push(&user(4, "你好", "live:u1"));
+    cache.push(&started(5, &[4]));
+    cache.push(&typed(6, "放首歌"));
+    assert_eq!(cache.get(4), Some("m4"));
+    assert_eq!(cache.get(5), None);
+    assert_eq!(cache.get(6), None, "没有平台编号的不记");
+    cache.push(&user(7, "二", "live:u2"));
+    cache.push(&user(8, "三", "live:u3"));
+    assert_eq!(cache.get(4), None, "满了丢最早的");
+    assert_eq!((cache.get(7), cache.get(8)), (Some("m7"), Some("m8")));
 }

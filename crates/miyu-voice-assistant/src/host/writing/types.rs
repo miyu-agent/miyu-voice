@@ -4,48 +4,34 @@ use serde_json::Value;
 use voice_engine::{Clip, Heard, Thought};
 use voice_floor::Reason;
 
-use super::Line;
-
 /// 各处的数（施工单「配置」那张表）。默认值是开工时定的，测试里可以改。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Limits {
-    /// 文字的活最多同时几条支线在写：3（加主线一共 1 加 3）。
-    pub lanes_text: usize,
-    /// 场控开的轮、外来的轮可以用到第几条支线：4。
-    pub lanes_floor: usize,
     /// 没播完的文字单位到这么多，不付费的文字回 `busy`：3（施工 LV-47 从 8 改的：真模型回放里 8 太松，排着的要等半分钟以上）。
     pub busy: usize,
     /// 「让它停」以后多久里不付费的文字回 `busy`：30 秒。
     pub hush_ms: u64,
     /// 还没让出场、不是主人直接说的活，多久没有核心的事件就收住：60 秒。
     pub idle_ms: u64,
-    /// 让出场以后、不是主人直接说的活，最多再调几批工具：40。
+    /// 让出场以后、不是主人直接说的活，最多再调几批工具：12（施工 LV-60 从 40 改的：只有一条主线，它占着就挡着所有人；没有量过）。
     pub steps_after_yield: u32,
-    /// 让出场以后、不是主人直接说的活，最多再跑多久：180 秒。
+    /// 让出场以后、不是主人直接说的活，最多再跑多久：60 秒（施工 LV-60 从 180 秒改的，同上，没有量过）。
     pub time_after_yield_ms: u64,
-    /// 分叉时最多抄多少条分叉点以后的旁听（自己要回的一定抄）：30。
-    pub copy_max: usize,
     /// 主线缓存最多记多少条旁听：512。
     pub heard_max: usize,
-    /// 记回主线的一行最多多少个字：1365（核心渲染一行截在这里，探针第 3 条）。
-    pub line_chars: usize,
-    /// 分叉、订阅、开轮失败最多重试几次：3。
+    /// 开轮失败最多重试几次：3。
     pub retries: u32,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
         Limits {
-            lanes_text: 3,
-            lanes_floor: 4,
             busy: 3,
             hush_ms: 30_000,
             idle_ms: 60_000,
-            steps_after_yield: 40,
-            time_after_yield_ms: 180_000,
-            copy_max: 30,
+            steps_after_yield: 12,
+            time_after_yield_ms: 60_000,
             heard_max: 512,
-            line_chars: 1_365,
             retries: 3,
         }
     }
@@ -71,12 +57,6 @@ pub struct Text {
     pub seq: u64,
     /// 种类（付费、点名、普通）。
     pub class: Class,
-    /// 文字。
-    pub content: String,
-    /// 发的人的名字。
-    pub name: String,
-    /// 记进会话时的平台身份（可以没有，那时照主线缓存）。
-    pub external: Option<String>,
     /// 记进会话时的 `venue.msg`（可以没有，那时照主线缓存）。
     pub msg: Option<String>,
 }
@@ -84,21 +64,15 @@ pub struct Text {
 /// 场控开的一轮怎么到头的（引擎报的）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Over {
-    /// 正常结束（含它选择不说）：播完了的几句的原文。
-    Ended {
-        /// 播完了的几句。
-        played: Vec<String>,
-    },
+    /// 正常结束（含它选择不说）。
+    Ended,
     /// 被打断：听到了哪里。
     Interrupted {
         /// 听到了哪里。
         heard: Heard,
     },
-    /// 被收住（说够了、光调工具）：播完了的几句。
-    Cancelled {
-        /// 播完了的几句。
-        played: Vec<String>,
-    },
+    /// 被收住（说够了、光调工具）。
+    Cancelled,
 }
 
 /// 交进来的事。
@@ -146,34 +120,6 @@ pub enum In {
         ok: bool,
         /// 回应的 `events`。
         events: Vec<u64>,
-    },
-    /// 分叉成了。
-    Forked {
-        /// 哪件活。
-        job: u64,
-        /// 支线的会话编号。
-        lane: String,
-        /// 分叉点。
-        upto: u64,
-    },
-    /// 分叉失败。
-    ForkFailed {
-        /// 哪件活。
-        job: u64,
-    },
-    /// 订阅支线的结果。
-    Subscribed {
-        /// 哪件活。
-        job: u64,
-        /// 成了没有。
-        ok: bool,
-    },
-    /// 抄完了：抄成了的几条（主线序号，支线序号）。
-    Copied {
-        /// 哪件活。
-        job: u64,
-        /// 抄成了的几条。
-        pairs: Vec<(u64, u64)>,
     },
     /// 朗读工具的语音取回来了（[`Do::Fetch`]）。
     Voice {
@@ -233,6 +179,8 @@ pub enum Why {
     Runaway,
     /// 太久没动静、让出场以后跑太久。
     Timeout,
+    /// 让出场以后占着主线，主人说的轮来了：打断了它（施工 LV-60）。
+    Preempted,
     /// 让它停了。
     Stopped,
     /// 换了场景。
@@ -269,57 +217,13 @@ pub enum Do {
         /// 并进。
         join: bool,
     },
-    /// `session.fork {session: 主线, seal_after: 1}`，交回 [`In::Forked`] 或者 [`In::ForkFailed`]。
-    Fork {
-        /// 哪件活。
-        job: u64,
-    },
-    /// `subscribe {session: 支线, stream: "events", after}`，交回 [`In::Subscribed`]。
-    Subscribe {
-        /// 哪件活。
-        job: u64,
-        /// 支线。
-        lane: String,
-        /// 分叉点。
-        after: u64,
-    },
-    /// 照先后 `session.send` 抄进支线（`as`、`venue` 照原样加 `ambient`），交回 [`In::Copied`]。
-    Copy {
-        /// 哪件活。
-        job: u64,
-        /// 支线。
-        lane: String,
-        /// 抄哪几条。
-        lines: Vec<Line>,
-    },
     /// `session.interrupt {session, queued: "keep"}`。
     Interrupt {
         /// 哪个会话。
         session: String,
     },
-    /// `unsubscribe {session, stream: "events"}`。
-    Unsubscribe {
-        /// 哪个会话。
-        session: String,
-    },
-    /// `session.delete {session}`：没开过轮就不用了的支线（施工 LV-43，探针第 3 条：删得了，主线不受影响）。
-    Delete {
-        /// 哪条支线。
-        session: String,
-    },
     /// 往主线记一块事实（`session.note`）。
     Note(Fact),
-    /// 支线说出口的话记回主线：每一行一条 `events.append {kind: "venue.delivered", body: {line, turn, to, msg, text}}`。
-    Deliver {
-        /// 支线的会话编号。
-        line: String,
-        /// 支线里那一轮的序号。
-        turn: u64,
-        /// 回的人（平台身份，可以空）。
-        to: Vec<String>,
-        /// 一行一行。
-        texts: Vec<String>,
-    },
     /// 交引擎：这个单位好了（`Handle::ready`）。
     Ready {
         /// 单位的编号。

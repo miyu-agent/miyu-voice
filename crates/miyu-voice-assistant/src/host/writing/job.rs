@@ -30,12 +30,8 @@ pub(super) enum Origin {
 /// 一件活写到哪了。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Write {
-    /// 等线。
+    /// 等主线。
     Waiting,
-    /// 分叉一条支线的四小步。
-    Forking,
-    Subscribing,
-    Copying,
     /// 开轮的请求发出去了。
     Responding,
     /// 核心那一轮在跑。
@@ -46,13 +42,11 @@ pub(super) enum Write {
     Failed(Why),
 }
 
-/// 一件活占着哪条线。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 一件活在不在主线上（开过轮、外来的轮）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Place {
     None,
     Main,
-    /// 支线；还在分叉的是 `None`。
-    Lane(Option<String>),
 }
 
 /// 一段播到哪了。
@@ -154,10 +148,8 @@ pub(super) struct Job {
     pub(super) reported: bool,
     /// 核心那一轮的序号（`turn.started`）。
     pub(super) turn: Option<u64>,
-    /// 分叉、订阅、开轮失败了几次。
+    /// 开轮失败了几次。
     pub(super) retries: u32,
-    /// 等抄完再并进的几行（主线序号）和是不是主人直接说的。
-    pub(super) merge: Option<(Vec<u64>, bool)>,
     /// 开轮回应的 `events`（认只带事实的那一轮，施工 LV-43）。
     pub(super) answer: Vec<u64>,
     /// 工具：这一批开始了、调的是什么还不知道（等这一批的 `message.assistant`，施工 LV-43），或者开着还没回来。
@@ -208,7 +200,6 @@ impl Job {
             reported: false,
             turn: None,
             retries: 0,
-            merge: None,
             answer: Vec::new(),
             tools: Tools::Idle,
         }
@@ -233,34 +224,18 @@ impl Job {
 
     /// 还在写（分派了、还没到终态）。
     pub(super) fn live(&self) -> bool {
-        matches!(
-            self.write,
-            Write::Forking
-                | Write::Subscribing
-                | Write::Copying
-                | Write::Responding
-                | Write::Running
-        )
+        matches!(self.write, Write::Responding | Write::Running)
     }
 
     pub(super) fn on_main(&self) -> bool {
         self.place == Place::Main
     }
 
-    /// 它的会话（主线的由调用者给）。
+    /// 它的会话：在主线上的是主线（由调用者给），还没开过轮的没有。
     pub(super) fn session(&self, main: Option<&str>) -> Option<String> {
-        match &self.place {
+        match self.place {
             Place::Main => main.map(str::to_string),
-            Place::Lane(lane) => lane.clone(),
             Place::None => None,
-        }
-    }
-
-    /// 记回主线时回的人。
-    pub(super) fn to(&self) -> Vec<String> {
-        match &self.origin {
-            Origin::Text(text) => text.external.iter().cloned().collect(),
-            _ => Vec::new(),
         }
     }
 

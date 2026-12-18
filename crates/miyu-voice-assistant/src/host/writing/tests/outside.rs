@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use voice_engine::Thought;
 use voice_floor::Reason;
 
-use super::{MAIN, event, open_lane, post, say, started, started_by, typed, writing};
+use super::{MAIN, event, post, say, started, started_by, typed, writing};
 use crate::host::writing::{Class, Do, In, Over, Why, Writing};
 
 fn compacted(seq: u64, trigger: &str) -> Value {
@@ -46,8 +46,8 @@ fn a_clear_or_any_compaction_asks_for_the_notes_again() {
     }
     let other = json!({"kind": "session.meta_changed", "seq": 41, "body": {"title": "直播间"}});
     assert!(event(&mut writing, 2, MAIN, other).is_empty());
-    // 支线上的清空不管（只认主线）。
-    assert!(event(&mut writing, 3, "lane9", compacted(50, "clear")).is_empty());
+    // 别的会话的清空不管（只认主线）。
+    assert!(event(&mut writing, 3, "other", compacted(50, "clear")).is_empty());
 }
 
 /// 主人在界面里发的一句开的轮，写了两段：头一段开了轮在播，后续报好了还没开轮。人按了停：开了轮的交 `Stopped`、后续撤掉，
@@ -77,9 +77,10 @@ fn an_outside_interrupt_stops_the_playing_round_and_withdraws_the_rest() {
     assert!(!writing.main_busy(), "主线空了");
 }
 
-/// 支线上一条弹幕的一轮被人从外面打断（人在界面里打开支线按了停）：一样停下。
+/// 一条弹幕的一轮开了轮在播，被人从外面打断（人在界面里按了停）：一样停下，主线空了接着开等着的下一条（施工 LV-60：原来测的是
+/// 支线上的同一件事）。
 #[test]
-fn an_outside_interrupt_on_a_lane_stops_it_too() {
+fn an_outside_interrupt_of_a_text_turn_stops_it_too() {
     let mut writing = writing();
     post(&mut writing, 0, 10, Class::Plain);
     post(&mut writing, 1, 11, Class::Plain);
@@ -91,20 +92,15 @@ fn an_outside_interrupt_on_a_lane_stops_it_too() {
             events: Vec::new(),
         },
     );
-    open_lane(&mut writing, 3, 2, "lane2", 20, 100);
-    writing.handle(
-        4,
-        In::Responded {
-            job: 2,
-            ok: true,
-            events: Vec::new(),
-        },
+    event(&mut writing, 5, MAIN, started(40, &[10]));
+    say(&mut writing, 5, MAIN, 40, "这一句。还");
+    start(&mut writing, 3, Reason::Plain, "T10");
+    let out = event(&mut writing, 6, MAIN, interrupted(40));
+    assert_eq!(out[0], Do::Think(Thought::Stopped { round: 3 }));
+    assert_eq!(
+        super::respond(&out[1..]),
+        Some((2, MAIN.to_string(), vec![11]))
     );
-    event(&mut writing, 5, "lane2", started(40, &[11]));
-    say(&mut writing, 5, "lane2", 40, "支线这一句。还");
-    start(&mut writing, 3, Reason::Plain, "T11");
-    let out = event(&mut writing, 6, "lane2", interrupted(40));
-    assert_eq!(out, [Do::Think(Thought::Stopped { round: 3 })]);
 }
 
 /// 文字的一轮还没开轮就被人从外面打断：撤掉、推 `dropped`（`stopped`）。
@@ -158,7 +154,7 @@ fn an_interrupt_the_host_asked_for_takes_the_old_path() {
         5,
         In::Over {
             round: 4,
-            how: Over::Cancelled { played: Vec::new() },
+            how: Over::Cancelled,
         },
     );
     assert!(out.contains(&Do::Interrupt {

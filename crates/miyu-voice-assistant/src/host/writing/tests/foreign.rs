@@ -12,10 +12,12 @@ fn a_turn_the_host_did_not_start_keeps_the_main_line_busy() {
     event(&mut writing, 0, MAIN, typed(7, "放首歌"));
     assert!(event(&mut writing, 1, MAIN, started(50, &[7])).is_empty());
     assert!(writing.main_busy());
-    assert_eq!(
-        post(&mut writing, 2, 10, Class::Plain),
-        [Do::Fork { job: 2 }]
+    assert!(
+        post(&mut writing, 2, 10, Class::Plain).is_empty(),
+        "主线忙：等（施工 LV-60）"
     );
+    let out = event(&mut writing, 3, MAIN, ended(50));
+    assert_eq!(respond(&out), Some((2, MAIN.to_string(), vec![10])));
 }
 
 #[test]

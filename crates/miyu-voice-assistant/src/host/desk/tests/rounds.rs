@@ -114,7 +114,6 @@ fn a_cancel_interrupts_without_noting_anything() {
     desk.handle(Work::Over {
         round: 1,
         cut: true,
-        played: vec!["说了一句。".to_string()],
     });
     let after: Vec<(String, Value)> = calls(&core).into_iter().skip(before).collect();
     assert_eq!(

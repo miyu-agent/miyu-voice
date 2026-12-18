@@ -90,9 +90,6 @@ pub(super) fn post(desk: &mut Desk, shared: &Shared, seq: u64, class: Class) {
     let text = Text {
         seq,
         class,
-        content: format!("第{seq}条"),
-        name: "样本观众".to_string(),
-        external: Some(format!("live:u{seq}")),
         msg: Some(format!("m{seq}")),
     };
     let todos = {
@@ -132,14 +129,7 @@ fn rig() -> (FakeCore, Core, Arc<AtomicU64>) {
     core.answer("session.interrupt", |_| {
         Err(json!({"code": -32010, "message": "no", "data": {"reason": "not_running"}}))
     });
-    // 施工 LV-43：分叉（分叉点放得很大，回的行都是继承来的、不用抄）、记回主线、删支线、退订。
-    let lanes = AtomicU64::new(0);
-    core.answer("session.fork", move |_| {
-        let n = lanes.fetch_add(1, Ordering::SeqCst) + 1;
-        Ok(json!({"session": format!("lane{n}"), "upto": 1000}))
-    });
-    core.answer("events.append", |_| Ok(json!({"seq": 1})));
-    core.answer("session.delete", |_| Ok(json!({})));
+    // 换场景时退订旧的会话。
     core.answer("unsubscribe", |_| Ok(json!({})));
     (core, client, opened)
 }

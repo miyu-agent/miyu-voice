@@ -1,10 +1,10 @@
-//! 核心推来的事件（施工 LV-37、LV-43）：主线的人话进缓存；支线封存了退订；别的交给那条线的认轮（[`crate::host::turns::Turns`]），
-//! 换成头脑的事件，再照活分给它的段。
+//! 核心推来的事件（施工 LV-37、LV-43）：只看主线（施工 LV-60 起只有这一条）。人话进缓存，别的交给认轮
+//! （[`crate::host::turns::Turns`]），换成头脑的事件，再照活分给它的段。
 //!
 //! 认轮（施工 LV-43，探针第 4 条）：带 `to` 开的轮照 `triggers` 认（`Turns`）；`Turns` 认不上的 `turn.started`，它的 `seq` 或者
-//! `trigger` 在这条线上某件活开轮回应的 `events` 里的是那件活的（只带事实的一轮、并进别人那一轮以后接着开的一轮）；这条线上还有
-//! 开轮的请求没回的，先压着（连同这一轮之后推来的事件），回应到了再定；都不是的，主线上是外来的轮（主人在网页里打字、斜杠命令）：
-//! 主线算忙，它写出来的话是一段「主人」的话。
+//! `trigger` 在某件活开轮回应的 `events` 里的是那件活的（只带事实的一轮、并进别人那一轮以后接着开的一轮）；还有开轮的请求没回的，
+//! 先压着（连同这一轮之后推来的事件），回应到了再定；都不是的是外来的轮（主人在网页里打字、斜杠命令、子代理的回报）：主线算忙，
+//! 它写出来的话是一段「主人」的话（回报开的照普通的文字，施工 LV-51）。
 //!
 //! 工具（施工 LV-43）：工具开始时还不知道调的是什么，等这一批的 `message.assistant`：调的全是朗读工具 `say` 的不让出场。
 //! 认不得的种类（清空、压缩……）`Turns` 交回空的，这里也不动。
@@ -12,13 +12,12 @@
 use serde_json::Value;
 use voice_engine::Thought;
 
-use super::job::{Job, Place, Write};
+use super::job::{Job, Write};
 use super::{Do, Writing};
 
-/// 压着的一个 `turn.started`：哪条线、哪一轮、它的 `trigger`、之后推来的这一轮的事件。
+/// 压着的一个 `turn.started`：哪一轮、它的 `trigger`、之后推来的这一轮的事件。
 #[derive(Debug, Clone)]
 pub(super) struct Park {
-    session: String,
     turn: u64,
     trigger: Option<u64>,
     events: Vec<Value>,
@@ -26,26 +25,16 @@ pub(super) struct Park {
 
 impl Writing {
     pub(super) fn event(&mut self, now: u64, session: &str, event: &Value, out: &mut Vec<Do>) {
-        let kind = event["kind"].as_str().unwrap_or_default();
-        if self.main.as_deref() == Some(session) {
-            self.heard.push(event);
-            self.main_event(session, kind, event, out);
-        }
-        if kind == "session.sealed" && self.lanes.iter().any(|lane| lane.session == session) {
-            self.lanes.retain(|lane| lane.session != session);
-            self.turns.remove(session);
-            out.push(Do::Unsubscribe {
-                session: session.to_string(),
-            });
+        if self.main.as_deref() != Some(session) {
             return;
         }
+        let kind = event["kind"].as_str().unwrap_or_default();
+        self.heard.push(event);
+        self.main_event(session, kind, event, out);
         let turn = event["turn"].as_u64();
         if let Some(turn) = turn
             && kind != "turn.started"
-            && let Some(park) = self
-                .parked
-                .iter_mut()
-                .find(|park| park.session == session && park.turn == turn)
+            && let Some(park) = self.parked.iter_mut().find(|park| park.turn == turn)
         {
             park.events.push(event.clone());
             return;
@@ -76,12 +65,10 @@ impl Writing {
         }
     }
 
-    /// 交给那条线的认轮、照活分。
+    /// 交给认轮、照活分。
     fn feed(&mut self, now: u64, session: &str, event: &Value, out: &mut Vec<Do>) {
         let kind = event["kind"].as_str().unwrap_or_default();
-        let Some(turns) = self.turns.get_mut(session) else {
-            return;
-        };
+        let turns = &mut self.turns;
         let thoughts = turns.event(session, event);
         let voices = turns.take_voices();
         let turn = event["turn"].as_u64();
@@ -90,7 +77,7 @@ impl Writing {
             .then(|| turn.and_then(|turn| turns.round_for(turn)))
             .flatten();
         if unmatched && let Some(turn) = turn {
-            self.started_unmatched(now, session, turn, event, out);
+            self.started_unmatched(now, turn, event, out);
         }
         if let Some(id) = assistant {
             self.tools_named(now, id, event, out);
@@ -107,7 +94,6 @@ impl Writing {
                         job.turn = turn;
                     }
                     job.started(out);
-                    self.opened(id);
                 }
                 Thought::Text { text, .. } => job.text(text, out),
                 Thought::ToolStarted { .. } => job.tool_started(),
@@ -160,69 +146,33 @@ impl Writing {
         }
     }
 
-    /// 支线开过轮了：以后不用了不删，等它封存。
-    fn opened(&mut self, id: u64) {
-        let Some(Place::Lane(Some(lane))) = self
-            .jobs
-            .iter()
-            .find(|job| job.id == id)
-            .map(|job| job.place.clone())
-        else {
-            return;
-        };
-        for kept in &mut self.lanes {
-            if kept.session == lane {
-                kept.opened = true;
-            }
-        }
-    }
-
-    /// `Turns` 认不上的 `turn.started`：照开轮回应的 `events` 认；有请求没回的先压着；都不是的主线上是外来的轮。
-    fn started_unmatched(
-        &mut self,
-        now: u64,
-        session: &str,
-        turn: u64,
-        event: &Value,
-        out: &mut Vec<Do>,
-    ) {
+    /// `Turns` 认不上的 `turn.started`：照开轮回应的 `events` 认；有请求没回的先压着；都不是的是外来的轮。
+    fn started_unmatched(&mut self, now: u64, turn: u64, event: &Value, out: &mut Vec<Do>) {
         let trigger = event["body"]["trigger"].as_u64();
-        if self.claim(now, session, turn, trigger, out) {
+        if self.claim(now, turn, trigger, out) {
             return;
         }
-        if self.waiting_answer(session) {
+        if self.waiting_answer() {
             self.parked.push(Park {
-                session: session.to_string(),
                 turn,
                 trigger,
                 events: Vec::new(),
             });
             return;
         }
-        self.foreign(now, session, turn, trigger);
+        self.foreign(now, turn, trigger);
     }
 
-    /// 这条线上有开轮的请求还没回（回了才认得出压着的是不是它的）。
-    fn waiting_answer(&self, session: &str) -> bool {
-        let main = self.main.as_deref();
-        self.jobs.iter().any(|job| {
-            job.write == Write::Responding && job.session(main).as_deref() == Some(session)
-        })
+    /// 有开轮的请求还没回（回了才认得出压着的是不是它的）。
+    fn waiting_answer(&self) -> bool {
+        self.jobs.iter().any(|job| job.write == Write::Responding)
     }
 
-    /// `turn` 的 `seq` 或者 `trigger` 在这条线上某件还没认上轮的活的开轮回应里：认给它（`Turns::adopt`），交回认上了没有。
-    fn claim(
-        &mut self,
-        now: u64,
-        session: &str,
-        turn: u64,
-        trigger: Option<u64>,
-        out: &mut Vec<Do>,
-    ) -> bool {
-        let main = self.main.clone();
+    /// `turn` 的 `seq` 或者 `trigger` 在某件还没认上轮的活的开轮回应里：认给它（`Turns::adopt`），交回认上了没有。
+    fn claim(&mut self, now: u64, turn: u64, trigger: Option<u64>, out: &mut Vec<Do>) -> bool {
         let Some(job) = self.jobs.iter_mut().find(|job| {
             job.turn.is_none()
-                && job.session(main.as_deref()).as_deref() == Some(session)
+                && job.on_main()
                 && (job.answer.contains(&turn) || trigger.is_some_and(|t| job.answer.contains(&t)))
         }) else {
             return false;
@@ -231,50 +181,37 @@ impl Writing {
         job.turn = Some(turn);
         job.last_event = now;
         job.started(out);
-        if let Some(turns) = self.turns.get_mut(session) {
-            turns.adopt(turn, id);
-        }
-        self.opened(id);
+        self.turns.adopt(turn, id);
         true
     }
 
-    /// 主线上认不上的一轮：外来的轮（支线上的不会有，丢掉）。
-    fn foreign(&mut self, now: u64, session: &str, turn: u64, trigger: Option<u64>) {
-        if self.main.as_deref() != Some(session) {
-            return;
-        }
+    /// 认不上的一轮：外来的轮。
+    fn foreign(&mut self, now: u64, turn: u64, trigger: Option<u64>) {
         self.next += 1;
         let id = self.next;
-        if let Some(turns) = self.turns.get_mut(session) {
-            turns.adopt(turn, id);
-        }
+        self.turns.adopt(turn, id);
         // 人发话开的才算「主人」（施工 LV-51）；子代理的回报、定时这类照普通的文字。
         let typed = trigger.is_some_and(|trigger| self.typed.contains(&trigger));
         self.jobs.push(Job::foreign(id, now, turn, typed));
     }
 
-    /// 开轮的回应到了：这条线上压着的照回应认，认不上的、这条线上也没有别的请求在等的算外来的；认定了的把压着的事件照先后
-    /// 补交。
-    pub(super) fn settle_parked(&mut self, now: u64, session: &str, out: &mut Vec<Do>) {
-        let parked: Vec<Park> = self
-            .parked
-            .iter()
-            .filter(|park| park.session == session)
-            .cloned()
-            .collect();
-        for park in parked {
-            let decided = self.claim(now, session, park.turn, park.trigger, out)
-                || (!self.waiting_answer(session) && {
-                    self.foreign(now, session, park.turn, park.trigger);
+    /// 开轮的回应到了：压着的照回应认，认不上的、也没有别的请求在等的算外来的；认定了的把压着的事件照先后补交。
+    pub(super) fn settle_parked(&mut self, now: u64, out: &mut Vec<Do>) {
+        let Some(main) = self.main.clone() else {
+            return;
+        };
+        for park in self.parked.clone() {
+            let decided = self.claim(now, park.turn, park.trigger, out)
+                || (!self.waiting_answer() && {
+                    self.foreign(now, park.turn, park.trigger);
                     true
                 });
             if !decided {
                 continue;
             }
-            self.parked
-                .retain(|kept| !(kept.session == park.session && kept.turn == park.turn));
+            self.parked.retain(|kept| kept.turn != park.turn);
             for event in park.events {
-                self.feed(now, session, &event, out);
+                self.feed(now, &main, &event, out);
             }
         }
     }

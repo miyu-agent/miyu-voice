@@ -1,13 +1,12 @@
-//! 施工 LV-43：接上核心以后的几条线。打断只打还在跑的那件活自己那条线（施工单「打断」那张表每一行一条：调了哪个会话的
-//! `session.interrupt`、没调哪个）；支线开轮被拒、订阅不上、`session_sealed` 收干净（退订、删支线、重来、最后推 `dropped`）；
-//! 支线说出口的话记回主线（`events.append` 的 `venue.delivered`）；主线忙时分叉。
+//! 施工 LV-43（LV-60 起只有主线）：接上核心以后的主线。打断只在那件活自己那一轮还在跑时打（施工单「打断」那张表每一行一条：
+//! 调没调 `session.interrupt`）；开轮被拒重来、最后推 `dropped`；几条文字一个接一个在主线上开轮，不调别的会话。
 
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use voice_floor::Reason;
 
-use super::{calls, line, post, push, rig, start};
+use super::{calls, post, push, rig, start};
 use crate::host::desk::{Desk, Shared, Work};
 use crate::host::writing::{Class, In};
 
@@ -99,10 +98,10 @@ fn interrupting_a_finished_main_unit_does_not_stop_the_next_one_being_written() 
     );
 }
 
-/// 说够了（收住）、让出场以后跑太久（钟）、让它停、换场景：各打谁、不打谁。
+/// 说够了（收住）、让出场以后跑太久（钟）、让它停、换场景：主线上那一轮还在跑才打，等着的、主线空着的不打。
 #[test]
-fn each_kind_of_stop_interrupts_only_the_lines_still_running() {
-    // 收住：这一件还在跑（没让出场）→ 打它那条线。
+fn each_kind_of_stop_interrupts_the_main_line_only_while_it_runs() {
+    // 收住：这一件还在跑（没让出场）→ 打主线。
     let (core, client, _) = rig();
     let (mut desk, shared, _) = super::desk(&client);
     desk.handle(Work::Open);
@@ -114,34 +113,41 @@ fn each_kind_of_stop_interrupts_only_the_lines_still_running() {
     desk.handle(Work::Over {
         round: 1,
         cut: true,
-        played: Vec::new(),
     });
     assert_eq!(interrupted(&core), [json!("s1")]);
 
-    // 让它停：主线、支线在写的都打；分叉还没成的不打（成了以后删）。
+    // 让它停：主线在写的打一次；等着主线的不打。
     let (core, client, _) = rig();
     let (mut desk, shared, _) = super::desk(&client);
     desk.handle(Work::Open);
     post(&mut desk, &shared, 40, Class::Plain);
     post(&mut desk, &shared, 41, Class::Plain);
-    push(&mut desk, &shared, "lane1", started(1001, &[41]));
     let todos = shared.input(crate::host::desk::now_ms(), In::Hush);
     for todo in todos {
         desk.handle(Work::Core(todo));
     }
-    assert_eq!(interrupted(&core), [json!("s1"), json!("lane1")]);
+    assert_eq!(interrupted(&core), [json!("s1")]);
 
-    // 换场景：旧的主线、旧的支线。
+    // 让它停的时候主线空着：不调（LV-36 决定第 5 条）。
+    let (core, client, _) = rig();
+    let (mut desk, shared, _) = super::desk(&client);
+    desk.handle(Work::Open);
+    let todos = shared.input(crate::host::desk::now_ms(), In::Hush);
+    for todo in todos {
+        desk.handle(Work::Core(todo));
+    }
+    assert!(interrupted(&core).is_empty());
+
+    // 换场景：旧的主线。
     let (core, client, _) = rig();
     let (mut desk, shared, _) = super::desk(&client);
     desk.handle(Work::Open);
     post(&mut desk, &shared, 40, Class::Plain);
     post(&mut desk, &shared, 41, Class::Plain);
-    push(&mut desk, &shared, "lane1", started(1001, &[41]));
     desk.handle(Work::Open);
-    assert_eq!(interrupted(&core), [json!("s1"), json!("lane1")]);
+    assert_eq!(interrupted(&core), [json!("s1")]);
 
-    // 钟：只打太久没动静的那一件（主线），支线上刚有过动静的不打。
+    // 钟：只打太久没动静的那一件（主线）。
     let (core, client, _) = rig();
     let (mut desk, shared, _) = super::desk(&client);
     desk.handle(Work::Open);
@@ -154,137 +160,82 @@ fn each_kind_of_stop_interrupts_only_the_lines_still_running() {
     assert_eq!(interrupted(&core), [json!("s1")]);
 }
 
-/// 主线忙：第二条分叉支线（分叉点以前的直接用主线序号）；支线说出口的话记回主线，`msg` 是字符串，带 `turn`、`to`。
+/// 施工 LV-60 验收 1：三条文字接连交来，主线上一个接一个开轮（第二条在第一条那一轮结束以后才开，不等它播完），每一轮都带
+/// 「只回这几条」；不分叉、不订阅别的会话、不删会话、不往主线记别的线说的话。
 #[test]
-fn a_lane_answers_and_what_it_said_goes_back_to_the_main_line() {
+fn texts_take_the_main_line_one_after_another_and_no_other_session_is_used() {
     let (core, client, _) = rig();
     let (mut desk, shared, _) = super::desk(&client);
     desk.handle(Work::Open);
-    post(&mut desk, &shared, 40, Class::Plain);
-    post(&mut desk, &shared, 41, Class::Plain);
-    assert_eq!(
-        params(&core, "session.fork"),
-        [json!({"session": "s1", "seal_after": 1})]
-    );
-    assert_eq!(
-        params(&core, "subscribe").last().cloned(),
-        Some(json!({"session": "lane1", "stream": "events", "after": 1000}))
-    );
-    let responds = params(&core, "session.respond");
-    assert_eq!(responds[1]["session"], "lane1");
-    assert_eq!(responds[1]["to"], json!([41]));
-    push(&mut desk, &shared, "lane1", started(1001, &[41]));
-    say(&mut desk, &shared, "lane1", 1001, "你好。再见");
-    push(&mut desk, &shared, "lane1", ended(1001));
-    desk.handle(Work::Start(start(1, Reason::Plain, &["T41"])));
-    desk.handle(Work::Over {
-        round: 1,
-        cut: false,
-        played: vec!["你好。".to_string(), "再见".to_string()],
-    });
-    let appended = params(&core, "events.append");
-    assert_eq!(appended.len(), 1);
-    let body = &appended[0]["body"];
-    assert_eq!(appended[0]["session"], "s1");
-    assert_eq!(appended[0]["kind"], "venue.delivered");
-    assert_eq!(
-        (&body["line"], &body["turn"], &body["to"], &body["text"]),
-        (
-            &json!("lane1"),
-            &json!(1001),
-            &json!(["live:u41"]),
-            &json!("你好。再见")
-        )
-    );
-    assert!(body["msg"].is_string());
-    // 支线封存：退订，不删（开过轮的核心会封存它）。
-    push(
-        &mut desk,
-        &shared,
-        "lane1",
-        json!({"kind": "session.sealed", "seq": 1100, "body": {}}),
-    );
-    assert_eq!(
-        params(&core, "unsubscribe").last().unwrap()["session"],
-        "lane1"
-    );
-    assert!(params(&core, "session.delete").is_empty());
+    for seq in 40..=42 {
+        post(&mut desk, &shared, seq, Class::Plain);
+    }
+    let to = |core: &miyu_ext::FakeCore| -> Vec<Value> {
+        params(core, "session.respond")
+            .into_iter()
+            .map(|params| params["to"].clone())
+            .collect()
+    };
+    assert_eq!(to(&core), [json!([40])]);
+    assert_eq!(shared.writing.lock().unwrap().writing(), 1);
+    push(&mut desk, &shared, "s1", started(50, &[40]));
+    say(&mut desk, &shared, "s1", 50, "第一条。");
+    assert_eq!(to(&core), [json!([40])], "那一轮没结束：等");
+    push(&mut desk, &shared, "s1", ended(50));
+    assert_eq!(to(&core), [json!([40]), json!([41])]);
+    push(&mut desk, &shared, "s1", started(51, &[41]));
+    say(&mut desk, &shared, "s1", 51, "第二条。");
+    push(&mut desk, &shared, "s1", ended(51));
+    assert_eq!(to(&core), [json!([40]), json!([41]), json!([42])]);
+    for (seq, params) in (40..=42).zip(params(&core, "session.respond")) {
+        assert_eq!(params["session"], "s1");
+        assert_eq!(
+            params["facts"][0]["kind"],
+            crate::host::words::ANOTHER_LINE_KIND
+        );
+        assert!(
+            params["facts"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("m{seq}")),
+            "{params}"
+        );
+    }
+    for (method, params) in calls(&core) {
+        assert!(
+            !matches!(
+                method.as_str(),
+                "session.fork" | "session.delete" | "events.append"
+            ),
+            "{method} {params}"
+        );
+        if method == "subscribe" {
+            assert_eq!(params["session"], "s1");
+        }
+    }
 }
 
-/// 支线开轮被拒（`session_sealed`）、订阅不上：退订（订阅过的）、删掉、再分叉；次数用完了撤掉、推 `dropped`，不留占位。
+/// 开轮一直被拒：重来三次，最后撤掉、推 `dropped`（`failed`），主线放出来。
 #[test]
-fn a_lane_that_cannot_be_used_is_cleaned_up_and_finally_dropped() {
+fn a_respond_that_keeps_failing_is_retried_and_finally_dropped() {
     let (core, client, _) = rig();
     let (mut desk, shared, _) = super::desk(&client);
     let got = dropped(&shared);
     desk.handle(Work::Open);
-    core.answer("session.respond", |params| {
-        if params["session"] == "s1" {
-            Ok(json!({"events": [99]}))
-        } else {
-            Err(json!({"code": -32010, "message": "sealed", "data": {"reason": "session_sealed"}}))
-        }
+    core.answer("session.respond", |_| {
+        Err(json!({"code": -32010, "message": "no", "data": {"reason": "busy"}}))
     });
     post(&mut desk, &shared, 40, Class::Plain);
-    post(&mut desk, &shared, 41, Class::Plain);
-    assert_eq!(params(&core, "session.fork").len(), 4, "一次加三次重来");
-    let deleted: Vec<Value> = params(&core, "session.delete")
-        .into_iter()
-        .map(|params| params["session"].clone())
-        .collect();
-    assert_eq!(
-        deleted,
-        [
-            json!("lane1"),
-            json!("lane2"),
-            json!("lane3"),
-            json!("lane4")
-        ]
-    );
-    assert_eq!(params(&core, "unsubscribe").len(), 4);
+    assert_eq!(params(&core, "session.respond").len(), 4, "一次加三次重来");
     assert_eq!(
         got.lock()
             .unwrap()
             .iter()
             .map(|event| (event["seq"].clone(), event["why"].clone()))
             .collect::<Vec<_>>(),
-        [(json!(41), json!("failed"))]
+        [(json!(40), json!("failed"))]
     );
-    assert_eq!(
-        shared.writing.lock().unwrap().writing(),
-        1,
-        "只剩主线那一条"
-    );
-    let _ = line;
-}
-
-/// 订阅不上的支线：不用退订，删掉、再分叉。
-#[test]
-fn a_lane_that_cannot_be_subscribed_is_deleted() {
-    let (core, client, _) = rig();
-    let (mut desk, shared, _) = super::desk(&client);
-    desk.handle(Work::Open);
-    let first = Arc::new(Mutex::new(true));
-    core.answer("subscribe", move |params| {
-        let mut first = first.lock().unwrap();
-        if params["session"] == "lane1" && *first {
-            *first = false;
-            Err(json!({"code": -32010, "message": "no", "data": {"reason": "session_not_found"}}))
-        } else {
-            Ok(json!({"persona": "teacher"}))
-        }
-    });
-    post(&mut desk, &shared, 40, Class::Plain);
-    post(&mut desk, &shared, 41, Class::Plain);
-    assert_eq!(params(&core, "session.delete")[0]["session"], "lane1");
-    assert!(
-        !params(&core, "unsubscribe")
-            .iter()
-            .any(|params| params["session"] == "lane1"),
-        "没订阅上的不退订"
-    );
-    let responds = params(&core, "session.respond");
-    assert_eq!(responds.last().unwrap()["session"], "lane2");
+    assert_eq!(shared.writing.lock().unwrap().writing(), 0);
 }
 
 /// 施工 LV-47 乙：有人口头让它停，头脑交来 `Hushed`：照「让它停」收拾在写的回答（还在跑的线打断），之后 30 秒里不付费的文字
@@ -303,9 +254,6 @@ fn a_spoken_hush_stops_the_writing_like_the_hotkey() {
         crate::host::writing::Text {
             seq: 41,
             class: Class::Plain,
-            content: "加油".to_string(),
-            name: "观众".to_string(),
-            external: None,
             msg: None,
         },
     );

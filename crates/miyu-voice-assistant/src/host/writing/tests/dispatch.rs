@@ -1,5 +1,5 @@
-//! 分派（J1～J6、J10～J14、J16）：主线空着用主线、忙着分叉、都占着等；场控开的轮先、能多用一条支线；`busy`；开轮失败重来、
-//! 超过次数撤掉；还没让出场的太久没动静收住。
+//! 分派（J1～J6、J10～J14、J16）：主线空着用主线（忙着等、场控开的先，在 `one_line.rs`）；`busy`；开轮失败重来、超过次数撤掉；
+//! 还没让出场的太久没动静收住。
 
 use voice_engine::Thought;
 use voice_floor::Reason;
@@ -25,31 +25,6 @@ fn a_text_on_an_idle_main_line_is_answered_on_the_main_line() {
         }]
     );
     assert!(writing.main_busy());
-}
-
-#[test]
-fn a_text_while_the_main_line_is_busy_forks_a_lane_and_the_fifth_waits() {
-    let mut writing = writing();
-    post(&mut writing, 0, 10, Class::Plain);
-    for (seq, job) in [(11, 2), (12, 3), (13, 4)] {
-        let out = post(&mut writing, 0, seq, Class::Named);
-        assert_eq!(out, [Do::Fork { job }]);
-    }
-    let out = post(&mut writing, 0, 14, Class::Plain);
-    assert!(out.is_empty(), "主线和三条支线都占着：等着 {out:?}");
-    assert_eq!(writing.lanes_writing(), 3);
-    // 主线这一轮结束：放出来，等着的那一件在主线上开轮。
-    writing.handle(
-        1,
-        In::Responded {
-            job: 1,
-            ok: true,
-            events: Vec::new(),
-        },
-    );
-    event(&mut writing, 2, MAIN, started(20, &[10]));
-    let out = event(&mut writing, 3, MAIN, ended(20));
-    assert_eq!(respond(&out), Some((5, MAIN.to_string(), vec![14])));
 }
 
 #[test]
@@ -96,39 +71,6 @@ fn a_unit_whose_round_was_parked_still_counts_toward_busy() {
     post(&mut writing, 6, 3, Class::Plain);
     assert_eq!(writing.unfinished(), 3);
     assert_eq!(writing.text(7, text(4, Class::Plain)), Err(Refused::Busy));
-}
-
-#[test]
-fn a_floor_round_goes_before_waiting_texts_and_may_use_a_fourth_lane() {
-    let mut writing = writing();
-    for seq in 10..=14 {
-        post(&mut writing, 0, seq, Class::Plain);
-    }
-    assert_eq!(writing.lanes_writing(), 3);
-    let out = writing.handle(
-        1,
-        In::Start {
-            round: 1,
-            reason: Reason::Addressed,
-            lines: vec!["L1".to_string()],
-            seqs: vec![30],
-            direct: true,
-        },
-    );
-    // 场控开的那一件（第 6 件）分叉第四条支线；等着的文字（第 5 件）照旧等。
-    assert_eq!(out, [Do::Fork { job: 6 }]);
-    assert_eq!(writing.lanes_writing(), 4);
-    let out = writing.handle(
-        2,
-        In::Start {
-            round: 2,
-            reason: Reason::Silence,
-            lines: Vec::new(),
-            seqs: Vec::new(),
-            direct: false,
-        },
-    );
-    assert!(out.is_empty(), "第五条支线不给：{out:?}");
 }
 
 #[test]

@@ -1,12 +1,11 @@
 //! 认轮（施工 LV-43，探针第 4 条）：只带事实的一轮照开轮回应的 `events` 认（推送先到的先压着）；别人开的一轮（也只有
-//! `trigger`）认成外来的；宿主的事实并进别人那一轮、之后接着开的一轮照 `trigger` 认回宿主。另有：朗读工具不算让出场、迟到的
-//! 分叉成了删支线、没开过轮的支线删掉。
+//! `trigger`）认成外来的；宿主的事实并进别人那一轮、之后接着开的一轮照 `trigger` 认回宿主。另有：朗读工具不算让出场。
 
 use serde_json::json;
 use voice_engine::{Clip, Thought};
 use voice_floor::Reason;
 
-use super::{MAIN, ended, event, post, say, started, started_by, tool, typed, writing};
+use super::{MAIN, event, post, say, started, started_by, typed, writing};
 use crate::host::writing::{Class, Do, In, Writing};
 
 /// 场控开了一轮补谢（只带事实），第 1 件，在主线上开轮了、回应还没到。
@@ -91,7 +90,7 @@ fn facts_joined_into_someone_elses_turn_are_claimed_when_the_core_continues_with
     // 别人那一轮先开了（这时宿主没有在等的回应：当场认成外来的）。
     event(&mut writing, 0, MAIN, started_by(22, 21));
     assert!(writing.main_busy());
-    // 主线忙：场控开的补谢分叉支线；这里假装它开在主线上的情形由 `a_facts_only_…` 管，换成直接认回应。
+    // 主线忙：场控开的补谢等着；它开在主线上以后的情形由 `a_facts_only_…` 管，这里换一个直接认回应。
     let mut writing = thanks();
     writing.handle(
         1,
@@ -205,93 +204,4 @@ fn the_say_tool_does_not_yield_and_its_voice_stays_in_the_same_unit() {
                                                {"type": "tool_call", "name": "history", "call_id": "c3", "args": "{}"}]}}),
     ));
     assert_eq!(out, [Do::Think(Thought::Ended { round: 5 })]);
-}
-
-#[test]
-fn a_fork_that_comes_back_after_its_job_is_gone_is_deleted() {
-    let mut writing = writing();
-    post(&mut writing, 0, 10, Class::Plain);
-    assert_eq!(
-        post(&mut writing, 1, 11, Class::Plain),
-        [Do::Fork { job: 2 }]
-    );
-    writing.handle(2, In::Hush);
-    let out = writing.handle(
-        3,
-        In::Forked {
-            job: 2,
-            lane: "lane9".to_string(),
-            upto: 5,
-        },
-    );
-    assert_eq!(
-        out,
-        [Do::Delete {
-            session: "lane9".to_string()
-        }]
-    );
-}
-
-#[test]
-fn a_lane_that_never_opened_is_deleted_when_dropped_but_an_opened_one_waits_for_its_seal() {
-    // 让它停时：开过轮的只退订（等它封存），没开过轮的退订以后删掉。
-    let mut writing = writing();
-    post(&mut writing, 0, 10, Class::Plain);
-    post(&mut writing, 1, 11, Class::Plain);
-    post(&mut writing, 1, 12, Class::Plain);
-    super::open_lane(&mut writing, 2, 2, "opened", 20, 100);
-    writing.handle(
-        3,
-        In::Responded {
-            job: 2,
-            ok: true,
-            events: Vec::new(),
-        },
-    );
-    event(&mut writing, 4, "opened", started(30, &[11]));
-    writing.handle(
-        5,
-        In::Forked {
-            job: 3,
-            lane: "fresh".to_string(),
-            upto: 20,
-        },
-    );
-    let out = writing.handle(6, In::Hush);
-    assert!(out.contains(&Do::Unsubscribe {
-        session: "opened".to_string()
-    }));
-    assert!(
-        !out.contains(&Do::Delete {
-            session: "opened".to_string()
-        }),
-        "{out:?}"
-    );
-    assert!(out.contains(&Do::Unsubscribe {
-        session: "fresh".to_string()
-    }));
-    assert!(
-        out.contains(&Do::Delete {
-            session: "fresh".to_string()
-        }),
-        "{out:?}"
-    );
-    // 打断的只有在跑的那两条线（主线、开过轮的支线）。
-    let interrupts: Vec<&Do> = out
-        .iter()
-        .filter(|todo| matches!(todo, Do::Interrupt { .. }))
-        .collect();
-    assert_eq!(
-        interrupts,
-        [
-            &Do::Interrupt {
-                session: MAIN.to_string()
-            },
-            &Do::Interrupt {
-                session: "opened".to_string()
-            }
-        ]
-    );
-    assert!(event(&mut writing, 7, MAIN, ended(20)).is_empty());
-    let _ = tool;
 }
