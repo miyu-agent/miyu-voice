@@ -1,4 +1,4 @@
-use super::{sentences, to_speech};
+use super::{only_links, sentences, to_speech};
 
 #[test]
 fn code_blocks_and_tables_are_named_not_read() {
@@ -165,4 +165,43 @@ fn emphasis_inside_a_bare_url_does_not_cut_it() {
         to_speech("见 https://e.com/_a_ 和 https://f.com/x/__b__ 的说明。"),
         "见 e.com 和 f.com 的说明。"
     );
+}
+
+/// 施工 LV-63：只有链接的一段（一句一句念时整句不念）。加粗的一行链接、列表项的链接、一行两个链接、裸网址的一行、
+/// `[1]: 网址` 的定义算；句子里夹着链接的、链接后面跟着说明文字的、空的不算。中文、英文各有。
+#[test]
+fn only_links_tells_link_lines_from_sentences() {
+    for text in [
+        "**[某某官网](https://example.com/zh)**",
+        "- [使用文档](https://example.com/docs)",
+        "[甲站](https://example.com/a)、[乙站](https://example.org/b)",
+        "https://example.cn/news/1",
+        "[1]: https://example.com/ref",
+        "**[某某官网](https://example.com)**\n**[另一个](https://example.org)**",
+        "1. [第一篇](https://example.com/1)",
+        "> [引用的链接](https://example.com/q)",
+        "<https://example.com/auto>",
+        "**[Official site](https://example.com/en)**",
+        "* [Docs](https://docs.example.com)",
+        "[one](https://a.example), [two](https://b.example)",
+        "https://www.example.com/path?q=1",
+        "[2]: https://example.com/second \"Title\"",
+    ] {
+        assert!(only_links(text), "{text}");
+    }
+    for text in [
+        "去[官网](https://example.com)看看。",
+        "[官网](https://example.com) 介绍了新版本",
+        "来源：[甲站](https://example.com/a)",
+        "一句话。\n**[某某官网](https://example.com)**",
+        "See [the docs](https://docs.example.com) for details.",
+        "[Docs](https://docs.example.com) explains the API",
+        "",
+        "   \n\n",
+        "---",
+        "好的。",
+        "[^1]",
+    ] {
+        assert!(!only_links(text), "{text:?}");
+    }
 }

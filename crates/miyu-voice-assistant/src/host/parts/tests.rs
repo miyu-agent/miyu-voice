@@ -105,3 +105,5 @@ fn stars_and_emoji_are_cleaned_before_synthesis() {
     assert!(!plane.contains('✈'), "{plane}");
     assert_eq!(speakable("🐸✈️"), None);
 }
+
+mod links;

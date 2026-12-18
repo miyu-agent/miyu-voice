@@ -5,6 +5,7 @@ mod claim;
 mod dispatch;
 mod foreign;
 mod interleave;
+mod links;
 mod one_line;
 mod outside;
 mod over;

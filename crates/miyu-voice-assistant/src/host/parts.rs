@@ -141,9 +141,13 @@ impl Mouth for SpeakerMouth {
     }
 }
 
-/// 「念得出来」的转换：`voice_common::speakable`，转完是空的没有可念的。
+/// 「念得出来」的转换：`voice_common::speakable`，转完是空的没有可念的。对话引擎一句一句交来，只有链接的一句（施工 LV-63，
+/// `voice_common::speakable::only_links`：回答末尾另起几行列的来源）也没有可念的，同括号里的旁白一样不合成、不上字幕。
 #[must_use]
 pub fn speakable(text: &str) -> Option<String> {
+    if voice_common::speakable::only_links(text) {
+        return None;
+    }
     let speech = voice_common::speakable::to_speech(text);
     (!speech.trim().is_empty()).then_some(speech)
 }

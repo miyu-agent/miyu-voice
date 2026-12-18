@@ -172,6 +172,21 @@ fn is_pure(line: &str) -> bool {
     residual(line).chars().all(|c| c.is_ascii_digit())
 }
 
+/// 每一个不空的行都只有链接（施工 LV-63）：带链接、网址或者链接定义，并且 [`is_pure`]；空行、分隔线跳过，一行都没有的不算。
+pub(super) fn only_links(text: &str) -> bool {
+    let mut any = false;
+    for line in text.split('\n') {
+        if line.trim().is_empty() || is_rule(line) {
+            continue;
+        }
+        if is_fence(line) || !has_link(line) || !is_pure(line) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 /// 「参考链接」「来源：」「## Sources」这种小标题（不带链接的那几个字整个就是它）。
 fn is_label(line: &str) -> bool {
     let words: String = residual(line)

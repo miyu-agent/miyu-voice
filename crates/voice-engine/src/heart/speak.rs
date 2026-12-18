@@ -155,6 +155,12 @@ impl Heart {
     fn sentences(&mut self, round: u64, sentences: Vec<String>) {
         let mut unsaid = Vec::new();
         for text in sentences {
+            // 原文就念不出来的（只有链接的一句，施工 LV-63）先认出来：不然链接的「(网址)」会被当成括号旁白去掉，剩下链接的字。
+            if (self.speakable)(&text).is_none() {
+                let chars = text.chars().count();
+                self.log.record(&Entry::Unspeakable { round, chars });
+                continue;
+            }
             // 括号里的旁白不念（施工 LV-21）：先去括号，再过「念得出来」和禁词；去掉以后没有要念的字了，整句不交出去。
             let text = match aside::strip(&text) {
                 None => text,
