@@ -20,23 +20,34 @@ pub(super) struct Waiting {
 
 impl Heart {
     /// 片段来了：先记下，交给认字。等着的到了上限，丢最旧的那一段并记一笔。
+    ///
+    /// 整段是数字静音的（每个样本都不超过 `voice_common::audio::SILENT_PEAK`：麦克风被静音、门关着时交的零）不交给认字，
+    /// 当成认出来是空字，照先后和别的片段一起交出去（施工 LV-59）：里面不可能有话，识别那一头也会拒（`silent_audio`）。
     pub(super) fn piece(&mut self, piece: Piece) {
         self.next_piece += 1;
         let seq = self.next_piece;
+        let silent = voice_common::audio::silent(&piece.audio);
         let waiting = Waiting {
             seq,
             start: piece.start,
             end: piece.end,
             speaker: label(piece.speaker.as_ref()),
             confidence: piece.confidence,
-            result: None,
+            result: silent.then(|| {
+                Ok(Transcript {
+                    text: String::new(),
+                    clear: true,
+                })
+            }),
         };
         let dropped = push_capped(&mut self.pieces, waiting, self.config.pieces_max);
         self.lost(Lost::Piece, dropped);
-        self.jobs.push(Job::Recognize {
-            piece: seq,
-            audio: piece.audio,
-        });
+        if !silent {
+            self.jobs.push(Job::Recognize {
+                piece: seq,
+                audio: piece.audio,
+            });
+        }
         // 丢掉的是最前面的：后面认完了的可能可以交了。
         self.release_pieces();
     }

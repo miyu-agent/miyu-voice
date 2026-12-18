@@ -139,3 +139,5 @@ fn speaking_follows_the_engines_saying_and_said() {
     assert!(!service.switches.speaking.load(Ordering::SeqCst));
     core.close().unwrap();
 }
+
+mod quiet;

@@ -7,6 +7,7 @@ mod capped;
 mod hush;
 mod listen;
 mod real;
+mod silent;
 mod speak;
 pub(crate) mod stage;
 mod stopped;

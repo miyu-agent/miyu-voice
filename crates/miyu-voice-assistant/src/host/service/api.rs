@@ -100,6 +100,19 @@ impl Service {
         *lock(&self.shared.session) = Some(session.to_string());
     }
 
+    /// 只给测试用：当成别的包交来了场景（会话 `session`，场所 `live:test`），`None` 是回到自己的会话（不连核心、不起引擎）。
+    #[doc(hidden)]
+    pub fn pretend_scene(&self, session: Option<&str>) {
+        *lock(&self.shared.scene) = session.map(|session| crate::host::desk::Scene {
+            venue: "live:test".to_string(),
+            session: session.to_string(),
+            owner: "live:owner".to_string(),
+            notify: None,
+            from: None,
+            banned: 0,
+        });
+    }
+
     /// 引擎起来了没有。
     #[must_use]
     pub fn running(&self) -> bool {

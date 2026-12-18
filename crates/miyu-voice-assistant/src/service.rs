@@ -13,6 +13,9 @@
 //! 自己也会结束：叫醒了一直没开口、她答完 30 秒没再说，或者她调了 `end_conversation`（[`crate::finish`]），弹一条「对话结束」，
 //! 不响（[`crate::cues`]）。
 //!
+//! 场景里（例如直播）不弹任何通知、不响任何提示音（施工 LV-59，项目主人定）：通知器前面装一道闸（[`Notifier::quiet_when`]），
+//! 每次弹以前问宿主在不在场景里；提示音照 [`crate::cues::sound`] 的同一个判断。出错的照旧写一行后台日志。
+//!
 //! 配置改了当场生效（施工 VO-44）：唤醒词、门槛下一帧照新的重建（[`crate::ears`]），换了麦克风关了重开；换了人格、预设的，这一场
 //! 对话完了另开一个语音会话（[`crate::choice`]）。
 
@@ -180,6 +183,11 @@ impl Service {
     /// `cache` 是这个包的缓存目录，`state` 是状态目录。
     #[must_use]
     pub fn new(cache: PathBuf, state: Option<PathBuf>) -> Arc<Service> {
+        Service::with_notifier(cache, state, Notifier::start())
+    }
+
+    /// 同 [`Service::new`]，通知交给 `notifier`（测试交一个不往桌面上弹的）。场景里不弹的闸在这里装上。
+    fn with_notifier(cache: PathBuf, state: Option<PathBuf>, notifier: Notifier) -> Arc<Service> {
         let switches = Switches::default();
         switches.full_duplex.store(true, Ordering::SeqCst);
         // 助手放的声音（提示音、她念的话）都让回声消除旁听（施工 VO-20）。
@@ -201,12 +209,14 @@ impl Service {
                 own_methods: false,
             },
         );
+        let scene = Arc::clone(&host);
+        let notifier = notifier.quiet_when(move || scene.in_scene());
         Arc::new(Service {
             cache,
             state,
             switches,
             speaker,
-            notifier: Arc::new(Notifier::start()),
+            notifier: Arc::new(notifier),
             settings: Mutex::new(Settings::from_config(&Map::new())),
             host,
             window: Mutex::new(Window::default()),
@@ -380,7 +390,7 @@ impl Service {
         if on && !now {
             switches.wake.store(true, Ordering::SeqCst);
             switches.open.store(true, Ordering::SeqCst);
-            woken(core, &self.speaker);
+            self.woken(core);
             let _ = self.host.control(Control::Address(true));
             self.notifier.show(Notice::ConversationOn);
         } else if !on && now {
@@ -396,10 +406,22 @@ impl Service {
                 let _ = self.host.hush();
             }
             let _ = self.host.control(Control::Address(false));
-            cues::play(&self.speaker, Moment::Ended);
+            self.cue(Moment::Ended);
             self.notifier.show(Notice::ConversationOff);
         }
         Ok(json!({"listening": on}))
+    }
+
+    /// 叫醒了（唤醒词、`miyu listen` 开了对话）：响一声，识别先加载模型。
+    pub(crate) fn woken(&self, core: &Core) {
+        let core = core.clone();
+        std::thread::spawn(move || warm_up(&core));
+        self.cue(Moment::Woken);
+    }
+
+    /// 响提示音：场景里一声都不响（施工 LV-59）。
+    pub(crate) fn cue(&self, moment: Moment) {
+        cues::play(&self.speaker, moment, self.host.in_scene());
     }
 
     /// 她自己结束对话（`end_conversation`，施工 VO-51）：不打断，这一轮说的照样念完，完了不开追问窗口、「对它说」关掉。不是
@@ -437,13 +459,6 @@ fn warm_up(core: &Core) {
             json!({"name": "stt", "method": "transcribe", "params": {"audio": blob}}),
         );
     }
-}
-
-/// 叫醒了（唤醒词、`miyu listen` 开了对话）：响一声，识别先加载模型。
-pub(crate) fn woken(core: &Core, speaker: &Speaker) {
-    let core = core.clone();
-    std::thread::spawn(move || warm_up(&core));
-    cues::play(speaker, Moment::Woken);
 }
 
 mod frames;

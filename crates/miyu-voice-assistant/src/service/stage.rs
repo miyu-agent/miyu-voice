@@ -1,8 +1,9 @@
 //! 引擎、会话交回来的（施工 LV-55）：引擎的字幕事件开关对话窗口、记她在不在说、弹通知；会话的事件看这一轮出没出错；认字、合成
 //! 出的岔子弹通知。
 //!
-//! 通知照原来的那几种（「在听」在收麦的线程上弹）：认成了什么、她答了什么、没听清、哪一步出错、余额用完。一直在听的时候（设置、
-//! 场景）只弹出错和余额用完：每一句都弹会刷屏。
+//! 通知照原来的那几种（「在听」在收麦的线程上弹）：认成了什么、她答了什么、没听清、哪一步出错、余额用完。一直在听的时候（设置）
+//! 只弹出错和余额用完：每一句都弹会刷屏。场景里（直播）一条都不弹（施工 LV-59，闸在通知器前面，[`crate::notify::Notifier::quiet_when`]），
+//! 出错的照旧写一行后台日志。
 
 use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
@@ -93,6 +94,9 @@ impl Service {
             .1
             .seen(event["kind"].as_str().unwrap_or_default(), &event["body"]);
         if let Some(notice) = failed {
+            if let Notice::Trouble(_, why) | Notice::OutOfCredit(_, why) = &notice {
+                eprintln!("miyu-voice-assistant: model: {why}");
+            }
             self.notifier.show(notice);
         }
     }

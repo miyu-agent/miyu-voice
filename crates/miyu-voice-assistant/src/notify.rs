@@ -11,6 +11,9 @@
 //! 头像当图标，Windows、macOS 头像放进通知里的图。没有人格的署 Miyu。
 //!
 //! 测试用：设了 `MIYU_VOICE_TEST_NOTICES`（一个文件）的不弹，一条一行 JSON 记进那个文件（端到端测试不往主人桌面上弹）。
+//!
+//! 什么时候一条都不弹由用它的一方交一道闸（[`Notifier::quiet_when`]，施工 LV-59：语音助手在场景里，例如直播）：每次弹以前问
+//! 一次，闸关着的那一条直接丢掉，不排队、不补弹。
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -168,6 +171,8 @@ pub struct Notifier {
     language: Mutex<String>,
     /// 署谁的名（会话的人格）。
     identity: Mutex<Identity>,
+    /// 这时一条都不弹（施工 LV-59）；没有的一直弹。
+    quiet: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl Notifier {
@@ -204,7 +209,28 @@ impl Notifier {
             queue: Mutex::new(queue),
             language: Mutex::new("en".to_string()),
             identity: Mutex::new(Identity::default()),
+            quiet: None,
         }
+    }
+
+    /// 只给测试用：不起弹通知的线程，交给它的照先后排进交回的那一头（不往桌面上弹）。
+    #[cfg(test)]
+    pub(crate) fn recording() -> (Notifier, mpsc::Receiver<(Notice, String, Identity)>) {
+        let (queue, notices) = mpsc::channel();
+        let notifier = Notifier {
+            queue: Mutex::new(queue),
+            language: Mutex::new("en".to_string()),
+            identity: Mutex::new(Identity::default()),
+            quiet: None,
+        };
+        (notifier, notices)
+    }
+
+    /// 装一道闸：`quiet` 交回真的时候交来的通知一条都不弹（施工 LV-59：场景里）。每次弹以前问一次。
+    #[must_use]
+    pub fn quiet_when(mut self, quiet: impl Fn() -> bool + Send + Sync + 'static) -> Notifier {
+        self.quiet = Some(Box::new(quiet));
+        self
     }
 
     /// 换署名（会话的人格）。
@@ -217,8 +243,11 @@ impl Notifier {
         *self.language.lock().unwrap_or_else(PoisonError::into_inner) = language.to_string();
     }
 
-    /// 弹一条（排在后面，马上回）。
+    /// 弹一条（排在后面，马上回）；闸关着（[`Notifier::quiet_when`]）的丢掉。
     pub fn show(&self, notice: Notice) {
+        if self.quiet.as_ref().is_some_and(|quiet| quiet()) {
+            return;
+        }
         let language = self
             .language
             .lock()

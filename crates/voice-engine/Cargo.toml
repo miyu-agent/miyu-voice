@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 voice-hear = { path = "../voice-hear" }
 voice-floor = { path = "../voice-floor" }
+# 整段是数字静音的片段不交给认字（施工 LV-59）：同识别那一头拒 `silent_audio` 用的同一个门槛。只用默认特性（不开麦、不放音）。
+voice-common.workspace = true
 
 [lints]
 workspace = true

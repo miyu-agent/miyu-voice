@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use voice_engine::Control;
 
-use super::{Service, woken};
+use super::Service;
 use crate::capture;
-use crate::cues::{self, Moment};
+use crate::cues::Moment;
 use crate::ears::{self, Ears, Tuning};
 use crate::listen::{Event, Listener};
 use crate::models::Models;
@@ -74,7 +74,7 @@ impl Gate {
         listener.set_window(open);
         if self.was_open && !open {
             if !switches.silenced.swap(false, Ordering::SeqCst) {
-                cues::play(&service.speaker, Moment::Ended);
+                service.cue(Moment::Ended);
                 service.notifier.show(Notice::ConversationOff);
             }
             let _ = service.host.control(Control::Address(false));
@@ -96,7 +96,7 @@ impl Gate {
                         continue;
                     }
                     if let Some(core) = service.core.get() {
-                        woken(core, &service.speaker);
+                        service.woken(core);
                     }
                     service.notifier.show(Notice::Listening);
                     self.awaiting = Some((Instant::now(), AWAIT));

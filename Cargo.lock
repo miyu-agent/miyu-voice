@@ -2418,6 +2418,7 @@ dependencies = [
 name = "voice-engine"
 version = "0.1.0"
 dependencies = [
+ "voice-common",
  "voice-floor",
  "voice-hear",
 ]

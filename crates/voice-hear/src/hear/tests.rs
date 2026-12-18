@@ -347,3 +347,5 @@ fn at_most_sixteen_people_are_opened_and_the_least_recent_one_goes() {
     assert!(!kept.contains(&Who::Auto(2)), "{kept:?}");
     assert_eq!(kept.len(), config.auto_max);
 }
+
+mod silent;
