@@ -109,7 +109,7 @@ fn command(asked: Command) -> Result<(), String> {
     let home = std::env::var_os("MIYU_HOME")
         .map(PathBuf::from)
         .ok_or("MIYU_HOME is not set; run it as `miyu say`.")?;
-    let mut core = Client::connect(&home, "miyu-say")?;
+    let mut core = Client::connect(&home, "miyu-say", None)?;
     match asked {
         // `main` 连核心以前就印了用法。
         Command::Help => Ok(()),

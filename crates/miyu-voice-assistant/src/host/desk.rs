@@ -58,6 +58,8 @@ pub enum Work {
     Open,
     /// 认识的人改了（施工 LV-55 接核心 KF-1）：核心认常驻事实的，人名那一句当场换掉（`standing.rs`）。
     People,
+    /// 设置里的对话模型改了（施工 LV-65，`standing.rs`）。
+    Model,
     /// 换建会话用的人格、预设（施工 LV-55：语音助手的设置改了），`fresh` 的另开一个新会话、换上（不在场景里时）。
     Choose {
         /// 人格，空的照核心的默认。
@@ -273,6 +275,7 @@ impl Desk {
                 fresh,
             } => self.choose(persona, preset, fresh),
             Work::People => self.people_changed(),
+            Work::Model => self.model_changed(),
             Work::Record { id, line } => self.record(id, &line),
             Work::Start(start) => self.start(start),
             Work::Merge { round, lines } => self.merge(round, &lines),

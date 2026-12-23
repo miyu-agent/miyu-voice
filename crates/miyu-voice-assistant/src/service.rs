@@ -17,7 +17,7 @@
 //! 每次弹以前问宿主在不在场景里；提示音照 [`crate::cues::sound`] 的同一个判断。出错的照旧写一行后台日志。
 //!
 //! 配置改了当场生效（施工 VO-44）：唤醒词、门槛下一帧照新的重建（[`crate::ears`]），换了麦克风关了重开；换了人格、预设的，这一场
-//! 对话完了另开一个语音会话（[`crate::choice`]）。
+//! 对话完了另开一个语音会话（[`crate::choice`]）；换了对话模型的不另开会话，下一次回答就用新的（施工 LV-65）。
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,6 +44,8 @@ use crate::window::Window;
 pub const DEFAULT_WAKE_WORDS: [&str; 1] = ["你好你好"];
 /// 配置键的前缀（同清单 `[package] prefix`）。
 pub const PREFIX: &str = "voice-assistant";
+/// 语音会话用的对话模型（施工 LV-65）；读它的是宿主（[`crate::host::service`]）。
+pub const MODEL: &str = "voice-assistant.model";
 /// 场所编号：主人私聊，原来的语音会话原样接着用（施工 LV-55）。
 pub const VENUE: &str = "voice:local";
 /// 主人在这个平台上的身份，同清单 `[connection] owner`。
@@ -302,6 +304,14 @@ impl Service {
             self.session_between_conversations();
         }
         self.apply_listening();
+    }
+
+    /// 推来了改了的配置 `changed`：对话模型改了的当场给语音会话设上（施工 LV-65），别的照 [`Service::reload`]。
+    pub fn configured(self: &Arc<Service>, changed: &Map<String, Value>, core: &Core) {
+        if changed.contains_key(MODEL) {
+            self.host.model_changed();
+        }
+        self.reload(core);
     }
 
     /// 起来以后：下唤醒词的模型，起宿主（它下自己的模型、开语音会话、起引擎），照上一次开会话的人格、预设决定要不要另开，

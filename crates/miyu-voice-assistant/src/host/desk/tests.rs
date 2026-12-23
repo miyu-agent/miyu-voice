@@ -19,6 +19,7 @@ use crate::host::writing::{Class, In, Text};
 mod direct;
 mod home;
 mod lines;
+mod model;
 mod people;
 mod rounds;
 mod scene;
@@ -217,6 +218,7 @@ fn lines_are_recorded_before_the_round_that_answers_them() {
         [
             "venue.plugins",
             "venue.session",
+            "session.configure",
             "session.note",
             "subscribe",
             "session.send",
@@ -229,19 +231,19 @@ fn lines_are_recorded_before_the_round_that_answers_them() {
         json!({"venue": "talk:local", "kind": "group", "images": false, "sandbox": false})
     );
     assert!(
-        got[2].1["facts"][0]["text"]
+        got[3].1["facts"][0]["text"]
             .as_str()
             .unwrap()
             .starts_with("Replies in this session are spoken aloud")
     );
-    let owner = &got[4].1;
+    let owner = &got[5].1;
     assert_eq!(owner["as"], json!({"external": "talk:owner"}));
     assert_eq!(owner["venue"]["ambient"], true);
     assert_eq!(owner["venue"]["name"], "阿青");
-    assert_eq!(got[5].1["as"], json!({"external": "talk:#2"}));
-    assert_ne!(owner["venue"]["msg"], got[5].1["venue"]["msg"]);
+    assert_eq!(got[6].1["as"], json!({"external": "talk:#2"}));
+    assert_ne!(owner["venue"]["msg"], got[6].1["venue"]["msg"]);
     assert_eq!(
-        got[6].1,
+        got[7].1,
         json!({"session": "s1", "to": [10, 11], "tail": "#2 just spoke to you."})
     );
     assert_eq!(shared.persona.lock().unwrap().as_deref(), Some("teacher"));

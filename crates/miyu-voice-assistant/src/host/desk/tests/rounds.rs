@@ -42,7 +42,7 @@ fn an_interruption_stops_the_running_turn_and_notes_wait_until_the_main_line_is_
     });
     let before: Vec<String> = calls(&core)
         .into_iter()
-        .skip(5)
+        .skip(6)
         .map(|(method, _)| method)
         .collect();
     assert_eq!(
@@ -56,7 +56,7 @@ fn an_interruption_stops_the_running_turn_and_notes_wait_until_the_main_line_is_
         "s1",
         json!({"kind": "turn.ended", "seq": 30, "turn": 20, "body": {"reason": "interrupted"}}),
     );
-    let got: Vec<(String, Value)> = calls(&core).into_iter().skip(5).collect();
+    let got: Vec<(String, Value)> = calls(&core).into_iter().skip(6).collect();
     assert_eq!(got[1].1, json!({"session": "s1", "queued": "keep"}));
     assert_eq!(got[2].0, "session.note");
     assert_eq!(

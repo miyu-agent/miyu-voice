@@ -27,6 +27,7 @@ use crate::host::desk::{Desk, QUEUE_MAX, Shared, TalkBrain, Work};
 use crate::host::journal::{EngineLog, Journal};
 use crate::host::known::{Ear, Known, Tools};
 use crate::host::mic::MicStatus;
+use crate::host::model::{SessionModel, unavailable_text};
 use crate::host::models::Models;
 use crate::host::notify::Notifier;
 use crate::host::parts::{self, SpeakerMouth, Stt, Tts};
@@ -64,8 +65,6 @@ pub struct Service {
     notifier: Arc<Notifier>,
     /// 麦克风的状态（施工 LV-47 丁）。
     mic: Arc<MicStatus>,
-    /// 连着的核心（`status` 照它给的人的语言写麦克风那一行）。
-    core: OnceLock<Core>,
     /// 谁在用这个宿主、怎么用（施工 LV-55：试用包，或者语音助手）。
     options: Options,
     /// 会话推来的每一条事件另交给它（施工 LV-55：语音助手看这一轮出没出错）。
@@ -86,6 +85,7 @@ impl Service {
         let journal = Arc::new(Journal::new(state));
         let shared = Arc::new(Shared {
             home: options.home.clone(),
+            model: SessionModel::new(&options.prefix, state, Arc::clone(&journal)),
             ..Shared::default()
         });
         let tap: Tap = Arc::default();
@@ -111,7 +111,6 @@ impl Service {
             handle: OnceLock::new(),
             work: OnceLock::new(),
             mic: Arc::default(),
-            core: OnceLock::new(),
             options,
             events: OnceLock::new(),
         })
@@ -134,7 +133,9 @@ impl Service {
             Ok(json!({"stopped": true}))
         });
         let service = Arc::clone(self);
-        ext.method_with(Method::new("status"), move |_, _, _| Ok(service.status()));
+        ext.method_with(Method::new("status"), move |_, _, core| {
+            Ok(service.status(core))
+        });
         self.known.register(ext);
         self.register_conversation(ext);
         let journal = Arc::clone(&self.journal);
@@ -226,7 +227,6 @@ impl Service {
                 std::process::exit(miyu_ext::EXIT_CONFIG);
             }
         };
-        let _ = self.core.set(core.clone());
         // 先拿麦克风（施工 LV-47 丁）：加载模型要二十秒左右，这段时间麦克风不空着；引擎起来以前收到的声音丢掉。收音由调用的一方
         // 自己做的（语音助手，施工 LV-55）不起这个线程，经 [`Service::feed`] 交来。
         let (service, device) = (Arc::clone(self), settings.microphone.clone());
@@ -363,21 +363,26 @@ impl Service {
     }
 
     /// 现在的状态：开关、认识的人（同 `people.list` 的每一条）、会话编号、最近几条记录。
-    fn status(&self) -> Value {
+    fn status(&self, core: &Core) -> Value {
         let people: Vec<Value> = self
             .known
             .people()
             .iter()
             .map(crate::host::people::Person::shown)
             .collect();
-        let language = self
-            .core
-            .get()
-            .map_or_else(|| "en".to_string(), Core::language);
+        // 给人看的几行照调用的人的语言写。
+        let language = core.language();
+        // 选的对话模型不可用、改用了默认的才有这一格（施工 LV-65）。
+        let model = self
+            .shared
+            .model
+            .unavailable(core)
+            .then(|| json!({"state": "unavailable", "text": unavailable_text(&language)}));
         json!({
             "on": self.address.load(Ordering::SeqCst),
             "running": self.handle.get().is_some(),
             "mic": self.mic.json(&language),
+            "model": model,
             "people": people,
             "session": lock(&self.shared.session).clone(),
             "scene": lock(&self.shared.scene).as_ref().map(|scene| scene.venue.clone()),

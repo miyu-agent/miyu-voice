@@ -9,6 +9,7 @@ pub mod home;
 mod journal;
 mod known;
 mod mic;
+mod model;
 mod models;
 mod notify;
 mod parts;

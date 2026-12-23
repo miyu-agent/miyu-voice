@@ -19,12 +19,13 @@ pub struct Client {
 }
 
 impl Client {
-    /// 照数据根 `home` 连上、握手。
+    /// 照数据根 `home` 连上、握手。`locale` 是人的系统语言（`zh_CN.UTF-8`）：设置里的界面语言是自动时，核心照它定这个连接的语言，
+    /// 包交回来给人看的字照这个语言写；不报的照英文。
     ///
     /// # Errors
     ///
     /// 核心没在跑、读不到套接字或令牌（只读的会话里是这样）、握手被拒。
-    pub fn connect(home: &Path, kind: &str) -> Result<Client, String> {
+    pub fn connect(home: &Path, kind: &str, locale: Option<&str>) -> Result<Client, String> {
         let unreachable =
             |why: String| format!("Cannot reach the Miyu core ({why}). Is it running?");
         let address = std::fs::read_to_string(home.join("run/socket"))
@@ -38,10 +39,11 @@ impl Client {
             next: 0,
             prefix: format!("{kind}-{}-", std::process::id()),
         };
-        client.call(
-            "hello",
-            &json!({"protocol": [1, 1], "head": {"kind": kind, "version": env!("CARGO_PKG_VERSION")}, "token": token.trim()}),
-        )?;
+        let mut hello = json!({"protocol": [1, 1], "head": {"kind": kind, "version": env!("CARGO_PKG_VERSION")}, "token": token.trim()});
+        if let Some(locale) = locale {
+            hello["locale"] = locale.into();
+        }
+        client.call("hello", &hello)?;
         Ok(client)
     }
 
@@ -108,3 +110,6 @@ fn open(address: &str) -> Result<Pipe, String> {
     let reader = pipe.try_clone().map_err(|error| error.to_string())?;
     Ok((Box::new(BufReader::new(reader)), Box::new(pipe)))
 }
+
+#[cfg(test)]
+mod tests;

@@ -31,6 +31,8 @@ If a whole recording has no sound at all (for example, the microphone is muted o
 
 This section covers waking the voice assistant, talking to it and interrupting it. Once the voice assistant is installed and enabled, it keeps listening for the wake word as long as the core is running. The default wake word is `你好你好`. You can change it on the settings page, and the change takes effect immediately without restarting the voice assistant. To check first whether a word can be recognized, run `miyu listen wake-test <wake word>`. If you do not want the voice assistant to listen, disable it in the packages.
 
+You can choose which chat model voice conversations use under `Chat model` on the settings page; if you don't choose one, the default chat model is used, and after the default changes, the next reply uses the new one. A change takes effect at once: no new session is started, and what was said before is kept. If the chosen model becomes unavailable (for example, its provider was deleted), the voice assistant switches to the default chat model, and `miyu listen status` says so. You can also change the model of the voice session by itself in the terminal UI or the web UI; whichever was changed last applies.
+
 You can choose which persona and preset voice conversations use under `Persona` and `Preset` on the settings page; if you choose none, the default persona and preset are used. After a change, a conversation you are having with the AI is not interrupted; when it ends, the voice assistant starts a new session. The old session is kept, and you can see it in the terminal UI and the web UI.
 
 The voice assistant can listen in two ways, chosen under `Listening` on the settings page:

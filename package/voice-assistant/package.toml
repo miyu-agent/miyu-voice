@@ -31,7 +31,7 @@ args = ["serve"]
 start = "always"
 # audio.record：听唤醒词、听人说话；audio.play：提示音、念回答；packages.call：调 stt、tts；act_for_external：在 voice 场所里
 # 替主人说话（主人是下面 [connection] owner 写的号），在别的包交来的直播间会话里记主播的话；events.read：订阅会话；
-# sessions.drive：开始一轮、打断；tools：AI 结束这一场语音对话的工具 end_conversation（施工 VO-51，只在语音场所里给）、
+# sessions.drive：开始一轮、打断、给语音会话设对话模型（施工 LV-65）；tools：AI 结束这一场语音对话的工具 end_conversation（施工 VO-51，只在语音场所里给）、
 # 这一轮不说的 stay_silent（施工 LV-55，只在一直在听的语音场所和直播间里给）。
 capabilities = ["audio.record", "audio.play", "packages.call", "act_for_external", "events.read", "sessions.drive", "tools"]
 
@@ -59,7 +59,7 @@ methods = ["conversation.scene", "conversation.write", "conversation.status"]
 [depends]
 packages = ["voice-input", "say"]
 
-# 配置页（设计 20 第九节「配置页」）：唤醒词、灵敏度、麦克风、人格、预设，后面是引用朗读的音色、语速（施工 VO-51）。键是 voice-assistant.*。
+# 配置页（设计 20 第九节「配置页」）：唤醒词、灵敏度、麦克风、对话模型、人格、预设，后面是引用朗读的音色、语速（施工 VO-51）。键是 voice-assistant.*。
 # 唤醒词、门槛、麦克风改了当场生效（施工 VO-44：程序收到配置推送就照新的重建、重开，不用等它重开）。
 
 [settings.wake_words]
@@ -121,6 +121,16 @@ layers = ["system"]
 applies = "now"
 name = { en = "Interrupt the AI by speaking", zh = "说话时可以打断 AI", ja = "話しかけて止める" }
 description = { en = "If you start talking while the AI is speaking, it stops. When this is off, the AI listens only after it has finished speaking.", zh = "AI 正在说话时，只要你开口，AI 就会停下。关闭之后，AI 说完才会开始听你说话。", ja = "話している途中で話しかけると止まります。オフ：話し終わってから聞きます。" }
+
+# 语音会话用的对话模型（施工 LV-65）：不选的跟随默认的对话模型（session.configure 的 model 写 null）。改了以后当场给现在的
+# 语音会话设上，不另开会话。只管语音助手自己的会话，直播包交来的会话由直播包自己的那一项管。
+
+[settings.model]
+type = "model"
+layers = ["system"]
+applies = "now"
+name = { en = "Chat model", zh = "对话模型", ja = "会話モデル" }
+description = { en = "If you don't choose one, the default chat model is used. After the default changes, the next reply uses the new one.", zh = "不选择时跟随默认的对话模型，默认的更换之后，下一次回答就使用新的。", ja = "未選択なら既定の会話モデルに従います。既定のモデルを変更すると、次の返答から新しいモデルになります。" }
 
 # 语音会话用的人格、预设（施工 VO-44）：不选的照核心的默认。核心找回已有的会话时不看这两项，所以改了以后，程序在这一场对话
 # 结束以后另开一个语音会话（venue.session 的 fresh），不打断正在进行的对话。

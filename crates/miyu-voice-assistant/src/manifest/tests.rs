@@ -62,6 +62,48 @@ fn the_assistant_page_shows_the_voice_settings_of_say() {
     }
 }
 
+/// 施工 LV-65：「对话模型」排在人格前面，不写 `default`（没选的跟随默认），改了马上生效；键和程序读的是同一个；给语音会话设模型
+/// 要能力 `sessions.drive`。名字、说明三种语言都有，中文照施工单原文。
+#[test]
+fn the_chat_model_setting_comes_before_the_persona() {
+    let assistant = manifest("voice-assistant");
+    let model = table(&assistant, &["settings", "model"]).expect("settings.model");
+    let text = |key: &str| model.get(key).and_then(Item::as_str);
+    assert_eq!(text("type"), Some("model"));
+    assert_eq!(text("applies"), Some("now"));
+    assert!(model.get("default").is_none());
+    for (key, zh) in [
+        ("name", "对话模型"),
+        (
+            "description",
+            "不选择时跟随默认的对话模型，默认的更换之后，下一次回答就使用新的。",
+        ),
+    ] {
+        let words = model
+            .get(key)
+            .and_then(Item::as_inline_table)
+            .unwrap_or_else(|| panic!("settings.model.{key}"));
+        assert_eq!(words.get("zh").and_then(|v| v.as_str()), Some(zh));
+        for language in ["en", "ja"] {
+            assert!(
+                words.get(language).is_some_and(toml_edit::Value::is_str),
+                "{language}"
+            );
+        }
+    }
+    let settings: Vec<&str> = table(&assistant, &["settings"])
+        .map(|settings| settings.iter().map(|(key, _)| key).collect())
+        .unwrap_or_default();
+    let at = |name: &str| settings.iter().position(|key| *key == name);
+    assert_eq!(at("model").map(|at| at + 1), at("persona"), "{settings:?}");
+    assert_eq!(crate::service::MODEL, "voice-assistant.model");
+    let capabilities: Vec<&str> = table(&assistant, &["process"])
+        .and_then(|process| process.get("capabilities")?.as_array())
+        .map(|all| all.iter().filter_map(|one| one.as_str()).collect())
+        .unwrap_or_default();
+    assert!(capabilities.contains(&"sessions.drive"), "{capabilities:?}");
+}
+
 /// 施工 VL-1（核心不再写死语音助手）（LV-55 起平台多了 `live`）：清单写明 `voice` 平台上的主人是 `voice:owner`（和程序替主人说话用的那个号是同一个），
 /// 语音会话在本机会话列表里的组名三种语言都有；读得懂这两格的核心是 2026.12.1 起（再旧的拒这份清单）。
 #[test]

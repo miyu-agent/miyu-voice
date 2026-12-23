@@ -89,6 +89,13 @@ impl Service {
         }
     }
 
+    /// 设置里的对话模型改了（施工 LV-65）：排给调核心的那一头当场设上，这里不等。会话还没开的不用管，开的时候照设置。
+    pub fn model_changed(&self) {
+        if let Some(work) = self.work.get() {
+            let _ = work.try_send(crate::host::desk::Work::Model);
+        }
+    }
+
     /// 换自己的场所开着的场所插件（以后开会话时照它报；现在就要生效的由调用的一方自己调 `venue.plugins`）。
     pub fn set_plugins(&self, plugins: Vec<String>) {
         *lock(&self.shared.plugins) = Some(plugins);

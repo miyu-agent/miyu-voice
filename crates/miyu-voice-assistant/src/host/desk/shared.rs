@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::{Scene, Work};
 use crate::host::engine::{EngineSide, kind};
 use crate::host::home::Home;
+use crate::host::model::SessionModel;
 use crate::host::writing::{Do, In, Writing};
 
 /// 字幕事件另交给的那一个（施工 LV-55）。
@@ -59,6 +60,8 @@ pub struct Shared {
     pub listener: OnceLock<Listener>,
     /// 自己的场所开着的场所插件换过的（施工 LV-55：语音助手换了听法）；没换过的照 [`Home::plugins`]。
     pub plugins: Mutex<Option<Vec<String>>>,
+    /// 自己的会话照设置用哪个对话模型（施工 LV-65）；场景里的会话不归它管。
+    pub model: SessionModel,
     /// 认字、合成出了岔子另交给它（施工 LV-55）。
     pub hitch: OnceLock<Box<dyn Fn(Hitch) + Send + Sync>>,
 }
@@ -81,6 +84,7 @@ impl Default for Shared {
             listener: OnceLock::new(),
             hitch: OnceLock::new(),
             plugins: Mutex::default(),
+            model: SessionModel::default(),
         }
     }
 }

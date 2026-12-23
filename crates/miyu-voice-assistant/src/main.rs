@@ -99,7 +99,7 @@ fn serve() {
         on_ready.start(core);
     });
     let on_config = std::sync::Arc::clone(&service);
-    ext.on_config(move |_, core| on_config.reload(core));
+    ext.on_config(move |changed, core| on_config.configured(changed, core));
     ext.run();
 }
 
@@ -108,7 +108,12 @@ fn connect() -> Result<Client, String> {
     let home = std::env::var_os("MIYU_HOME")
         .map(PathBuf::from)
         .ok_or("MIYU_HOME is not set; run it as `miyu listen`.")?;
-    Client::connect(&home, "miyu-listen")
+    // 状态里有给人看的字（麦克风、对话模型）：照人的系统语言要。
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|value| !value.trim().is_empty());
+    Client::connect(&home, "miyu-listen", locale.as_deref())
 }
 
 /// 调在跑的助手的 `method`。
@@ -215,6 +220,10 @@ fn print(method: &str, answer: &Value) {
             // 施工 LV-47 丁：麦克风那一行照人的语言写好了。
             if let Some(mic) = answer["mic"]["text"].as_str() {
                 println!("{mic}");
+            }
+            // 选的对话模型不可用（施工 LV-65）：同上，照人的语言写好了。
+            if let Some(model) = answer["model"]["text"].as_str() {
+                println!("{model}");
             }
             let people = answer["people"].as_array().cloned().unwrap_or_default();
             println!("people: {}", people.len());

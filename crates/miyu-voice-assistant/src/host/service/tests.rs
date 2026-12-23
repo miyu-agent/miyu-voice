@@ -1,5 +1,8 @@
 //! 登记的工具、方法；引擎没起来时方法照实说。
 
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
 use miyu_ext::{Extension, FakeCore};
 use serde_json::{Map, json};
 
@@ -57,6 +60,8 @@ fn methods_say_so_when_the_engine_is_not_running() {
     // 施工 LV-47 丁：麦克风那一行（这里没起收音的线程：还没打开）。
     assert_eq!(status["mic"]["state"], "starting");
     assert_eq!(status["mic"]["text"], "Microphone: not opened yet");
+    // 施工 LV-65：对话模型没有问题的时候没有那一句。
+    assert_eq!(status["model"], json!(null));
     for name in ["", "#2", "阿青?", "阿青？"] {
         let refused = method(&core, "people.enroll.start", json!({"name": name}));
         assert_eq!(
@@ -75,6 +80,44 @@ fn methods_say_so_when_the_engine_is_not_running() {
         refused["error"]["data"]["reason"], "bad_params",
         "{refused}"
     );
+}
+
+/// 施工 LV-65：选的对话模型不可用、已经改用默认的，状态里有一格写好了的话（照调用的人的语言）；设置换成别的就没有了。
+#[test]
+fn the_status_says_when_the_chosen_model_is_not_available() {
+    let dir = std::env::temp_dir().join(format!("miyu-va-svc-model-{}", std::process::id()));
+    let service = Service::new(dir.join("cache"), Some(&dir), super::Options::group());
+    let mut ext = Extension::new("t", "0");
+    service.register(&mut ext);
+    let handled = Arc::clone(&service);
+    let (done, wait) = mpsc::channel();
+    let done = Mutex::new(done);
+    ext.on_config(move |_, core| {
+        let _ = handled.shared.model.changed(core, "s1");
+        let _ = done.lock().unwrap().send(());
+    });
+    let core = FakeCore::start(ext, Map::new());
+    core.answer("session.configure", |params| {
+        if params["model"] == "c/gone" {
+            Err(json!({"code": -32010, "message": "no", "data": {"reason": "unknown_model"}}))
+        } else {
+            Ok(json!({}))
+        }
+    });
+    let choose = |model: &str| {
+        core.notify(
+            "extension.config",
+            json!({"keys": {"voice-assistant.model": model}}),
+        );
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        core.request("method.call", json!({"method": "status", "language": "zh"}))["model"].clone()
+    };
+    assert_eq!(
+        choose("c/gone"),
+        json!({"state": "unavailable", "text": "选定的对话模型不可用，已改用默认的对话模型"})
+    );
+    assert_eq!(choose("a/small"), json!(null));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 mod conversation;

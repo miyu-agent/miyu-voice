@@ -1,4 +1,5 @@
-//! 宿主自己的场所怎么开、换人格和预设、开会话时记的说明（施工 LV-55，从 `desk.rs` 挪出来），说明怎么常驻（接核心 KF-1）。
+//! 宿主自己的场所怎么开、换人格和预设、照设置设对话模型（施工 LV-65，[`crate::host::model`]）、开会话时记的说明（施工 LV-55，从
+//! `desk.rs` 挪出来），说明怎么常驻（接核心 KF-1）。
 //!
 //! 核心 KF-1 起 `session.note` 的每块事实可以带 `keep: true`：压缩、清空以后核心自己补回来（自动压缩当场补，不会晚一步、不会两份）。
 //! 以前的核心（例如 2026.12.2）不认这一格，整条回 `bad_params`（参数照 `deny_unknown_fields` 收）。所以：
@@ -37,6 +38,22 @@ impl Desk {
         }
     }
 
+    /// 设置里的对话模型改了（施工 LV-65）：自己的会话当场照新的设，不另开会话。在场景里的不动（那个会话归交来场景的包管），
+    /// 还没开成的也不动：下一次开自己的会话时照记录对。会话没有了的照现有的路子重开，重开时照新的设。
+    pub(super) fn model_changed(&mut self) {
+        if lock(&self.shared.scene).is_some() {
+            return;
+        }
+        let Some(session) = lock(&self.shared.session).clone() else {
+            return;
+        };
+        if self.shared.model.changed(&self.core, &session).is_err()
+            && let Err(why) = self.open()
+        {
+            self.journal.note("open", json!({"error": why}));
+        }
+    }
+
     /// 打开宿主自己的场所的会话，`fresh` 的不找回、另开一个。
     pub(super) fn open_with(&mut self, fresh: bool) -> Result<(), String> {
         let home = self.shared.home.clone();
@@ -58,7 +75,9 @@ impl Desk {
             .call("venue.session", params)
             .map_err(|error| format!("venue.session: {error}"))?;
         let session = opened["session"].as_str().unwrap_or_default().to_string();
-        if opened["created"] == true {
+        let created = opened["created"] == true;
+        let look = self.shared.model.opened(&self.core, &session, created);
+        if created {
             let facts = self.intro(&session);
             self.note_standing(&session, &facts)
                 .map_err(|error| format!("session.note: {error}"))?;
@@ -70,6 +89,10 @@ impl Desk {
         *lock(&self.shared.persona) = subscribed["persona"].as_str().map(str::to_string);
         self.switch(Place::home(&home), &session);
         self.journal.note("open", json!({"session": session}));
+        // 会话已经能用了再看，不拖慢开会话。
+        if look {
+            self.shared.model.check(&self.core, &session);
+        }
         Ok(())
     }
 
