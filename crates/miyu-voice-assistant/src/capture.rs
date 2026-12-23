@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use sherpa_onnx::LinearResampler;
 
 use crate::echo::{Echo, Played};
+use crate::host::{MicState, MicStatus};
 use crate::listen::RATE;
 use crate::notify::{Notice, Step};
 
@@ -59,7 +60,7 @@ impl Switches {
 }
 
 /// 一直跑到 `quit`：该收的时候收，一帧帧交给 `frame`。`device` 交回现在配置的麦克风设备名（每次开麦时问，`None` 用默认的）；
-/// `say` 弹给人看的通知。
+/// `say` 弹给人看的通知，`mic` 是 `miyu listen status` 报的麦克风状态（施工 LV-68）。
 ///
 /// 测试用：设了 `MIYU_VOICE_TEST_MIC`（一个 16 kHz 单声道的 wav）的不开麦，照实时的快慢把这个文件「听」一遍，前面垫
 /// `MIYU_VOICE_TEST_MIC_LEAD` 秒（不设是两秒）、后面垫两秒安静，再往后一直是安静（端到端测试不碰主人的麦克风，施工 VO-11下、
@@ -68,11 +69,13 @@ impl Switches {
 pub fn run(
     device: &dyn Fn() -> Option<String>,
     switches: &Switches,
+    mic: &MicStatus,
     say: &dyn Fn(Notice),
     mut frame: impl FnMut(&[f32]),
 ) {
     let mut frames = Frames::new(switches, say);
     if let Some(path) = std::env::var_os("MIYU_VOICE_TEST_MIC") {
+        mic.set(MicState::Test);
         play_file(
             &std::path::PathBuf::from(path),
             switches,
@@ -81,7 +84,7 @@ pub fn run(
         );
         return;
     }
-    hold_and_listen(&mut System, device, switches, &mut frames, &mut frame);
+    hold_and_listen(&mut System, device, switches, mic, &mut frames, &mut frame);
 }
 
 /// 拿麦、收、放麦，一直到 `quit`：开不了的过一会儿再试（同一句只说一次）；拿着的那一段完了（有人要麦、换了麦克风、设备
@@ -90,12 +93,14 @@ fn hold_and_listen<M: Microphone>(
     microphone: &mut M,
     device: &dyn Fn() -> Option<String>,
     switches: &Switches,
+    mic: &MicStatus,
     frames: &mut Frames<'_>,
     frame: &mut impl FnMut(&[f32]),
 ) {
     let mut warned = None::<String>;
     while !switches.quit.load(Ordering::SeqCst) {
         if !switches.wanted() {
+            mic.set(MicState::Paused);
             std::thread::sleep(CHECK);
             continue;
         }
@@ -103,10 +108,12 @@ fn hold_and_listen<M: Microphone>(
         let input = match microphone.hold(device().as_deref()) {
             Held::Open(input) => input,
             Held::Busy => {
+                mic.waiting();
                 std::thread::sleep(RETRY);
                 continue;
             }
             Held::Failed(why) => {
+                mic.set(MicState::Failed(why.clone()));
                 // 同一句只说一次，免得没插麦的机器把日志写满。
                 if warned.as_deref() != Some(why.as_str()) {
                     eprintln!("miyu-voice-assistant: {why}");
@@ -118,6 +125,7 @@ fn hold_and_listen<M: Microphone>(
             }
         };
         warned = None;
+        mic.set(MicState::Open);
         listen_while_held(microphone, &input, switches, frames, frame);
     }
 }

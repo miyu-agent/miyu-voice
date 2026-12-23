@@ -120,6 +120,12 @@ impl Service {
         });
     }
 
+    /// 麦克风的状态（施工 LV-68）：收麦在语音助手自己那一头做，它照实写进来，`status` 报。
+    #[must_use]
+    pub fn mic(&self) -> &crate::host::MicStatus {
+        &self.mic
+    }
+
     /// 引擎起来了没有。
     #[must_use]
     pub fn running(&self) -> bool {

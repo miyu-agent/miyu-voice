@@ -1,6 +1,7 @@
 use std::sync::atomic::Ordering;
 
 use super::Switches;
+use crate::host::MicStatus;
 
 /// 一直收麦（施工 VO-14：开关管的是对话，不管听不听唤醒词）；关了「说话时可以打断 AI」的她说话时不收，开着的照收；开着对话不改收不收。
 #[test]
@@ -110,6 +111,7 @@ fn a_digitally_silent_microphone_stays_open_without_a_notice() {
         &mut microphone,
         &device,
         &switches,
+        &MicStatus::default(),
         &mut frames,
         &mut |_| heard += 1,
     );
@@ -146,6 +148,7 @@ fn a_new_microphone_setting_reopens_the_microphone() {
         &mut microphone,
         &device,
         &switches,
+        &MicStatus::default(),
         &mut frames,
         &mut |_| {},
     );
@@ -157,5 +160,142 @@ fn a_new_microphone_setting_reopens_the_microphone() {
         microphone.delivered.get(),
         100,
         "the old one is closed before it hands anything over"
+    );
+}
+
+/// 照排好的几步开的麦克风：每次来开的时候、收着的时候记下 `status` 那一刻报的是哪一种。步子走完就让程序退。
+struct Scripted<'a> {
+    steps: std::collections::VecDeque<&'static str>,
+    status: &'a MicStatus,
+    seen: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+struct ScriptedInput<'a> {
+    status: &'a MicStatus,
+    seen: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    /// 这一段收完了（设备半路没了）。
+    over: std::cell::Cell<bool>,
+}
+
+fn shown(status: &MicStatus) -> String {
+    status.json("zh")["state"].as_str().unwrap().to_string()
+}
+
+impl<'a> super::Microphone for Scripted<'a> {
+    type Input = ScriptedInput<'a>;
+
+    fn hold(&mut self, _: Option<&str>) -> super::Held<ScriptedInput<'a>> {
+        self.seen
+            .borrow_mut()
+            .push(format!("asked:{}", shown(self.status)));
+        match self.steps.pop_front() {
+            Some("busy") => super::Held::Busy,
+            Some("failed") => super::Held::Failed("no device".to_string()),
+            Some(_) => super::Held::Open(ScriptedInput {
+                status: self.status,
+                seen: std::rc::Rc::clone(&self.seen),
+                over: std::cell::Cell::new(false),
+            }),
+            None => {
+                self.quit.store(true, Ordering::SeqCst);
+                super::Held::Busy
+            }
+        }
+    }
+
+    fn wanted_elsewhere(&self) -> bool {
+        false
+    }
+}
+
+impl super::Input for ScriptedInput<'_> {
+    fn rate(&self) -> u32 {
+        16_000
+    }
+
+    fn next(&self, _: std::time::Duration) -> Option<Vec<f32>> {
+        self.seen
+            .borrow_mut()
+            .push(format!("hearing:{}", shown(self.status)));
+        self.over.set(true);
+        None
+    }
+
+    fn failure(&self) -> Option<String> {
+        self.over.get().then(|| "gone".to_string())
+    }
+}
+
+/// `miyu listen status` 报的麦克风照实（施工 LV-68，以前真的开着也一直写「还没打开」）：被占着的说在等，开不了的说为什么，
+/// 开着的说开着。
+#[test]
+fn the_status_tells_what_the_microphone_is_doing() {
+    let switches = Switches::default();
+    let status = MicStatus::default();
+    let seen = std::rc::Rc::<std::cell::RefCell<Vec<String>>>::default();
+    let mut microphone = Scripted {
+        steps: ["busy", "open", "failed", "open"].into(),
+        status: &status,
+        seen: std::rc::Rc::clone(&seen),
+        quit: std::sync::Arc::clone(&switches.quit),
+    };
+    let mut frames = super::Frames::new(&switches, &|_| {});
+    super::hold_and_listen(
+        &mut microphone,
+        &|| None,
+        &switches,
+        &status,
+        &mut frames,
+        &mut |_| {},
+    );
+    assert_eq!(
+        *seen.borrow(),
+        [
+            "asked:starting",
+            "asked:waiting",
+            "hearing:open",
+            "asked:open",
+            "asked:error",
+            "hearing:open",
+            "asked:open",
+        ]
+    );
+}
+
+/// 关了「说话时可以打断 AI」的：她说话的时候麦克风关着，状态说清楚是为什么；说完了又开着。
+#[test]
+fn the_status_says_the_microphone_is_off_while_she_speaks() {
+    let switches = Switches::default();
+    switches.speaking.store(true, Ordering::SeqCst);
+    let status = MicStatus::default();
+    let seen = std::rc::Rc::<std::cell::RefCell<Vec<String>>>::default();
+    let mut microphone = Scripted {
+        steps: ["open"].into(),
+        status: &status,
+        seen: std::rc::Rc::clone(&seen),
+        quit: std::sync::Arc::clone(&switches.quit),
+    };
+    let mut frames = super::Frames::new(&switches, &|_| {});
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let began = std::time::Instant::now();
+            while shown(&status) != "paused" && began.elapsed().as_secs() < 5 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            switches.speaking.store(false, Ordering::SeqCst);
+        });
+        super::hold_and_listen(
+            &mut microphone,
+            &|| None,
+            &switches,
+            &status,
+            &mut frames,
+            &mut |_| {},
+        );
+    });
+    assert_eq!(
+        *seen.borrow(),
+        ["asked:paused", "hearing:open", "asked:open"]
     );
 }

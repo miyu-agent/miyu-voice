@@ -24,6 +24,7 @@ fn each_state_has_a_line_in_three_languages() {
     for state in [
         MicState::Starting,
         MicState::Test,
+        MicState::Paused,
         MicState::Failed("x".to_string()),
     ] {
         for language in ["zh", "en", "ja"] {

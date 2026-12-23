@@ -21,3 +21,4 @@ pub mod words;
 mod writing;
 
 pub use desk::Hitch;
+pub use mic::{MicState, MicStatus};

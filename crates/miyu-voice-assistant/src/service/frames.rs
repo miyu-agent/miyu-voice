@@ -31,17 +31,24 @@ pub fn run(service: &Arc<Service>, models: Models) {
         let mut gate = Gate::default();
         let device = || Some(service.settings().microphone).filter(|name| !name.is_empty());
         let say = |notice| service.notifier.show(notice);
-        capture::run(&device, &service.switches, &say, |frame| {
-            let tuning = Tuning::of(&service.settings());
-            let Some(listener) = ears.tuned(&tuning, |tuning| ears::build(&models, tuning)) else {
-                // 唤醒词建不成的：一直在听的照样交给引擎。
-                if service.always() {
-                    service.host.feed(frame.to_vec());
-                }
-                return;
-            };
-            gate.frame(&service, listener, frame);
-        });
+        capture::run(
+            &device,
+            &service.switches,
+            service.host.mic(),
+            &say,
+            |frame| {
+                let tuning = Tuning::of(&service.settings());
+                let Some(listener) = ears.tuned(&tuning, |tuning| ears::build(&models, tuning))
+                else {
+                    // 唤醒词建不成的：一直在听的照样交给引擎。
+                    if service.always() {
+                        service.host.feed(frame.to_vec());
+                    }
+                    return;
+                };
+                gate.frame(&service, listener, frame);
+            },
+        );
     });
 }
 
