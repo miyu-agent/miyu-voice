@@ -1,0 +1,261 @@
+//! 规则 1 到 5。
+
+use super::{Stage, answered, cut, dropped, heard, interrupt, open, open_with, say, settle};
+use crate::{Action, Event, Outcome, State, Step};
+
+#[test]
+fn rule_1_everything_new_goes_into_one_round_once_the_words_are_known() {
+    let mut stage = Stage::default();
+    stage.voice();
+    assert_eq!(stage.text(1), []);
+    assert_eq!(stage.paid(2, "小明"), []);
+    assert_eq!(stage.after(500), []);
+    assert_eq!(stage.hush(), []);
+    assert_eq!(stage.after(400), []);
+    assert_eq!(stage.heard(3), [open(1, &[1, 2, 3])]);
+    assert_eq!(stage.turn.state(), State::Think);
+}
+
+#[test]
+fn rule_1_only_the_owners_words_make_an_owner_round() {
+    let mut stage = Stage::default();
+    assert_eq!(stage.says(1), [open_with(1, &[1], true, &[])]);
+}
+
+#[test]
+fn rule_1_words_are_waited_for_three_seconds_and_still_count_later() {
+    let mut stage = Stage::default();
+    stage.voice();
+    stage.text(1);
+    stage.hush();
+    assert_eq!(stage.after(2_999), []);
+    assert_eq!(stage.after(1), [open(1, &[1])]);
+    stage.after(500);
+    assert_eq!(stage.heard(2), [interrupt(1), open(2, &[1, 2])]);
+}
+
+#[test]
+fn rule_1_a_round_takes_64_the_paid_ones_and_the_latest() {
+    let mut stage = Stage::default();
+    stage.text(1);
+    stage.paid(2, "小明");
+    let mut out = Vec::new();
+    for id in 3..=70 {
+        out.extend(stage.text(id));
+    }
+    assert_eq!(out, (3..=7).map(dropped).collect::<Vec<_>>());
+    let mut kept = vec![2];
+    kept.extend(8..=70);
+    let out = stage.step(1, Step::Silent);
+    assert_eq!(out, [settle(1, Outcome::Silent), open(2, &kept)]);
+}
+
+#[test]
+fn rule_1_paid_ones_that_do_not_fit_stay_new() {
+    let mut stage = Stage::default();
+    stage.voice();
+    stage.text(1);
+    let mut out = Vec::new();
+    for id in 2..=67 {
+        out.extend(stage.on(Event::Paid { id, names: vec![] }));
+    }
+    assert_eq!(out, [dropped(1)]);
+    stage.hush();
+    let first: Vec<u64> = (2..=65).collect();
+    assert_eq!(stage.unheard(), [open(1, &first)]);
+    let out = stage.step(1, Step::Silent);
+    assert_eq!(out.last(), Some(&open(2, &[66, 67])));
+}
+
+#[test]
+fn rule_2_words_void_the_thinking_and_what_it_was_about_stays_new() {
+    let mut stage = Stage::default();
+    assert_eq!(stage.text(1), [open(1, &[1])]);
+    stage.voice();
+    assert_eq!(stage.wrote(1, 1, "写好了。"), []);
+    stage.hush();
+    assert_eq!(stage.after(300), []);
+    assert_eq!(stage.heard(2), [interrupt(1), open(2, &[1, 2])]);
+    // 作废了的那一轮晚到的，不理。
+    assert_eq!(stage.wrote(1, 2, "旧的。"), []);
+    assert_eq!(stage.step(1, Step::Ended), []);
+}
+
+#[test]
+fn rule_2_800_ms_of_voice_void_the_thinking_without_words() {
+    let mut stage = Stage::default();
+    stage.text(1);
+    stage.voice();
+    assert_eq!(stage.after(799), []);
+    assert_eq!(stage.after(1), [interrupt(1)]);
+    assert_eq!(stage.turn.state(), State::Listen);
+    assert_eq!(stage.after(5_000), []);
+    stage.hush();
+    assert_eq!(stage.unheard(), [open(2, &[1])]);
+}
+
+#[test]
+fn rule_2_a_cough_only_holds_the_first_line_back() {
+    let mut stage = Stage::default();
+    stage.text(1);
+    stage.voice();
+    stage.after(300);
+    assert_eq!(stage.wrote(1, 1, "你好。"), []);
+    assert_eq!(stage.hush(), []);
+    assert_eq!(stage.after(100), []);
+    assert_eq!(stage.unheard(), [say(1, 1)]);
+}
+
+#[test]
+fn rule_3_the_voice_stops_at_once_and_words_void_the_rest() {
+    let mut stage = Stage::default();
+    stage.text(1);
+    assert_eq!(stage.wrote(1, 1, "第一句。"), [say(1, 1)]);
+    assert_eq!(stage.wrote(1, 2, "第二句。"), []);
+    assert_eq!(stage.turn.state(), State::Speak);
+    assert_eq!(stage.voice(), [Action::Hush]);
+    stage.after(300);
+    stage.hush();
+    let out = stage.heard(2);
+    let next = open_with(2, &[2], true, &[]);
+    assert_eq!(out, [cut(1, 1), interrupt(1), answered(1), next]);
+}
+
+#[test]
+fn rule_3_800_ms_of_voice_void_the_rest_without_words() {
+    let mut stage = Stage::default();
+    stage.text(1);
+    stage.wrote(1, 1, "第一句。");
+    stage.wrote(1, 2, "第二句。");
+    stage.step(1, Step::Ended);
+    assert_eq!(stage.voice(), [Action::Hush]);
+    assert_eq!(stage.after(799), []);
+    assert_eq!(stage.after(1), [cut(1, 1), answered(1)]);
+    stage.hush();
+    assert_eq!(stage.unheard(), []);
+}
+
+#[test]
+fn rule_3_after_a_cough_the_line_is_read_again_only_once() {
+    let mut stage = Stage::default();
+    stage.text(1);
+    stage.wrote(1, 1, "第一句。");
+    stage.wrote(1, 2, "第二句。");
+    assert_eq!(stage.coughs(), [Action::Hush, say(1, 1)]);
+    let out = stage.coughs();
+    assert_eq!(out, [Action::Hush, cut(1, 1), interrupt(1), answered(1)]);
+}
+
+#[test]
+fn rule_3_each_line_may_be_read_again_once() {
+    let mut stage = Stage::default();
+    stage.text(1);
+    stage.wrote(1, 1, "第一句。");
+    stage.wrote(1, 2, "第二句。");
+    stage.coughs();
+    assert_eq!(stage.read(1, 1), [say(1, 2)]);
+    assert_eq!(stage.coughs(), [Action::Hush, say(1, 2)]);
+}
+
+#[test]
+fn rule_3_less_than_half_a_second_is_read_to_the_end() {
+    for (left_ms, stops) in [(500, true), (499, false)] {
+        let mut stage = Stage::default();
+        stage.text(1);
+        stage.wrote(1, 1, "第一句。");
+        stage.wrote(1, 2, "第二句。");
+        let left_ms = left_ms + 1_000;
+        stage.step(1, Step::Reading { line: 1, left_ms });
+        stage.after(1_000);
+        assert_eq!(stage.voice().contains(&Action::Hush), stops);
+        if !stops {
+            stage.after(400);
+            assert_eq!(stage.read(1, 1), [], "下一句要等人说完");
+            stage.hush();
+            assert_eq!(stage.unheard(), [say(1, 2)]);
+        }
+    }
+}
+
+#[test]
+fn rule_4_texts_and_gifts_never_interrupt() {
+    let mut stage = Stage::default();
+    stage.text(1);
+    assert_eq!([stage.text(2), stage.paid(3, "小明")], [[], []]);
+    stage.wrote(1, 1, "第一句。");
+    assert_eq!([stage.text(4), stage.paid(5, "小红")], [[], []]);
+    stage.step(1, Step::Working);
+    assert_eq!(stage.turn.state(), State::Work);
+    assert_eq!([stage.text(6), stage.paid(7, "小刚")], [[], []]);
+    stage.read(1, 1);
+    let out = stage.step(1, Step::Ended);
+    assert_eq!(out, [answered(1), open(2, &[2, 3, 4, 5, 6, 7])]);
+}
+
+#[test]
+fn rule_5_words_join_the_work_and_only_the_voice_stops() {
+    let mut stage = Stage::default();
+    stage.says(1);
+    stage.wrote(1, 1, "我查一下。");
+    stage.wrote(1, 2, "马上。");
+    assert_eq!(stage.step(1, Step::Working), []);
+    assert_eq!(stage.voice(), [Action::Hush]);
+    stage.hush();
+    let join = Action::Join { round: 1, id: 2 };
+    assert_eq!(stage.heard(2), [cut(1, 1), join]);
+    assert_eq!(stage.turn.state(), State::Work);
+    let joined = Step::Joined {
+        id: 2,
+        joined: true,
+    };
+    assert_eq!(stage.step(1, joined), []);
+    assert_eq!(stage.wrote(1, 3, "查到了。"), [say(1, 3)]);
+    assert_eq!(stage.step(1, Step::Ended), []);
+    assert_eq!(stage.read(1, 3), [answered(1), answered(2)]);
+}
+
+#[test]
+fn rule_5_words_that_missed_the_round_stay_new_and_its_old_lines_are_void() {
+    let mut stage = Stage::default();
+    stage.says(1);
+    stage.step(1, Step::Working);
+    stage.says(2);
+    assert_eq!(stage.wrote(1, 1, "没听到那句话。"), []);
+    assert_eq!(stage.step(1, Step::Ended), []);
+    let missed = Step::Joined {
+        id: 2,
+        joined: false,
+    };
+    let next = open_with(2, &[2], true, &[]);
+    assert_eq!(stage.step(1, missed), [answered(1), next]);
+}
+
+#[test]
+fn rule_5_work_nobody_in_charge_asked_for_ends_after_120_s() {
+    let mut stage = Stage::default();
+    stage.text(1);
+    stage.after(5_000);
+    stage.step(1, Step::Working);
+    assert_eq!(stage.after(119_999), []);
+    assert_eq!(stage.wrote(1, 1, "还在查。"), [say(1, 1)]);
+    assert_eq!(stage.after(1), [interrupt(1)]);
+    assert_eq!(stage.wrote(1, 2, "晚了。"), []);
+    assert_eq!(stage.read(1, 1), [answered(1)]);
+}
+
+#[test]
+fn rule_5_the_owners_work_has_no_limit_also_when_the_words_came_later() {
+    let mut stage = Stage::default();
+    stage.says(1);
+    stage.step(1, Step::Working);
+    assert_eq!(stage.after(600_000), []);
+
+    let mut stage = Stage::default();
+    stage.text(1);
+    stage.step(1, Step::Working);
+    stage.after(60_000);
+    stage.on(Event::Voice { voice: 9 });
+    stage.on(Event::Hush { voice: 9 });
+    stage.on(heard(9, 2));
+    assert_eq!(stage.after(600_000), []);
+}

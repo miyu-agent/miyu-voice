@@ -1,0 +1,11 @@
+[package]
+name = "voice-turn"
+description = "什么时候听、想、说、做：一次只做一件事的纯逻辑（施工 LV-90）。不看钟、不连网、不出声，只依赖标准库。"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
