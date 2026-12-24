@@ -78,8 +78,8 @@
 |---|---|
 | `heard` | `speaker`、`text`、`to`（`ai`、`other`、`unsure`、`post`）：听到并记下的一句话 |
 | `saying` | `round`、`id`、`text`、`duration_ms`：AI 的一句开始播了 |
-| `said` | `round`、`id`、`outcome`（`finished`、`stopped`、`held`）：这一句播完或者被停了。`held`（LV-47 加的）是被人声打断、停下但留着：人说完以后同一个 `id` 会再来一次 `saying`（从头再播），这一轮不推 `interrupted` |
-| `round` | `round`、`state`（`started`、`ended`、`interrupted`、`silent`）：一轮的开始和结束。LV-43 起每个 `state` 都带 `seqs`：这一轮回的是哪几条文字（`conversation.write` 的 `seq` 的数组；文字的回答和它的后续是那一条，LV-70 起几条普通的合成一轮的是那几条；补谢是欠谢的那几条，主人说的、不确定、安静太久的轮是空的）。LV-70 起同一条可以先后在两轮里：开了轮、一句还没播就有人说话的，那一轮推 `interrupted`，重新写好以后另开一轮 |
+| `said` | `round`、`id`、`outcome`（`finished`、`stopped`、`held`）：这一句播完或者被停了。`held`（LV-47 加的）是被人声打断、停下但留着，之后看那个人说了什么（LV-76；原来不管说了什么都接着说）：没有认出字来的，同一个 `id` 会再来一次 `saying`（从头再播），这一轮不推 `interrupted`；有字的，这一轮推 `interrupted`，这一句和后面的都不再播 |
+| `round` | `round`、`state`（`started`、`ended`、`interrupted`、`silent`）：一轮的开始和结束。LV-43 起每个 `state` 都带 `seqs`：这一轮回的是哪几条文字（`conversation.write` 的 `seq` 的数组；文字的回答和它的后续是那一条，LV-70 起几条普通的合成一轮的是那几条；补谢是欠谢的那几条，主人说的、不确定、安静太久的轮是空的）。LV-70 起同一条可以先后在两轮里：开了轮、一句还没播就有人说话的，那一轮推 `interrupted`，重新写好以后另开一轮。LV-76 起说到一半被人打断、那个人说了话（不是对 AI 说的）的，也另开一轮，由 AI 听过以后决定接着说、改口还是不说：`seqs` 同被打断的那一轮，那几条文字算回过了，不推 `dropped` |
 | `withheld` | `round`、`id`（LV-14 加的）：这一句带了禁词，没有念、没有字幕；不带文字。这一句没有 `saying`、`said` |
 | `runaway` | LV-43 起不再推（LV-19 加的「一轮光调工具」的闸拿掉了：写的时候进了工具调用就让出场，不再挡着别人）；让出场以后乱转被收住的，推 `dropped`（`why` 是 `runaway`） |
 | `dropped` | `seq`、`why`（LV-43 加的）：这一条文字没回成、不会再回。`why`：`silent`（它选择不说）、`failed`（开不了这一轮）、`runaway`（让出场以后调工具超过 24 批；LV-60 以前是 40 批，LV-60 定 12 批，2026-12-18 项目主人改成 24 批）、`timeout`（写的时候 60 秒没动静，或者让出场以后跑了 120 秒；LV-60 以前是 180 秒，LV-60 定 60 秒，2026-12-18 项目主人改成 120 秒）、`preempted`（LV-60 加的：让出场以后占着主线、手里没有待播的句子，主人说的轮来了，宿主打断了它）、`stopped`（让它停了：还没开过轮的、在后台跑的；LV-51 起也有人从外面打断了它那一轮、它还没开过轮的）、`switched`（换了场景）、`late`（LV-70 加的，只有普通的：等了 60 秒还没轮到、等着的超过 6 条时最早的、写了 3 次都因为有人说话没播成） |

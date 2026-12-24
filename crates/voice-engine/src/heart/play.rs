@@ -119,7 +119,8 @@ impl Heart {
         }
     }
 
-    /// 场控说打断这一轮：告诉头脑听到了哪里；排在场控里的、还在流水线上的告诉头脑没说出来，合成的那一头丢掉这一轮。
+    /// 场控说打断这一轮：告诉头脑听到了哪里；排在场控里的、还在流水线上的告诉头脑没说出来，合成的那一头丢掉这一轮。停下、放
+    /// 回去的那一句（施工 LV-76）算在听到了哪里，不算没说出来，和正在播时停掉的一样。
     pub(super) fn interrupted(&mut self, round: u64, reached: &Reached) {
         let done = reached
             .done
@@ -148,13 +149,16 @@ impl Heart {
         } else {
             self.brain.interrupt(round, &Heard { done, cut });
         }
+        let held = reached.cut.map(|(id, _)| id);
         let mut unsaid = Vec::new();
         for given in &mut self.given {
             if given.round == round && given.fate == Fate::Queued {
                 given.fate = Fate::Gone;
                 given.clip = None;
                 given.spare = None;
-                unsaid.push((given.id, given.text.clone()));
+                if held != Some(given.id) {
+                    unsaid.push((given.id, given.text.clone()));
+                }
             }
         }
         if let Some(index) = self

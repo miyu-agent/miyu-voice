@@ -156,11 +156,20 @@ impl Writing {
     }
 
     /// 场控说并进（主人的话并进正在跑的那一轮）：那件活在主线上跑着的，照主线序号并进；主人直接说的先告诉引擎（这一轮不受
-    /// 一轮最多说多久的闸管，施工 LV-23）。
+    /// 一轮最多说多久的闸管，施工 LV-23）。还在等主线、没开轮的（施工 LV-76：被打断以后再开的一轮要等旧的那一轮停下），开轮
+    /// 时一起回。
     pub(super) fn merge(&mut self, round: u64, seqs: Vec<u64>, direct: bool, out: &mut Vec<Do>) {
         let Some(main) = self.main.clone() else {
             return;
         };
+        if let Some(job) = self
+            .jobs
+            .iter_mut()
+            .find(|job| job.bound(round) && job.write == Write::Waiting)
+        {
+            job.join(&seqs, direct);
+            return;
+        }
         let Some(job) = self
             .jobs
             .iter()

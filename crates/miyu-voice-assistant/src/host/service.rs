@@ -206,6 +206,7 @@ impl Service {
     /// 引擎还没起来：`not_ready`。
     pub fn hush(&self) -> Result<(), MethodError> {
         self.handle()?;
+        self.shared.hushes.fetch_add(1, Ordering::SeqCst);
         let core_todos = {
             let mut writing = lock(&self.shared.writing);
             let todos = writing.handle(crate::host::desk::now_ms(), In::Hush);
@@ -215,6 +216,12 @@ impl Service {
         };
         self.shared.queue(core_todos);
         Ok(())
+    }
+
+    /// 让它停过几次（按键、命令、说出来的）。
+    #[must_use]
+    pub fn hushes(&self) -> u64 {
+        self.shared.hushes.load(Ordering::SeqCst)
     }
 
     /// 起来以后：读配置、查测试的麦克风、下模型、开会话、起引擎、收音。起不来的说一声，留着不动（方法照常回）。

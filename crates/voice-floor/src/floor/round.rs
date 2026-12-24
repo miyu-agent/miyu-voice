@@ -11,7 +11,7 @@ use super::{
     AiEnd, DONE_MAX, Floor, QUEUE_MAX, RECENT_MAX, SENTENCE_TEXT_MAX, SPOKEN_TEXT_MAX, clip, note,
     push_capped,
 };
-use crate::{Action, Odd, Previous, Reason, Sentence, What, Why};
+use crate::{Action, Odd, Previous, Reached, Reason, Sentence, What, Why};
 
 /// 正在跑的一轮。
 #[derive(Debug, Clone)]
@@ -52,6 +52,18 @@ pub(super) struct Round {
     pub(super) asked: Vec<Waiting>,
     /// 最近一次被人声打断、留下的时刻（施工 LV-70）：普通的、点名的留得太久作废。
     pub(super) parked_at: u64,
+    /// 头一次真的出声的时刻：播放那一头报过开始播（施工 LV-76）。交出「播这一句」到出声之间有一小段，正好这时有人开口的，一
+    /// 个字都没人听到，不算说到一半被打断。
+    pub(super) sounded: Option<u64>,
+    /// 占哪一种原因的位置（留着的时候排在哪、多久作废）：被打断以后再开的一轮是原来那一轮的，别的就是 `reason`（施工 LV-76）。
+    pub(super) place: Reason,
+    /// 被打断以后再开的，连着第几次；别的是 0（施工 LV-76）。
+    pub(super) cuts: u32,
+    /// 等结果超时、当成没有字接着说了的（施工 LV-76）：打断它的那次人声开口的时刻、接着说的时刻。结束在这中间的话认得慢，这
+    /// 时才认出来，还是那次的结果。
+    pub(super) late: Option<(u64, u64)>,
+    /// 最近一次停下、放回最前面的那一句和它播了多久（施工 LV-76：作废时听到了哪里）。
+    pub(super) held: Option<(u64, u64)>,
 }
 
 /// 排着的一句。
@@ -116,11 +128,36 @@ impl Round {
             direct: false,
             asked: Vec::new(),
             parked_at: 0,
+            sounded: None,
+            place: reason,
+            cuts: 0,
+            late: None,
+            held: None,
         }
     }
 }
 
 impl Round {
+    /// 结束在 `end` 的一句话，是等到超时那一次的结果，现在才认出来（[`Round::late`]）。
+    pub(super) fn was_late(&self, end: u64) -> bool {
+        self.late
+            .is_some_and(|(from, to)| (from..=to).contains(&end))
+    }
+
+    /// 听到了哪里：完整播完的那几句，加上停下、放回最前面的那一句播到的地方。
+    pub(super) fn reached(&self) -> Reached {
+        let head = self.queue.front().map(|queued| queued.id);
+        Reached {
+            done: self.done.clone(),
+            cut: self.held.filter(|(id, _)| head == Some(*id)),
+        }
+    }
+
+    /// 人对 AI 说的话能不能并进它：后端还没说结束，不是文字单位的轮、补上名字的轮。
+    pub(super) fn merges(&self) -> bool {
+        self.ending == Ending::No && !self.keeps()
+    }
+
     /// 文字单位的轮、补上名字的轮（施工 LV-36）：排着的句子不因为等空档、等人声说完太久而丢，人对 AI 说的话也不并进它。
     pub(super) fn keeps(&self) -> bool {
         matches!(
@@ -260,6 +297,7 @@ impl Floor {
                 let round = playing.round;
                 if let Some(round) = self.this_round(round) {
                     round.activity = now;
+                    round.sounded.get_or_insert(now);
                 }
             }
             _ if old => note(out, What::Ignore, Why::Switch, 0),
@@ -308,6 +346,7 @@ impl Floor {
             total = round.spoken;
             round.activity = now;
             if completed {
+                round.sounded.get_or_insert(now);
                 if round.done.len() < DONE_MAX {
                     round.done.push(playing.id);
                 }
@@ -336,6 +375,11 @@ impl Floor {
         match self.play_due() {
             Some(due) if now >= due => {
                 note(out, What::Ignore, Why::Odd(Odd::PlayTimeout), 0);
+                // 时长早过了：当它出过声。
+                let round = self.playing.as_ref().map(|playing| playing.round);
+                if let Some(round) = round.and_then(|id| self.this_round(id)) {
+                    round.sounded.get_or_insert(now);
+                }
                 self.end_playing(now, false);
                 true
             }

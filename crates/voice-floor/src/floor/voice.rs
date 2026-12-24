@@ -5,7 +5,7 @@
 //! 听的事件带人声真实的时刻（调用者已经把晚于现在的夹到现在）：攒的人声和人声结束的时刻都照它算，不照事件到的时刻。
 
 use super::{Floor, Voice, note};
-use crate::{Action, Previous, Reached, What, Why};
+use crate::{Action, Previous, What, Why};
 
 /// 为什么打断这一轮。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +22,8 @@ pub(super) enum Cause {
     Cancel,
     /// 一轮说到了最多说多久（施工 LV-23）：只在没有在播的句子时用。
     Cap,
+    /// 等结果超时、已经接着说了，打断它的那句话这时才认出来（施工 LV-76）。
+    Heard,
 }
 
 impl Floor {
@@ -219,22 +221,20 @@ impl Floor {
             Cause::Switch => (Why::Switch, 0),
             Cause::Cancel => (Why::Cancel, 0),
             Cause::Cap => (Why::Capped, 0),
+            Cause::Heard => (Why::Heard, 0),
         };
         let current = self.round.as_ref().map(|round| round.id);
-        let mut reached = Reached {
-            done: self
-                .round
-                .as_ref()
-                .map(|round| round.done.clone())
-                .unwrap_or_default(),
-            cut: None,
-        };
+        let mut reached = self
+            .round
+            .as_ref()
+            .map(super::Round::reached)
+            .unwrap_or_default();
         if let Some(playing) = self.playing.as_mut() {
             let started = playing.started.unwrap_or(playing.emitted);
             let played = now.saturating_sub(started).min(playing.duration);
             let left = playing.duration - played;
             let ours = current == Some(playing.round);
-            if matches!(cause, Cause::Voice(_)) && left < self.config.nearly_done {
+            if matches!(cause, Cause::Voice(_) | Cause::Heard) && left < self.config.nearly_done {
                 if ours && !playing.finishing {
                     playing.finishing = true;
                     reached.done.push(playing.id);
@@ -276,6 +276,8 @@ impl Floor {
         } else if parked == 0 {
             note(out, What::Ignore, Why::Hush, 0);
         }
+        // 被打断以后要开的一轮也不开了（施工 LV-76）。
+        self.pending.cutoff = None;
         // 打断的那一轮收尾时可能刚记下要补上名字：一起清掉。
         self.clear_units();
     }
@@ -302,6 +304,7 @@ impl Floor {
     pub(super) fn address(&mut self, now: u64, on: bool, out: &mut Vec<Action>) {
         if on {
             self.drop_parked(now, None, Why::AddressOn, out);
+            self.pending.cutoff = None;
             if self.ai_speaking() {
                 self.cut_off(now, Cause::Address, out);
             }

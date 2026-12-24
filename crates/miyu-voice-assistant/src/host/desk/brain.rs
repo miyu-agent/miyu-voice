@@ -87,9 +87,14 @@ impl Brain for TalkBrain {
     }
 
     fn start(&mut self, start: &Start) {
-        // 记在引擎记下「这一轮开始了」以前（同一个线程上紧接着），字幕的 `round started` 就带得上。
+        // 记在引擎记下「这一轮开始了」以前（同一个线程上紧接着），字幕的 `round started` 就带得上。被打断以后再开的（施工
+        // LV-76）带被打断的那一轮的几条：直播包照旧认得回的是谁。
+        let texts = start.cut.map_or_else(
+            || self.seqs(&start.lines),
+            |round| self.shared.seqs_of(round),
+        );
         let mut seqs = lock(&self.shared.round_seqs);
-        seqs.push_back((start.round, self.seqs(&start.lines)));
+        seqs.push_back((start.round, texts));
         while seqs.len() > STARTS_MAX {
             seqs.pop_front();
         }

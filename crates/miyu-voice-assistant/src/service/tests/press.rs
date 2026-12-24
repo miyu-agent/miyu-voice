@@ -178,16 +178,56 @@ fn a_press_at_any_other_time_opens_the_address_switch() {
     let rig = in_scene();
     rig.saying();
     rig.said("finished");
+    super::round(&rig.service, "ended");
     opened(&rig, "自己说完了");
+
+    // 施工 LV-76：还在写、一个字都没出声的不算在说。
+    let rig = in_scene();
+    super::round(&rig.service, "started");
+    opened(&rig, "还没出声");
 
     let rig = in_scene();
     opened(&rig, "从来没说过话");
 
-    // 留着的那一轮已经作废了（别处让它停了）：没有要停的了。
+    // 被停下以后别处让它停过了（命令、说出来的）：没有要停的了。
     let rig = in_scene();
     rig.held(Duration::from_secs(1));
+    rig.service.host.hush().unwrap();
     super::round(&rig.service, "interrupted");
-    opened(&rig, "留着的作废了");
+    assert_eq!(rig.toggle(), json!({"listening": true}));
+    assert_eq!(rig.controls(), ["Hush", "Address(true)"]);
+}
+
+/// 施工 LV-76：一轮开了口、还没说完，正好在两句之间的空隙里（下一句还在合成）按：也是让它停。
+#[test]
+fn a_press_between_two_sentences_makes_it_stop() {
+    let rig = in_scene();
+    super::round(&rig.service, "started");
+    rig.saying();
+    rig.said("finished");
+    assert_eq!(rig.toggle(), stopped());
+    assert_eq!(rig.controls(), ["Hush"]);
+    // 停过了：再按一下是打开「对它说」。
+    assert_eq!(rig.toggle(), json!({"listening": true}));
+
+    // 别的轮到头了不碍这一轮。
+    let rig = in_scene();
+    rig.saying();
+    rig.said("finished");
+    rig.service
+        .staged(&json!({"kind": "round", "round": 7, "state": "interrupted"}));
+    assert_eq!(rig.toggle(), stopped());
+}
+
+/// 施工 LV-76：主播开口停下它、他说的话认出来了，旧的那一轮跟着作废，听过以后正要再开一轮：3 秒以内按还是让它停。
+#[test]
+fn a_press_right_after_the_old_round_was_dropped_still_makes_it_stop() {
+    let rig = in_scene();
+    rig.held(Duration::from_secs(2));
+    super::round(&rig.service, "interrupted");
+    super::round(&rig.service, "started");
+    assert_eq!(rig.toggle(), stopped());
+    assert_eq!(rig.controls(), ["Hush"]);
 }
 
 #[test]

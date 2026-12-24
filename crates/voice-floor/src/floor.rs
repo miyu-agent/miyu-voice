@@ -17,8 +17,8 @@
 //! 才能开，一个单位一轮；同一类照进队的先后，队头没好就等；排着的单位、文字单位的轮里排着的句子都不因为等久了丢掉。
 //!
 //! 被人声打断的轮（施工 LV-47，`park.rs`）：文字单位、补上名字、人对 AI 说话的轮不作废，留着（被打断的那一句和后面的都在），
-//! 等打断它的那句话有了结果、照平常开一轮的条件再接着说；「让它停」、换会话、收住、打开「对它说」（施工 LV-69）、普通的
-//! 和点名的留得太久（施工 LV-70）才作废。
+//! 等打断它的那句话的结果：没有字的照平常开一轮的条件再接着说；有字的作废，听过以后再开一轮决定接着说什么（施工 LV-76，
+//! `cutoff.rs`）。「让它停」、换会话、收住、打开「对它说」（施工 LV-69）、普通的和点名的留得太久（施工 LV-70）也作废。
 //!
 //! 人一开口就停（施工 LV-62，`onset.rs`）：能留着的轮正在播一句、剩下的不少于 500 毫秒时，开口的那一刻就停下这一句（放回排着的
 //! 最前面），不再压低着接着播；人声攒够 `cut_after` 再留着这一轮，没攒够（短的一声）就在人声结束以后从这一句的开头接着播。
@@ -26,6 +26,7 @@
 mod ask;
 mod cap;
 mod config;
+mod cutoff;
 mod gap;
 mod onset;
 mod park;
@@ -53,6 +54,7 @@ pub use types::{
     Situation, Start, State, What, Why, Written,
 };
 
+use cutoff::Said;
 use onset::Stopped;
 use park::Gate;
 use rng::Rng;
@@ -107,6 +109,8 @@ pub struct Floor {
     parked: Vec<Round>,
     /// 留着的轮在等打断它的那句话的结果（施工 LV-47）；没有留着的轮是 `None`。
     gate: Option<Gate>,
+    /// 最近听到的几句有字的话（施工 LV-76）：打断它的那句话有没有字、是哪几行。
+    heard: VecDeque<Said>,
     /// 最近一次接着说的是哪一轮（施工 LV-47）：它的下一句不按同一轮的 0 间隔。
     resumed: Option<u64>,
     /// 人一开口就停下的那一句（施工 LV-62）：还没定是不是短的一声，或者因为短的一声重播过了。
@@ -220,6 +224,8 @@ pub struct Held {
     pub addressed: usize,
     /// 要补上名字的付费文字。
     pub owed: usize,
+    /// 被打断以后要开的一轮（施工 LV-76）。
+    pub cutoff: usize,
     /// 这一轮排着的句子。
     pub queued: usize,
     /// 这一轮记着的完整播完的句子。
@@ -252,6 +258,7 @@ impl Floor {
             round: None,
             parked: Vec::new(),
             gate: None,
+            heard: VecDeque::new(),
             resumed: None,
             stopped: None,
             rounds: 0,
@@ -302,6 +309,7 @@ impl Floor {
             self.begin_due(),
             self.gate_due(),
             self.expire_parked_due(),
+            self.expire_cutoff_due(),
             self.expire_waiting_due(),
             self.ask_due(),
         ]
@@ -343,8 +351,8 @@ impl Floor {
         held
     }
 
-    /// 还有没说完的（施工 LV-47：口头让它停只在这时认）：正在播、有正在跑的一轮、有留着的轮、队里有单位、欠着补谢，或者有等着请
-    /// 宿主写的文字（施工 LV-70）。
+    /// 还有没说完的（施工 LV-47：口头让它停只在这时认）：正在播、有正在跑的一轮、有留着的轮、队里有单位、欠着补谢，有等着请
+    /// 宿主写的文字（施工 LV-70），或者被打断以后要再开一轮（施工 LV-76）。
     #[must_use]
     pub fn unspoken(&self) -> bool {
         let pending = &self.pending;
@@ -356,6 +364,7 @@ impl Floor {
             || !pending.owners.is_empty()
             || !pending.owed.is_empty()
             || !pending.waiting.is_empty()
+            || pending.cutoff.is_some()
     }
 
     /// 时间往前走；往回走的按上一次算。
@@ -416,6 +425,7 @@ impl Floor {
                 || self.cap(now, out)
                 || self.settle_parked(now, out)
                 || self.expire_parked(now, out)
+                || self.expire_cutoff(now, out)
                 || self.expire_waiting(now, out)
                 || self.finish(now, out)
                 || self.release(now, out)

@@ -86,7 +86,8 @@ fn a_half_second_voice_replays_the_sentence_300_ms_after_it_ends() {
     assert_eq!(stage.floor.state(), State::Quiet);
 }
 
-/// 人声攒够 0.8 秒：交 `Park`，没有第二次 `Hold`；人说完、那句话的判断到了以后 `Resume`，从第 1 句的开头播。
+/// 人声攒够 0.8 秒：交 `Park`，没有第二次 `Hold`；没有认出字的（施工 LV-76：有字的不再接着说，见
+/// `cutoff/tests.rs`），等满 3 秒 `Resume`，从第 1 句的开头播。
 #[test]
 fn a_voice_that_adds_up_to_800_ms_parks_without_a_second_hold() {
     let (mut stage, first) = speaking(3);
@@ -104,12 +105,11 @@ fn a_voice_that_adds_up_to_800_ms_parks_without_a_second_hold() {
     let quiet = onset + 2_000;
     stage.at(quiet, Event::Quiet { at: quiet });
     stage.until(quiet + 1_000);
-    assert_eq!(ids(&stage), [1], "人说完了、判断没到：不重播");
-    stage.at(quiet + 1_000, judged("l2", To::Other, quiet));
+    assert_eq!(ids(&stage), [1], "人说完了、还在等结果：不重播");
     stage.until(quiet + 20_000);
     let resumes = stage.find(|action| matches!(action, Action::Resume { .. }));
     assert_eq!(resumes.len(), 1);
-    assert!(resumes[0].0 >= quiet + 1_000);
+    assert_eq!(resumes[0].0, quiet + 3_000);
     let plays = stage.plays();
     assert_eq!(ids(&stage), [1, 1, 2]);
     assert!(plays[1].0 >= resumes[0].0);

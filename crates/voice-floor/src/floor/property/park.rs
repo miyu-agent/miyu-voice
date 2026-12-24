@@ -1,6 +1,6 @@
 //! 性质测试的检查（施工 LV-47）：被人声打断、留着的文字单位（付费、点名、普通、主人、补上名字）最后要么播完（收尾），
 //! 要么被「让它停」、换会话、收住、说够了、「对它说」打开时作废，普通的、点名的留着超过 20 秒也作废（施工 LV-70），不会悄悄
-//! 消失；只有能留着的原因才留着；接着说的只能是留着的。
+//! 消失；打断它的人说了话的也作废（施工 LV-76，另见 `cutoff.rs`）；只有能留着的原因才留着；接着说的只能是留着的。
 
 use std::collections::BTreeMap;
 
@@ -35,7 +35,7 @@ pub(super) fn check_parked(record: &[(u64, Item)], before: u64) -> Vec<String> {
                     Some(Reason::Unsure | Reason::Silence) | None => {
                         problems.push(format!("{at}: parked round {round} ({reason:?})"));
                     }
-                    Some(Reason::Addressed) => {}
+                    Some(Reason::Addressed | Reason::CutOff) => {}
                     Some(_) => {
                         open.entry(*round).or_insert(*at);
                     }
@@ -58,7 +58,12 @@ pub(super) fn check_parked(record: &[(u64, Item)], before: u64) -> Vec<String> {
                 What::Interrupt(round) if open.contains_key(&round) => {
                     if matches!(
                         note.why,
-                        Why::Hush | Why::Switch | Why::Cancel | Why::Capped | Why::AddressOn
+                        Why::Hush
+                            | Why::Switch
+                            | Why::Cancel
+                            | Why::Capped
+                            | Why::AddressOn
+                            | Why::Heard
                     ) || note.why == Why::Late
                         && matches!(reasons.get(&round), Some(Reason::Named | Reason::Plain))
                         && open.get(&round).is_some_and(|since| *at >= since + 20_000)

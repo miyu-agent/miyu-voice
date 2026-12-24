@@ -23,6 +23,7 @@ mod standing;
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::Duration;
 
@@ -313,6 +314,7 @@ impl Desk {
             Work::Unsaid { round, texts } => self.feed(In::Unsaid { round, texts }),
             Work::Hushed => {
                 self.journal.note("hush", json!({"by": "voice"}));
+                self.shared.hushes.fetch_add(1, Ordering::SeqCst);
                 self.feed(In::Hush);
             }
             Work::Over { round, cut } => self.over(round, cut),

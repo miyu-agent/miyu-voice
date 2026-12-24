@@ -5,7 +5,7 @@
 # ALSA 的 file 插件写进管道，record_paced.py 照实时的速度读、每 10 毫秒量一次（同 gap.sh 的办法），talk_measure.py 找出一句句。
 #   run-talk.sh roundtrip|duck|blip|stop|unsure|scene|paid|readout|saytool|saytext|banned|pace|runaway|aside|cap|people|
 #               parallel|lanes|silent|stopall|ownerlane|longtask|longsilent|resume|resumeowner|typed|report|cleared|twice|
-#               press|strict|giveway|recall
+#               press|strict|giveway|recall|correct
 # 后三个是施工 LV-9 的场景：假的直播包（tools/e2e/fake-live，程序是 target/<PROFILE>/examples/fake_live）也装进去，它造 live:test 的
 # 会话、经 conversation.scene 交给试用包、照脚本往会话里记文字并 conversation.write；试用包推来的字幕事件写进 $D/live/received.jsonl。
 #   scene：切到 live:test 以后 3 秒来一条普通的文字（施工 LV-11：切换不带「让它停」的 30 秒，看它多久开始一轮）；之后打开
@@ -80,6 +80,11 @@
 #   一条（external 是 live:owner）：当场写，direct。
 #   recall：一条普通的在写（假模型 6 秒才回）的时候主播说一句：收回（打断那一轮），这时又来一条；主播说完以后两条一起重新请，
 #   当前情况那一句是「有人说过话」的那一种，最后只播重新写的那一份。
+# 施工 LV-76（被打断以后听过再决定接着说什么，上面 LV-47 那两个场景的后半句改了）：
+#   resume：那个人的话认出来以后，回第一条的那一轮作废（interrupted，会话里有「听到了哪里」那句事实），静够以后另开一轮回那个人的那
+#   一行，假模型选择不说：旧的第二、三句都不再播。resumeowner、duck：说的话是对 AI 说的，只回那一句，旧的不再说。
+#   correct：和 resume 一样，先说话的是没登记的人，叠进去的是主播的一句（素材里没有「不对，是乙不是甲」，用现成的一句，假模型照收到
+#   的那几个字回一句改口的话）：第二句停下以后不再出现，接着念的是改口的那一句，字幕的 round 带同一条弹幕。
 # 要的环境变量：MIYU_VOICE_E2E（暂存目录，绝对路径）、MIYU_HOME（空的数据根）、TALK_AUDIO（一男一女的 16 kHz 单声道录音，
 # 男的是主播：LV-1 的素材，片段的时刻照它写死）、TALK_ASR（SenseVoice 模型目录）、TALK_VAD（silero_vad.onnx）、
 # TALK_SPK（wespeaker_zh_cnceleb_resnet34.onnx）。可选：MIYU_BIN（默认 PATH 里的 miyu）、PROFILE（debug）、CHAT_PORT、TTS_PORT。
@@ -94,8 +99,8 @@ M=${MIYU_BIN:-miyu}
 V=$(cd "$(dirname "$0")/../.." && pwd)
 P=${PROFILE:-debug}
 SC=${1:-}
-case "$SC" in roundtrip|duck|blip|stop|unsure|scene|paid|readout|saytool|saytext|banned|pace|runaway|aside|cap|people|parallel|lanes|silent|stopall|ownerlane|longtask|longsilent|resume|resumeowner|typed|report|cleared|twice|press|strict|giveway|recall) ;; *) echo "usage: run-talk.sh roundtrip|duck|blip|stop|unsure|scene|paid|readout|saytool|saytext|banned|pace|runaway|aside|cap|people|parallel|lanes|silent|stopall|ownerlane|longtask|longsilent|resume|resumeowner|typed|report|cleared|twice|press|strict|giveway|recall" >&2; exit 2;; esac
-LIVE=; case "$SC" in scene|paid|readout|saytool|saytext|banned|pace|runaway|aside|cap|parallel|lanes|silent|stopall|ownerlane|longtask|longsilent|resume|resumeowner|typed|report|cleared|twice|press|strict|giveway|recall) LIVE=1 ;; esac
+case "$SC" in roundtrip|duck|blip|stop|unsure|scene|paid|readout|saytool|saytext|banned|pace|runaway|aside|cap|people|parallel|lanes|silent|stopall|ownerlane|longtask|longsilent|resume|resumeowner|typed|report|cleared|twice|press|strict|giveway|recall|correct) ;; *) echo "usage: run-talk.sh roundtrip|duck|blip|stop|unsure|scene|paid|readout|saytool|saytext|banned|pace|runaway|aside|cap|people|parallel|lanes|silent|stopall|ownerlane|longtask|longsilent|resume|resumeowner|typed|report|cleared|twice|press|strict|giveway|recall|correct" >&2; exit 2;; esac
+LIVE=; case "$SC" in scene|paid|readout|saytool|saytext|banned|pace|runaway|aside|cap|parallel|lanes|silent|stopall|ownerlane|longtask|longsilent|resume|resumeowner|typed|report|cleared|twice|press|strict|giveway|recall|correct) LIVE=1 ;; esac
 case "$S" in /*) ;; *) echo "MIYU_VOICE_E2E must be absolute" >&2; exit 2;; esac
 [ -z "$(ls -A "$MIYU_HOME" 2>/dev/null)" ] || { echo "MIYU_HOME is not empty: $MIYU_HOME" >&2; exit 2; }
 SRC=${TALK_AUDIO:?}; ASR=${TALK_ASR:?}; VAD=${TALK_VAD:?}; SPK=${TALK_SPK:?}; KWS=${TALK_KWS:?}
@@ -127,6 +132,8 @@ case $SC in
   ownerlane) MIC=(silence:20 "$HOST" silence:50) ;;
   # resume：主播先说一句（这样后来的那个人不是「这里只有一个人、AI 刚说完」，判断不会当成在回 AI），再安静。
   resume) MIC=(silence:14 "$HOST" silence:80) ;;
+  # correct：先说话的是另一个人，主播后来的那一句才不会当成「这里只有一个人，在回 AI」。
+  correct) MIC=(silence:14 "$GUEST" silence:80) ;;
   typed|report|cleared|twice|press) MIC=(silence:120) ;;
   resumeowner) MIC=(silence:90) ;;
   readout) MIC=(silence:20 "$HOST" silence:30) ;;
@@ -137,7 +144,7 @@ esac
 READ_TEXT='那今天这期视频主要是请你来体验一下linux系统。'
 python3 -I $V/tools/e2e/talk_mic.py $D/mic.wav "${MIC[@]}" > $D/mic.json || exit 1
 AFTER=
-case $SC in duck|resume) AFTER=$GUEST ;; blip) AFTER=$BLIP ;; resumeowner|press) AFTER=$HOST2 ;; esac
+case $SC in duck|resume) AFTER=$GUEST ;; blip) AFTER=$BLIP ;; resumeowner|press|correct) AFTER=$HOST2 ;; esac
 if [ -n "$AFTER" ]; then
   python3 -I $V/tools/e2e/talk_mic.py $D/after.wav "$AFTER" > /dev/null || exit 1
   export MIYU_TALK_TEST_MIC_AFTER=$D/after.wav MIYU_TALK_TEST_MIC_CUE=$D/cue
@@ -178,7 +185,8 @@ case $SC in
     FIRST='{"match": "清空以前", "chunks": ["'"$LONG"'"], "pause": 0.05, "prompt_tokens": 5500}, {"match": "自动压缩", "chunks": ["'"$LONG"'"], "pause": 0.05}, {"match": "压缩以后", "chunks": ["压缩以后的回答。嗯"], "pause": 0.05}, {"match": "清空以后", "chunks": ["清空以后的回答。嗯"], "pause": 0.05}' ;;
   twice) LONG="$(printf '这是一段很长的回答%.0s' $(seq 150))说完了。嗯"; MED="$(printf '中等长度的回答%.0s' $(seq 60))说完了。嗯"
     FIRST='{"match": "清空以前", "chunks": ["'"$LONG"'"], "pause": 0.05}, {"match": "短一", "chunks": ["'"$MED"'"], "pause": 0.05}, {"match": "短二", "chunks": ["'"$MED"'"], "pause": 0.05}, {"match": "短三", "chunks": ["'"$MED"'"], "pause": 0.05}, {"match": "两份吗", "chunks": ["两份吗的回答。嗯"], "pause": 0.05}' ;;
-  resume) FIRST='{"match": "第一条", "chunks": ["第一句话先说一下今天要做的几件事情。", "第二句话讲一讲安装系统之前要准备什么东西。", "第三句话说完以后我们就正式开始动手装吧。"], "pause": 0.05}, {"tool": "stay_silent"}' ;;
+  resume) FIRST='{"match": "第一条", "chunks": ["第一句话先说一下今天要做的几件事情。", "第二句话讲一讲安装系统之前要准备什么东西。", "第三句话说完以后我们就正式开始动手装吧。"], "pause": 0.05}, {"tool": "stay_silent"}, {"tool": "stay_silent"}' ;;
+  correct) FIRST='{"match": "第一条", "chunks": ["第一句话先说一下今天要做的几件事情。", "第二句话讲的是安装的时候要选甲这个盘。", "第三句话说完以后我们就正式开始动手装吧。"], "pause": 0.05}, {"match": "一旁辅助", "chunks": ["刚才说错了，应该选乙这个盘。"], "delay": 0.8, "pause": 0.05}, {"tool": "stay_silent"}' ;;
   resumeowner) FIRST='{"match": "第一条", "chunks": ["第一句话先说一下今天要做的几件事情。", "第二句话讲一讲安装系统之前要准备什么东西。", "第三句话说完以后我们就正式开始动手装吧。"], "pause": 0.05}, {"chunks": ["好的，主人的话我先回一下。"], "pause": 0.05}' ;;
   longsilent) FIRST='{"match": "第一条要查", "tool": "history", "args": {"query": "样本"}, "delay": 3, "again": 1, "again_delay": 3, "then": {"chunks": ["查好了。"], "pause": 0.05}}, {"match": "第二条", "chunks": ["第二条马上回。"], "pause": 0.05}' ;;
   people) FIRST='{"silent": true}' ;;
@@ -250,7 +258,7 @@ if [ -n "$LIVE" ]; then
     report) STEPS='{"at": 20000, "do": "post", "id": "live:u1001", "from": "观众甲", "text": "第一条", "kind": "plain"}, {"at": 20500, "do": "post", "id": "live:u1002", "from": "观众乙", "text": "第二条", "kind": "plain"}' ;;
     cleared) STEPS='{"at": 6000, "do": "post", "id": "live:u1001", "from": "观众甲", "text": "清空以前", "kind": "plain"}, {"at": 12000, "do": "post", "id": "live:u1004", "from": "观众丁", "text": "自动压缩", "kind": "plain"}, {"at": 52000, "do": "post", "id": "live:u1003", "from": "观众丙", "text": "压缩以后", "kind": "plain"}, {"at": 76000, "do": "post", "id": "live:u1002", "from": "观众乙", "text": "清空以后", "kind": "plain"}' ;;
     twice) STEPS='{"at": 6000, "do": "post", "id": "live:u1001", "from": "观众甲", "text": "清空以前", "kind": "plain"}, {"at": 12000, "do": "post", "id": "live:u1002", "from": "观众乙", "text": "短一", "kind": "plain"}, {"at": 18000, "do": "post", "id": "live:u1003", "from": "观众丙", "text": "短二", "kind": "plain"}, {"at": 44000, "do": "post", "id": "live:u1004", "from": "观众丁", "text": "短三", "kind": "plain"}, {"at": 70000, "do": "post", "id": "live:u1005", "from": "观众戊", "text": "两份吗", "kind": "plain"}' ;;
-    resume) STEPS='{"at": 25000, "do": "post", "id": "live:u1001", "from": "观众甲", "text": "第一条", "kind": "plain"}' ;;
+    resume|correct) STEPS='{"at": 25000, "do": "post", "id": "live:u1001", "from": "观众甲", "text": "第一条", "kind": "plain"}' ;;
     resumeowner) STEPS='{"at": 12000, "do": "post", "id": "live:u1001", "from": "观众甲", "text": "第一条", "kind": "plain"}' ;;
     longsilent) STEPS='{"at": 3000, "do": "post", "id": "live:u1001", "from": "观众甲", "text": "第一条要查", "kind": "plain"}, {"at": 4000, "do": "post", "id": "live:u1002", "from": "观众乙", "text": "第二条", "kind": "plain"}' ;;
     saytool) STEPS='{"at": 3000, "do": "post", "id": "live:u1001", "from": "样本观众", "text": "主播晚上好", "kind": "plain"}, {"at": 10000, "do": "post", "id": "live:u1002", "from": "样本观众", "text": "第二条", "kind": "plain"}' ;;
@@ -277,7 +285,7 @@ JSON
 fi
 # scene：「对它说」开着 15 秒没人说话会自己关掉（LV-2），主播在 20 秒处开口，所以等到 T0 加 10 秒再打开。
 case $SC in scene|ownerlane|resumeowner) sleep "$(python3 -I -c "import sys, time; print(max(0.0, float(sys.argv[1]) + 10 - time.time()))" $T0)" ;; esac
-case $SC in unsure|paid|readout|pace|runaway|aside|cap|people|parallel|lanes|silent|stopall|longtask|longsilent|resume|typed|report|cleared|twice|press|strict|giveway|recall) ;; *) say "talk: $($M listen on 2>&1)" ;; esac
+case $SC in unsure|paid|readout|pace|runaway|aside|cap|people|parallel|lanes|silent|stopall|longtask|longsilent|resume|typed|report|cleared|twice|press|strict|giveway|recall|correct) ;; *) say "talk: $($M listen on 2>&1)" ;; esac
 say "status:"; $M listen status 2>&1 | sed -n '1,4p'
 
 case $SC in
@@ -349,7 +357,7 @@ for line in open(sys.argv[1]):
         HH "session.compact {\"session\": \"$SID\"}"
         sleep ${WAIT:-25} ;;
     esac ;;
-  resume|resumeowner)
+  resume|resumeowner|correct)
     # 第二句开播（字幕事件里第二个 saying）以后 1 秒写下记号文件，叠进第二段麦克风。
     for _ in $(seq 400); do [ "$(grep -a -o '"kind":"saying"' $D/live/received.jsonl 2>/dev/null | wc -l)" -ge 2 ] && break; sleep 0.1; done
     sleep ${CUE_DELAY:-1}; CUE_AT=$(date +%s.%N); : > $D/cue; echo "$CUE_AT" > $D/cue_at; say "cue written at $CUE_AT"
@@ -508,7 +516,7 @@ for l in open(sys.argv[1]):
     d=json.loads(l)
     for e in d['params'].get('events', []): print(d['at'], json.dumps(e, ensure_ascii=False))
 " $D/live/received.jsonl 2>/dev/null
-  case $SC in paid|runaway|saytool|saytext|aside|parallel|lanes|silent|stopall|ownerlane|longtask|longsilent|resume|resumeowner|typed|report|cleared|twice|duck|blip|stop|scene|readout|banned|pace|cap|press|strict|giveway|recall)
+  case $SC in paid|runaway|saytool|saytext|aside|parallel|lanes|silent|stopall|ownerlane|longtask|longsilent|resume|resumeowner|typed|report|cleared|twice|duck|blip|stop|scene|readout|banned|pace|cap|press|strict|giveway|recall|correct)
     echo "--- units (LV-43): caption events, order, gaps, lanes, busy"
     python3 -I $V/tools/e2e/units_report.py $D $MIYU_HOME ;;
   esac
@@ -533,13 +541,27 @@ for line in open(sys.argv[1]):
 PY
     grep -a -E '"kind":"(start|delete|cleared)"|Stopped|Round \{' $MIYU_HOME/var/lib/voice-assistant/talk.log 2>/dev/null | cut -c1-200 | tail -25 ;;
   esac
-  case $SC in resume|resumeowner|duck|typed)
+  case $SC in resume|resumeowner|duck|typed|correct)
     echo "--- resume (LV-47): held, interrupts, the heard fact"
     echo "said held: $(grep -a -o '"outcome":"held"' $D/live/received.jsonl 2>/dev/null | wc -l)"
     echo "round interrupted: $(grep -a -o '"state":"interrupted"' $D/live/received.jsonl 2>/dev/null | wc -l)"
     echo "session.interrupt by the trial: $(grep -a -c '"kind":"interrupt"' $MIYU_HOME/var/lib/voice-assistant/talk.log 2>/dev/null)"
     echo "the heard fact in the sessions: $(cat $MIYU_HOME/root/sessions/*/0*.jsonl 2>/dev/null | grep -a -c 'cut in while you were speaking')"
-    grep -a -E 'Park|Resume|Hold' $MIYU_HOME/var/lib/voice-assistant/talk.log 2>/dev/null | grep -a -o '"at":[0-9]*,"entry":"Floor(Note { what: [A-Za-z]*([0-9]*)' | cut -c1-120 ;;
+    # 施工 LV-76：停下的那一句以后有没有再播过、后来念的是什么、那一轮的当前情况。
+    python3 -I - $D <<'EOF'
+import json, sys
+events = [e for l in open(sys.argv[1] + "/live/received.jsonl") for e in json.loads(l)["params"].get("events", [])]
+held = [i for i, e in enumerate(events) if e["kind"] == "said" and e["outcome"] == "held"]
+if held:
+    first = events[held[0]]
+    later = [e for e in events[held[0]:] if e["kind"] == "saying"]
+    old = [e["text"] for e in later if e["round"] == first["round"]]
+    print(f"said again by the interrupted round {first['round']} after it was held: {old}")
+    print(f"said by later rounds: {[(e['round'], e['text']) for e in later if e['round'] != first['round']]}")
+    print(f"rounds: {[(e['round'], e['state'], e.get('seqs')) for e in events if e['kind'] == 'round']}")
+EOF
+    echo "the cut-off tail in the sessions: $(cat $MIYU_HOME/root/sessions/*/0*.jsonl 2>/dev/null | grep -a -c 'You were cut off before you finished')"
+    grep -a -E 'Park|Resume|Hold|CutOff' $MIYU_HOME/var/lib/voice-assistant/talk.log 2>/dev/null | grep -a -o '"at":[0-9]*,"entry":"Floor(Note { what: [A-Za-z]*([0-9]*)' | cut -c1-120 ;;
   esac
   if [ $SC = pace ]; then
     echo "--- pace (LV-17): plain_after_ms in conversation.status, and the gap between the two plain rounds"

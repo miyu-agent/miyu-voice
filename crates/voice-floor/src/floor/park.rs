@@ -1,21 +1,20 @@
-//! 被人声打断以后接着说（施工 LV-47）。
+//! 被人声打断的轮留着，等打断它的那句话的结果（施工 LV-47）；那句话有字就作废（施工 LV-76，`cutoff.rs`），没有字才接着说。
 //!
 //! 人声攒够 `cut_after` 时正在说的一轮，原因是文字单位（付费、点名、普通、主人）、补上名字、人对 AI 说话的，不作废：
 //! 正在播的那一句剩下不到 500 毫秒的让它播完，别的交 [`Action::Hold`]（停下但留着，整句放回排着的句子的最前面），这一轮
 //! 挪进留着的轮（[`Action::Park`]），不交「打断这一轮」。留着的轮一类最多一个，算它那一类队的队头（人对 AI 说话的那一类在
 //! 「等着的人对 AI 说的话」后面、所有文字前面）。
 //!
-//! 接着说（[`Action::Resume`]）要两样：打断它的那句话有了结果（收到一个结束不早于那一次人声开口的判断，或者人声结束以后过了
-//! `resume_wait` 还没有，当成不是对 AI 说的），等的时候不开别的轮（那句话是对 AI 说的，判断一到场控就为它开一轮，不在这里
-//! 拦）；再照它那一类平常开一轮的条件。留着的轮后端说结束了、排着的也空了，就地按正常结束收尾。「让它停」、换会话、收住、
-//! 打开「对它说」（施工 LV-69）、普通的和点名的留着超过 `park_keep`（施工 LV-70）时作废（照旧交「打断这一轮」，听到了哪里是
-//! 完整播完的那几句）。
+//! 接着说（[`Action::Resume`]）要两样：人声结束以后过了 `resume_wait` 还没有结果（当成没有字的一声），等的时候不开别的轮；
+//! 再照它那一类平常开一轮的条件。收到一个结束不早于那一次人声开口的判断就是有字，作废。留着的轮后端说结束了、排着的也空了，
+//! 就地按正常结束收尾。「让它停」、换会话、收住、打开「对它说」（施工 LV-69）、普通的和点名的留着超过 `park_keep`（施工
+//! LV-70）时也作废。作废都交「打断这一轮」，听到了哪里是完整播完的那几句，加上停下的那一句播到的地方（施工 LV-76）。
 //!
 //! 施工 LV-62 起正在播的那一句多半在人开口时已经停下、放回去了（`onset.rs`）：攒够 `cut_after` 时这里只留着这一轮，不再停。
 
 use super::round::{Closing, Ending, Queued, Round};
 use super::{AiEnd, Floor, Playing, note};
-use crate::{Action, Previous, Reached, Reason, What, Why};
+use crate::{Action, Previous, Reason, What, Why};
 
 /// 在等打断它的那句话的结果。
 #[derive(Debug, Clone, Copy)]
@@ -36,24 +35,25 @@ pub(super) fn parkable(reason: Reason) -> bool {
             | Reason::Owner
             | Reason::Thanks
             | Reason::Addressed
+            | Reason::CutOff
     )
 }
 
-/// 留着的轮占哪一类（一类最多一个）：点名和普通同一类。
-fn class(reason: Reason) -> u8 {
+/// 留着的轮占哪一类（一类最多一个）：点名和普通同一类。被打断以后再开的照它占的位置（[`Round::place`]）问。
+pub(super) fn class(reason: Reason) -> u8 {
     match reason {
         Reason::Paid => 0,
         Reason::Named | Reason::Plain => 1,
         Reason::Owner => 2,
         Reason::Thanks => 3,
         Reason::Addressed => 4,
-        Reason::Unsure | Reason::Silence => 5,
+        Reason::Unsure | Reason::Silence | Reason::CutOff => 5,
     }
 }
 
-/// 留得太久要作废的：普通的、点名的（施工 LV-70）。
+/// 留得太久要作废的：普通的、点名的（施工 LV-70）；还没出过声的不算（施工 LV-76：没有旧话可重说，作废了那几条就没有回）。
 fn expires(round: &Round) -> bool {
-    matches!(round.reason, Reason::Named | Reason::Plain)
+    round.sounded.is_some() && matches!(round.place, Reason::Named | Reason::Plain)
 }
 
 /// 停下正在播的这一句、留着（施工 LV-47、LV-62）：交 [`Action::Hold`]、记一笔，这一句整句放回 `round` 排着的句子的最前面，
@@ -71,6 +71,7 @@ pub(super) fn hold(
     out.push(Action::Hold { id: playing.id });
     note(out, What::Hold(playing.id), why, waited);
     round.spoken = round.spoken.saturating_add(played);
+    round.held = Some((playing.id, played));
     round.queue.push_front(Queued {
         id: playing.id,
         text: playing.text,
@@ -97,6 +98,8 @@ impl Floor {
             .as_mut()
             .filter(|playing| playing.round == round.id)
         {
+            // 播到这时还没报开始播的（播放那一头漏报）：当它出过声。
+            round.sounded.get_or_insert(now);
             let started = playing.started.unwrap_or(playing.emitted);
             let played = now.saturating_sub(started).min(playing.duration);
             if playing.duration - played < nearly_done {
@@ -121,7 +124,7 @@ impl Floor {
         if let Some(index) = self
             .parked
             .iter()
-            .position(|old| class(old.reason) == class(round.reason))
+            .position(|old| class(old.place) == class(round.place))
         {
             let old = self.parked.remove(index);
             self.discard(now, &old, Why::Persisted, out);
@@ -135,6 +138,8 @@ impl Floor {
         self.wait = None;
         out.push(Action::Park { round: id });
         note(out, What::Park(id), Why::Persisted, heard);
+        // 同一次人声前面的半句可能已经认出来了（施工 LV-76）。
+        self.cut_result(now, None, out);
     }
 
     /// 作废留着的轮：`which` 是 `None` 的全部（「让它停」、换会话、打开「对它说」），`Some` 的只那一轮（收住）。交回作废了
@@ -183,12 +188,17 @@ impl Floor {
             .min()
     }
 
-    /// 一轮留着的作废：交「打断这一轮」，听到了哪里是它完整播完的那几句。
-    fn discard(&mut self, now: u64, round: &Round, why: Why, out: &mut Vec<Action>) {
-        let reached = Reached {
-            done: round.done.clone(),
-            cut: None,
-        };
+    /// 一轮留着的作废：交「打断这一轮」，听到了哪里是它完整播完的那几句（人声打断时让它播完的那一句也算），加上停下的那一句播到
+    /// 的地方。
+    pub(super) fn discard(&mut self, now: u64, round: &Round, why: Why, out: &mut Vec<Action>) {
+        let mut reached = round.reached();
+        if let Some(playing) = &self.playing
+            && playing.finishing
+            && playing.round == round.id
+            && !matches!(why, Why::Hush | Why::Switch)
+        {
+            reached.done.push(playing.id);
+        }
         out.push(Action::Interrupt {
             round: round.id,
             reached,
@@ -255,14 +265,14 @@ impl Floor {
     pub(super) fn parked_index(&self, reason: Reason) -> Option<usize> {
         self.parked
             .iter()
-            .position(|round| class(round.reason) == class(reason))
+            .position(|round| class(round.place) == class(reason))
     }
 
-    /// 这一类留着的轮（ORDER 里看队头用）：原因要和问的一样（点名和普通同一类，但规则不同）。
+    /// 这一类留着的轮（ORDER 里看队头用）：占的位置要和问的一样（点名和普通同一类，但规则不同）。
     pub(super) fn parked_as(&self, reason: Reason) -> Option<&Round> {
         self.parked_index(reason)
             .and_then(|index| self.parked.get(index))
-            .filter(|round| round.reason == reason)
+            .filter(|round| round.place == reason)
     }
 
     /// 接着说第 `index` 个留着的轮：回到正在跑的一轮，排着的句子重新起算等空档。
@@ -272,6 +282,9 @@ impl Floor {
         }
         let mut round = self.parked.remove(index);
         self.resumed = Some(round.id);
+        if let Some(gate) = self.gate.filter(|gate| !gate.known) {
+            round.late = Some((gate.onset, now));
+        }
         round.activity = now;
         for queued in &mut round.queue {
             queued.since = queued.since.max(now);

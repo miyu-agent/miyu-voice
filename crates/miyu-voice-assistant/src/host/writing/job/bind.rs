@@ -41,6 +41,15 @@ impl Job {
         true
     }
 
+    /// 场控开的轮还没去请求模型，又有人对它说了话（施工 LV-76）：开轮时连这几行一起回；每一行都是主人直接说的才向核心
+    /// 担保是主人直接说的。
+    pub(in crate::host::writing) fn join(&mut self, more: &[u64], owner: bool) {
+        if let Origin::Floor { seqs, direct, .. } = &mut self.origin {
+            seqs.extend(more);
+            *direct &= owner;
+        }
+    }
+
     /// 收住：没开轮的段撤掉（场控知道的才撤），开了轮的收尾；文字的推 `dropped`。
     pub(in crate::host::writing) fn fail(&mut self, why: Why, out: &mut Vec<Do>) {
         self.write = Write::Failed(why);

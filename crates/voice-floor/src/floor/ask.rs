@@ -1,13 +1,13 @@
 //! 请宿主写（施工 LV-70）：文字交来先等着，场上空了才交 [`Action::Invite`] 请宿主去写；写和念一前一后，不再先写好存着。
 //!
-//! 场上空了：没有正在跑的一轮、没有在播、没有留着的轮，人对 AI 说的话、欠的补谢、主人的单位、上一个请了的都说完了。写好了的后续
-//! 还在等空档（人声、聊得正热、`plain_after`）的不算占着场：请了的先说，它排在后面，不然一条普通的后续能把付费的挡很久。这
-//! 时付费的先（照交来的先后，一次一条，不看有没有人在说话），再是点名的（同样一次一条）和普通的（两种里先交来的先）。普通的
-//! 另外要：现在就能开普通的一轮（没有人声、静够 `settle`、不在聊得正热、离 AI 上次说完过了 `plain_after`、不在「让它停」以
-//! 后那段时间里），最近那次人声说的话有了结果（收到结束不早于它的判断，或者它结束以后过了 `resume_wait` 还没有：等它认出
-//! 来、记进会话，宿主写的时候模型才看得到主播刚说了什么），并且最早的那一条交来过了 `give_way`（先让主播一步）；一次请的是
-//! 交来过了 `give_way` 的全部，合成一个单位，编号用最早那一条的。请了的成了队里的一个单位（`units.rs`），宿主写出话来报好、
-//! 写不出来的撤掉。
+//! 场上空了：没有正在跑的一轮、没有在播、没有留着的轮，人对 AI 说的话、被打断以后要开的一轮（施工 LV-76）、欠的补谢、主人的
+//! 单位、上一个请了的都说完了。写好了的后续还在等空档（人声、聊得正热、`plain_after`）的不算占着场：请了的先说，它排在后
+//! 面，不然一条普通的后续能把付费的挡很久。这时付费的先（照交来的先后，一次一条，不看有没有人在说话），再是点名的（同样一次
+//! 一条）和普通的（两种里先交来的先）。普通的另外要：现在就能开普通的一轮（没有人声、静够 `settle`、不在聊得正热、离 AI 上
+//! 次说完过了 `plain_after`、不在「让它停」以后那段时间里），最近那次人声说的话有了结果（收到结束不早于它的判断，或者它结束
+//! 以后过了 `resume_wait` 还没有：等它认出来、记进会话，宿主写的时候模型才看得到主播刚说了什么），并且最早的那一条交来过了
+//! `give_way`（先让主播一步）；一次请的是交来过了 `give_way` 的全部，合成一个单位，编号用最早那一条的。请了的成了队里的一个
+//! 单位（`units.rs`），宿主写出话来报好、写不出来的撤掉。
 //!
 //! 普通的请了以后、第一句播出去以前，有人说话攒够 `cut_after`：收回（[`Action::Recall`]），这几条回来接着等，下一次和新来的一起
 //! 请（那时主播可能已经自己回过了）。同一条收回超过 `recall_max` 次的、交来超过 `plain_keep` 还没请的、等着的普通的超过
@@ -118,6 +118,7 @@ impl Floor {
             && pending.owed.is_empty()
             && pending.owners.is_empty()
             && pending.asked().is_none()
+            && pending.cutoff.is_none()
     }
 
     /// 普通的最早什么时候可以请（假定一直是空档）；没有等着的普通的是 `None`。
@@ -132,7 +133,7 @@ impl Floor {
 
     /// 最近那次人声说的话最早什么时候算有了结果：判断收到了、没有过人声的是 0，还没有的是它结束以后过了 `resume_wait`。一次人声
     /// 可能切成几段分开判断，所以要最后那一段的（结束不早于人声结束）。
-    fn heard_from(&self) -> u64 {
+    pub(super) fn heard_from(&self) -> u64 {
         self.voice_end
             .filter(|end| self.judged_to < *end)
             .map_or(0, |end| end.saturating_add(self.config.resume_wait))
@@ -208,12 +209,27 @@ impl Floor {
         self.plain_ask_at()
     }
 
+    /// 普通的、请来的一轮，第一句还没出声（刚交出去、一出声以前就停下了的也算，施工 LV-76）。
+    fn unplayed(&self, round: &Round) -> bool {
+        let playing = self
+            .playing
+            .as_ref()
+            .is_some_and(|playing| playing.round == round.id);
+        round.reason == Reason::Plain
+            && round.sounded.is_none()
+            && !playing
+            && !round.asked.is_empty()
+    }
+
     /// 有没有能收回的：请了、还没播出第一句的普通的。
     pub(super) fn recallable(&self) -> bool {
         self.pending
             .asked()
             .is_some_and(|unit| matches!(unit.kind, Kind::Plain))
-            || self.round.as_ref().is_some_and(unplayed)
+            || self
+                .round
+                .as_ref()
+                .is_some_and(|round| self.unplayed(round))
     }
 
     /// 人声攒够了 `cut_after`（`heard`）：请了、还没播出第一句的普通的收回，这几条回来接着等。已经开了轮的那一轮一起打断。
@@ -227,7 +243,11 @@ impl Floor {
                 self.pending.texts.push_back(unit);
             }
         }
-        if let Some(mut round) = self.round.take_if(|round| unplayed(round)) {
+        let unplayed = self
+            .round
+            .as_ref()
+            .is_some_and(|round| self.unplayed(round));
+        if let Some(mut round) = self.round.take_if(|_| unplayed) {
             let asked = std::mem::take(&mut round.asked);
             let id = asked
                 .first()
@@ -284,11 +304,6 @@ impl Floor {
         let came = self.pending.first_plain()?;
         Some(came.saturating_add(self.config.plain_keep))
     }
-}
-
-/// 普通的、请来的一轮，第一句还没播出去。
-fn unplayed(round: &Round) -> bool {
-    round.reason == Reason::Plain && round.played == 0 && !round.asked.is_empty()
 }
 
 /// 这几条不回了。

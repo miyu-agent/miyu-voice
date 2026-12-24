@@ -17,6 +17,7 @@ use crate::host::journal::Journal;
 use crate::host::writing::{Class, In, Text};
 
 mod ask;
+mod cut_off;
 mod direct;
 mod home;
 mod lines;
@@ -191,6 +192,7 @@ fn start(round: u64, reason: Reason, lines: &[&str]) -> Start {
         round,
         reason,
         lines: lines.iter().map(ToString::to_string).collect(),
+        cut: None,
         situation: Situation {
             mode: Mode::Active,
             hot: false,

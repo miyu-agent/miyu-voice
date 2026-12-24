@@ -18,16 +18,23 @@
 //!   开轮的单位一定是它那一类的队头、报过好、没撤；有请了还没说的单位时别的文字单位、不确定、安静了很久不开、不播。文字只因
 //!   为这几样离开；跑完以后场控里留着的和另记的一样多，并且一条都不剩（不会悄悄消失，也不会卡住）。
 //!
+//! - 被打断以后（施工 LV-76，`cutoff.rs`）：听到了有字的话的那一轮作废，它的句子一句都不再播；不是对 AI 说的另开一轮，回的
+//!   是打断它的那几行，静够了、没超过 20 秒、不在「让它停」以后那段时间里、连着不超过 2 次；不开的一定是因为这几样。有它的
+//!   时候不请宿主写、自己开口的两种不开。等结果超时、已经接着说了以后才认出来的字也
+//!   一样。
+//!
 //! 听的事件照真的样子来（施工 LV-6）：开口、停顿、接着说、结束都比人声真实的时刻晚到一会儿，带着真实的时刻；人声中间
 //! 随机停几下；偶尔带的时刻比到的时刻还晚一点（采样换算的误差，场控要夹住）。
 
 mod check;
+mod cutoff;
 mod park;
 mod units;
 mod world;
 
 use crate::{Action, Event};
 use check::{check, check_onset, check_rounds, check_switch};
+use cutoff::check_cutoff;
 use park::check_parked;
 use units::{Queues, check_units};
 use world::{Item, World};
@@ -47,6 +54,8 @@ struct Totals {
     together: usize,
     recalled: usize,
     late: usize,
+    cut_offs: usize,
+    resumes: usize,
 }
 
 /// 跑一份序列，照模块说明逐条检查，记下用上了各条规则多少次。
@@ -65,6 +74,10 @@ fn run(seed: u64, calm: bool, totals: &mut Totals) {
     assert!(problems.is_empty(), "seed {seed}: {problems:?}");
     let problems = check_parked(&world.record, 2_300_000);
     assert!(problems.is_empty(), "seed {seed}: {problems:?}");
+    let (problems, opened, resumed) = check_cutoff(&world.record);
+    assert!(problems.is_empty(), "seed {seed}: {problems:?}");
+    totals.cut_offs += opened;
+    totals.resumes += resumed;
     let mut queues = Queues::default();
     let problems = check_units(&world.record, &mut queues);
     assert!(problems.is_empty(), "seed {seed}: {problems:?}");
@@ -75,6 +88,7 @@ fn run(seed: u64, calm: bool, totals: &mut Totals) {
         "seed {seed}: 场控里留着的单位和照规则另记的不一样多"
     );
     assert_eq!(queues.lengths(), [0; 4], "seed {seed}: 有文字卡住了");
+    assert_eq!(held.cutoff, 0, "seed {seed}: 被打断以后的一轮卡住了");
     totals.units += queues.started;
     totals.withdrawn += queues.withdrawn;
     totals.invited += queues.invited;
@@ -114,6 +128,9 @@ fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
     assert!(totals.withdrawn > 1_000, "{totals:?}");
     // 施工 LV-47：真的有很多轮被人声打断、留着。
     assert!(totals.parks > 1_000, "{totals:?}");
+    // 施工 LV-76：真的有很多次听过以后再开一轮，也有没有字、接着说的。
+    assert!(totals.cut_offs > 500, "{totals:?}");
+    assert!(totals.resumes > 200, "{totals:?}");
     // 施工 LV-62：真的有很多句在人开口时停下。
     assert!(totals.onset_holds > 1_000, "{totals:?}");
     // 施工 LV-70：请了很多次、很多条等太久不回了。

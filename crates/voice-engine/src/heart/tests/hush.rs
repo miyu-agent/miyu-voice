@@ -81,14 +81,15 @@ fn a_hush_word_when_nothing_is_left_is_not_a_hush() {
     assert_eq!(stage.logged(|e| matches!(e, Entry::HushHeard { .. })), 0);
 }
 
-/// 超过 12 个字的一句不认：照普通的一句处理（AI 被打断留着，之后接着说）。
+/// 超过 12 个字的一句不认：照普通的一句处理（旧的一轮作废，为这句话再开一轮，施工 LV-76；原来是之后接着说旧的）。
 #[test]
 fn a_long_sentence_with_a_hush_word_is_not_a_hush() {
     let (mut stage, _) = speaking();
     stage.say(2_500, "我觉得你应该先别说了，然后听我讲");
     stage.advance(30_000);
     assert_eq!(hushed(&stage), 0);
-    assert_eq!(stage.plays().len(), 3, "第一句从头再播，接着第二句");
+    assert_eq!(starts(&stage), 2, "照普通的一句，再开一轮");
+    assert_eq!(stage.plays().len(), 1, "旧的不再说");
 }
 
 /// 名单不空：名单外的人说不认；名单里的人、把握确定的认，不确定的不认。

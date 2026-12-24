@@ -36,6 +36,9 @@ use crate::host::turns::Turns;
 use job::{Job, Origin, Write};
 pub use types::{Ask, Class, Do, Fact, In, Limits, Over, Refused, Text, Why};
 
+/// 做完、拿掉了的活有过的轮最多记几个。
+const PAST_MAX: usize = 16;
+
 /// 在写的回答。
 pub struct Writing {
     limits: Limits,
@@ -51,6 +54,8 @@ pub struct Writing {
     hush_until: Option<u64>,
     /// 认不上、在等开轮的回应来定的 `turn.started`（施工 LV-43）。
     parked: Vec<events::Park>,
+    /// 主线上做完、拿掉了的活有过的几轮（施工 LV-76）：「没说出来」比「打断」晚一步到，那时那件活多半已经拿掉了。
+    past: VecDeque<u64>,
     /// 主线上最近的人发话（`message.user` 的序号，施工 LV-51）：外来的轮的 `trigger` 在这里面的才算「主人」。
     typed: VecDeque<u64>,
 }
@@ -76,6 +81,7 @@ impl Writing {
             facts: VecDeque::new(),
             hush_until: None,
             parked: Vec::new(),
+            past: VecDeque::new(),
             typed: VecDeque::new(),
         }
     }
@@ -233,9 +239,11 @@ impl Writing {
     }
 
     fn on_main(&self, round: u64) -> bool {
-        self.jobs
-            .iter()
-            .any(|job| job.on_main() && job.has_round(round))
+        self.past.contains(&round)
+            || self
+                .jobs
+                .iter()
+                .any(|job| job.on_main() && job.has_round(round))
     }
 
     /// 钟：还没让出场的多久没动静、让出场以后跑了多久（不是主人直接说的）。
@@ -308,6 +316,7 @@ impl Writing {
     fn switch(&mut self, main: Option<String>, out: &mut Vec<Do>) {
         self.stop_all(Why::Switched, out);
         self.facts.clear();
+        self.past.clear();
         self.heard = heard::Cache::new(self.limits.heard_max);
         self.turns = Turns::default();
         if let Some(main) = &main {
@@ -324,11 +333,17 @@ impl Writing {
                 if job.write == Write::Ended && !job.reported {
                     job.drop_texts(Why::Silent, out);
                 }
+                if job.on_main() {
+                    self.past.extend(job.rounds());
+                }
             } else {
                 kept.push(job);
             }
         }
         self.jobs = kept;
+        while self.past.len() > PAST_MAX {
+            self.past.pop_front();
+        }
         if self.main.is_some() && !self.main_busy() {
             out.extend(self.facts.drain(..).map(Do::Note));
         }

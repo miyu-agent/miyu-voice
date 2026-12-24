@@ -53,6 +53,7 @@ impl Floor {
         self.born = Some(now);
         self.hush_until = None;
         self.pending = Pending::default();
+        self.heard.clear();
         self.previous = Previous::Nothing;
         self.wait = None;
         self.hot_mark = None;

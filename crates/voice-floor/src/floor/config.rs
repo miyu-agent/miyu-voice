@@ -59,6 +59,8 @@ pub struct FloorConfig {
     /// 被人声打断、留着的轮（施工 LV-47）等打断它的那句话的结果最多等多久：从那一次人声结束算，默认 3000 毫秒；到了还没有
     /// 当成不是对 AI 说的。请宿主写普通的文字以前，等最近那次人声的结果也最多等这么久（施工 LV-70）。
     pub resume_wait: u64,
+    /// 被打断以后再开的一轮（施工 LV-76）自己又被打断，最多连着开几次：默认 2。
+    pub cut_max: u32,
     /// 人一开口就停下的那一句（施工 LV-62），这一次人声结束时没攒够 `cut_after`（短的一声）：人声结束以后过多久从这一句的
     /// 开头接着播：默认 300 毫秒。
     pub after_short: u64,
@@ -108,6 +110,7 @@ impl Default for FloorConfig {
             },
             cut_after: 800,
             resume_wait: 3_000,
+            cut_max: 2,
             after_short: 300,
             nearly_done: 500,
             hold_voice: 8_000,

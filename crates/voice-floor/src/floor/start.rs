@@ -20,12 +20,15 @@
 //! 5. 安静了很久：主动时 40 秒、保守时 90 秒没有任何人声、文字和 AI 的声音。
 //!
 //! 致谢没有说到该说的词时补的那一轮排在 2 前面（「紧接着」）。空档时从上往下找第一个到了时候的开始；同一时刻只有一轮。
+//! 说到一半被人打断、那个人说了话的（施工 LV-76，`cutoff.rs`）：旧的一轮作废，再开的那一轮排在旧的那一轮原来的位置（同一类
+//! 的最前面；人对 AI 说话的在等着的人对 AI 说的话后面、所有文字前面），静够 `settle` 就开。
 //! 第 4、5 种开始的一轮一句话都没有出，这一种的最短间隔翻倍，最多翻到 5 分钟；和它有关的一轮真的说了话以后恢复原值（施工
 //! LV-73，`gap.rs`）：第 1、4 种恢复第 4 种的，第 5 种恢复第 5 种的，回文字的都不恢复；换会话两种都恢复。
 
 use std::collections::VecDeque;
 
 use super::ask::Waiting;
+use super::cutoff::CutOff;
 use super::round::{Round, slot};
 use super::units::Unit;
 use super::{DONE_MAX, Floor, Held, POSTS_MAX, clip, note, push_capped};
@@ -69,6 +72,8 @@ pub(super) struct Pending {
     pub(super) waiting: VecDeque<Waiting>,
     /// 最近一句不确定是对谁说的语音：行的编号和结束的时间。
     pub(super) unsure: Option<(String, u64)>,
+    /// 被打断以后要开的一轮（施工 LV-76）。
+    pub(super) cutoff: Option<CutOff>,
 }
 
 impl Pending {
@@ -85,6 +90,7 @@ impl Pending {
             owners: self.owners.len(),
             addressed: self.addressed.len(),
             owed: self.owed.len(),
+            cutoff: usize::from(self.cutoff.is_some()),
             ..Held::default()
         }
     }
@@ -97,14 +103,16 @@ impl Floor {
         let line = clip(&judged.line, ID_MAX);
         let end = judged.end.min(now);
         self.judged_to = self.judged_to.max(judged.end);
-        // 留着的轮在等的那句话的结果（施工 LV-47）。
+        // 留着的轮在等的那句话的结果（施工 LV-47）：有字，作废（施工 LV-76）。
         self.gate_judged(judged.end);
+        let ai = judged.to == To::Ai;
+        self.said(now, &line, judged.end, ai, out);
         match &judged.to {
             To::Ai => {
                 self.hot_mark = Some(self.hot_mark.map_or(end, |mark| mark.max(end)));
                 self.pending.unsure = None;
                 match self.round.as_mut() {
-                    Some(round) if round.ending == super::round::Ending::No && !round.keeps() => {
+                    Some(round) if round.merges() => {
                         round.to_person = true;
                         if round.lines.len() < DONE_MAX {
                             round.lines.push(line.clone());
@@ -158,11 +166,23 @@ impl Floor {
             self.resume_parked(now, index, out);
             return true;
         }
+        let cut = self.cutoff_at();
+        if cut.is_some_and(|(at, place)| place == Reason::Addressed && at > now) {
+            return false;
+        }
         self.prune(now);
-        let Some(reason) = ORDER
+        let next = ORDER
             .into_iter()
-            .find(|reason| self.ready(*reason).is_some_and(|at| at <= now))
-        else {
+            .find(|reason| self.ready(*reason).is_some_and(|at| at <= now));
+        // 被打断以后再开的一轮（施工 LV-76）排在它占的那个位置：前面没有别的到了时候就开它。
+        let rank = |reason: Reason| ORDER.iter().position(|other| *other == reason);
+        if let Some((_, place)) = cut.filter(|(at, _)| *at <= now)
+            && next.is_none_or(|next| rank(place) <= rank(next))
+        {
+            self.open(now, Reason::CutOff, Vec::new(), Vec::new(), 0, out);
+            return true;
+        }
+        let Some(reason) = next else {
             return false;
         };
         // 先后照 `ORDER`：能请宿主写文字的时候，排在文字后面的两种让它先（施工 LV-70：那句话认得慢，两样会同时到点）。
@@ -181,9 +201,14 @@ impl Floor {
         if self.parked_index(Reason::Addressed).is_some() {
             return Some(self.settled_at());
         }
+        let cut = self.cutoff_at();
+        if let Some((at, Reason::Addressed)) = cut {
+            return Some(at);
+        }
         ORDER
             .into_iter()
             .filter_map(|reason| self.ready(reason))
+            .chain(cut.map(|(at, _)| at))
             .min()
     }
 
@@ -205,6 +230,10 @@ impl Floor {
         let parked = self.parked_as(reason).map(|round| round.activity);
         // 自己开口的两种关着（施工 LV-55）：不开始；留着的（被打断、被让开的）照旧能接着说。
         if self.reserved && parked.is_none() && matches!(reason, Reason::Unsure | Reason::Silence) {
+            return None;
+        }
+        // 被打断以后要再开的一轮排在它那一类的最前面（施工 LV-76）：排着的、自己开口的都等它。
+        if parked.is_none() && self.behind_cutoff(reason) {
             return None;
         }
         let class_parked = self.parked_index(reason).is_some();
@@ -280,7 +309,7 @@ impl Floor {
                 .max()?;
                 Some(last.saturating_add(interval).max(hush))
             }
-            Reason::Addressed => None,
+            Reason::Addressed | Reason::CutOff => None,
         }
     }
 
@@ -369,7 +398,7 @@ impl Floor {
                 Some((line, end)) => (vec![line], Vec::new(), Some(end)),
                 None => (Vec::new(), Vec::new(), None),
             },
-            Reason::Silence | Reason::Addressed => (Vec::new(), Vec::new(), None),
+            Reason::Silence | Reason::Addressed | Reason::CutOff => (Vec::new(), Vec::new(), None),
         };
         let waited = first.map_or(0, |first| now.saturating_sub(first));
         self.open(now, reason, lines, owed, waited, out);
@@ -379,28 +408,46 @@ impl Floor {
         }
     }
 
-    /// 开始一轮：编号加一，带着原因、回的行、当前情况交出去，记一笔。
+    /// 开始一轮：编号加一，带着原因、回的行、当前情况交出去，记一笔。被打断以后再开的（施工 LV-76）回的行、占的位置照记下的
+    /// 那一份。
     pub(super) fn open(
         &mut self,
         now: u64,
         reason: Reason,
-        lines: Vec<String>,
+        mut lines: Vec<String>,
         owed: Vec<PaidPost>,
-        waited: u64,
+        mut waited: u64,
         out: &mut Vec<Action>,
     ) {
         self.rounds += 1;
         let id = self.rounds;
+        let cut = match reason {
+            Reason::CutOff => self.pending.cutoff.take(),
+            _ => None,
+        };
         let situation = self.situation(now);
         if reason == Reason::Unsure {
             self.unsure_start = Some(now);
         }
-        self.round = Some(Round::new(id, reason, lines.clone(), now, owed));
+        if let Some(cut) = &cut {
+            lines.clone_from(&cut.lines);
+            waited = now.saturating_sub(cut.since);
+            // 这几行由它回，不再另开「不确定」。
+            self.pending
+                .unsure
+                .take_if(|(line, _)| cut.lines.contains(line));
+        }
+        let mut round = Round::new(id, reason, lines.clone(), now, owed);
+        if let Some(cut) = &cut {
+            (round.place, round.cuts) = (cut.place, cut.times);
+        }
+        self.round = Some(round);
         self.wait = None;
         out.push(Action::Start(Start {
             round: id,
             reason,
             lines,
+            cut: cut.map(|cut| cut.round),
             situation,
         }));
         note(out, What::Start(id), Why::Rule(reason), waited);

@@ -18,6 +18,8 @@ const TEXT: &str = "Text messages arrived.";
 const TEXT_AFTER_SPEECH: &str = "Text messages arrived, and people have spoken since. Calling stay_silent keeps you silent this turn.";
 /// 当前情况：不确定是对谁说的。
 const UNSURE: &str = "It is unclear whether the last speech was meant for you. Calling stay_silent keeps you silent this turn.";
+/// 当前情况：说到一半被人打断，那个人说了话，不是对它说的（施工 LV-76）。
+const CUT_OFF: &str = "You were cut off before you finished, and people have spoken since. Calling stay_silent keeps you silent this turn.";
 /// 当前情况：安静了很久。`{n}` 是秒数。
 const SILENCE: &str =
     "Nobody has spoken for {n} seconds. Calling stay_silent keeps you silent this turn.";
@@ -55,6 +57,7 @@ pub fn tail(start: &Start, speaker: Option<&str>, words: &[String]) -> Option<St
         Reason::Addressed => Some(ADDRESSED.replace("{name}", speaker.unwrap_or("?"))),
         Reason::Paid | Reason::Named | Reason::Plain => Some(TEXT.to_string()),
         Reason::Unsure => Some(UNSURE.to_string()),
+        Reason::CutOff => Some(CUT_OFF.to_string()),
         Reason::Silence => {
             // 安静的时长由场控给（施工 LV-11）：离人声、AI 的声音、文字、起来或者换会话里最晚的那个；不足一秒的舍掉。
             let quiet = start.situation.quiet;

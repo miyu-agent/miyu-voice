@@ -27,6 +27,7 @@ impl Service {
             }
             Some("saying") => {
                 self.switches.speaking.store(true, Ordering::SeqCst);
+                self.press.saying(event["round"].as_u64());
                 let mut turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
                 turn.0.push_str(event["text"].as_str().unwrap_or_default());
                 if !quiet {
@@ -38,7 +39,8 @@ impl Service {
             }
             Some("said") => {
                 self.switches.speaking.store(false, Ordering::SeqCst);
-                self.press.stopped(event["outcome"] == "held");
+                let held = event["outcome"] == "held";
+                self.press.stopped(held.then(|| self.host.hushes()));
             }
             Some("round") => match event["state"].as_str() {
                 Some("started") => {
@@ -48,12 +50,9 @@ impl Service {
                         .turn_started();
                     self.sign();
                 }
-                Some(state) => {
+                Some(_) => {
                     self.switches.speaking.store(false, Ordering::SeqCst);
-                    if state == "interrupted" {
-                        // 留着的那一轮作废了：没有要停的了（施工 LV-69）。
-                        self.press.stopped(false);
-                    }
+                    self.press.over(event["round"].as_u64());
                     self.window
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)

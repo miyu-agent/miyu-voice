@@ -2,6 +2,7 @@
 //! 场景、每一轮回的是哪几条文字。
 
 use std::collections::VecDeque;
+use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
@@ -62,6 +63,8 @@ pub struct Shared {
     pub plugins: Mutex<Option<Vec<String>>>,
     /// 自己的会话照设置用哪个对话模型（施工 LV-65）；场景里的会话不归它管。
     pub model: SessionModel,
+    /// 让它停过几次（按键、命令、说出来的，施工 LV-76）：语音助手照它认被人声停下以后又让它停过没有。
+    pub hushes: AtomicU64,
     /// 认字、合成出了岔子另交给它（施工 LV-55）。
     pub hitch: OnceLock<Box<dyn Fn(Hitch) + Send + Sync>>,
 }
@@ -82,6 +85,7 @@ impl Default for Shared {
             round_seqs: Mutex::default(),
             home: Home::default(),
             listener: OnceLock::new(),
+            hushes: AtomicU64::new(0),
             hitch: OnceLock::new(),
             plugins: Mutex::default(),
             model: SessionModel::default(),

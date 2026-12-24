@@ -314,6 +314,11 @@ impl Job {
             .any(|seg| seg.play == Play::Bound(round))
     }
 
+    /// 有过的场控的轮。
+    pub(super) fn rounds(&self) -> impl Iterator<Item = u64> {
+        self.segments.iter().filter_map(|seg| seg.round)
+    }
+
     /// 有过场控的轮 `round` 的段（绑着的、到头了的）。
     pub(super) fn has_round(&self, round: u64) -> bool {
         self.segments.iter().any(|seg| seg.round == Some(round))

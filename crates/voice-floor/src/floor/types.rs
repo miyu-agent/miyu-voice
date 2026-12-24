@@ -297,6 +297,8 @@ pub struct Start {
     pub reason: Reason,
     /// 回的是哪几行（说的话的编号、文字的编号）。
     pub lines: Vec<String>,
+    /// 被打断以后再开的（[`Reason::CutOff`]，施工 LV-76）：被打断、作废了的是哪一轮；别的是 `None`。
+    pub cut: Option<u64>,
     /// 当前情况。
     pub situation: Situation,
 }
@@ -320,6 +322,8 @@ pub enum Reason {
     Thanks,
     /// 主人的单位（[`Kind::Owner`]，施工 LV-43）。
     Owner,
+    /// 说到一半被人打断、那个人说了话，不是对 AI 说的（施工 LV-76）：旧的一轮作废了，听过以后再决定接着说什么。
+    CutOff,
 }
 
 /// 当前情况：结构化的，不是文字。

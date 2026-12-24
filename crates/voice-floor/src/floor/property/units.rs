@@ -41,9 +41,11 @@ pub(super) struct Queues {
     paid: VecDeque<Unit>,
     texts: VecDeque<Unit>,
     owners: VecDeque<Unit>,
-    /// 正在跑的一轮：编号、它的单位、播过没有。
+    /// 正在跑的一轮：编号、它的单位、出过声没有。
     round: Option<(u64, Unit, bool)>,
     parked: BTreeSet<u64>,
+    /// 被打断以后要再开一轮（施工 LV-76）。
+    cutoff: bool,
     playing: bool,
     plain_after: u64,
     /// 判断到了的话里结束得最晚的时刻。
@@ -144,7 +146,9 @@ impl Queues {
                 }
                 self.withdrawn += before - (self.paid.len() + self.texts.len() + self.owners.len());
             }
+            Event::Address { on: true } => self.cutoff = false,
             Event::Hush | Event::Switch { .. } => {
+                self.cutoff = false;
                 if let Event::Switch { plain_after, .. } = event {
                     self.plain_after = plain_after.unwrap_or(0);
                 }
@@ -156,6 +160,7 @@ impl Queues {
             }
             Event::Judged(judged) => {
                 self.judged_to = self.judged_to.max(judged.end);
+                self.cutoff &= judged.to != crate::To::Ai;
                 self.calm_since = Some(at);
             }
             _ => {}
@@ -168,6 +173,7 @@ impl Queues {
         if self.round.is_some()
             || self.playing
             || !self.parked.is_empty()
+            || self.cutoff
             || !self.owners.is_empty()
             || self.asked()
         {
@@ -296,7 +302,8 @@ impl Queues {
         let quiet = heard
             .end
             .is_none_or(|end| end + 1_500 <= at && (self.judged_to >= end || end + 3_000 <= at));
-        let empty = self.parked.is_empty() && self.owners.is_empty() && !self.asked();
+        let empty =
+            self.parked.is_empty() && !self.cutoff && self.owners.is_empty() && !self.asked();
         // 普通的还要看聊得正热、离 AI 说完多久、「让它停」：这里只认一定到了时候的（都过了 60 秒的已经不等了，取不热、早说
         // 完的）。
         let settled = self
@@ -321,6 +328,10 @@ impl Queues {
             Reason::Owner => &mut self.owners,
             reason => {
                 let own = matches!(reason, Reason::Unsure | Reason::Silence);
+                if own && self.cutoff {
+                    problems.push(format!("{at}: {reason:?} round before the cut-off one"));
+                }
+                self.cutoff &= reason != Reason::CutOff;
                 if own && (asked || self.due(at, ledger)) {
                     problems.push(format!("{at}: {reason:?} round before a text"));
                 }
@@ -362,14 +373,15 @@ impl Queues {
             }
             Action::Play { id } => {
                 self.playing = true;
-                if let Some((round, unit, played)) = self.round.as_mut() {
-                    let first = !std::mem::replace(played, true);
-                    if first && unit.asked.first().is_some_and(plain) && unit.heard >= 800 {
-                        return vec![format!(
-                            "{at}: round {round} played {id} after {} ms of voice",
-                            unit.heard
-                        )];
-                    }
+                if let Some((round, unit, played)) = &self.round
+                    && !played
+                    && unit.asked.first().is_some_and(plain)
+                    && unit.heard >= 800
+                {
+                    return vec![format!(
+                        "{at}: round {round} played {id} after {} ms of voice",
+                        unit.heard
+                    )];
                 }
             }
             Action::Stop | Action::Hold { .. } => {
@@ -385,12 +397,16 @@ impl Queues {
                 self.round = Some((*round, Unit::default(), true));
             }
             Action::Log(note) => match note.what {
+                What::CutOff(_) => self.cutoff = note.why == Why::Heard,
                 What::Interrupt(round) | What::Finish(round) => {
                     self.parked.remove(&round);
                     self.round.take_if(|(of, _, _)| *of == round);
                 }
                 What::Ignore if note.why == Why::Odd(crate::Odd::PlayTimeout) => {
                     self.playing = false;
+                    if let Some((_, _, played)) = self.round.as_mut() {
+                        *played = true;
+                    }
                     self.calm_since = Some(at);
                 }
                 _ => {}
@@ -417,17 +433,26 @@ pub(super) fn check_units(record: &[(u64, Item)], queues: &mut Queues) -> Vec<St
                 for unit in queues.texts.iter_mut().chain(round) {
                     unit.heard = unit.heard.max(so_far);
                 }
+                if let Event::PlayStarted { id } | Event::PlayEnded { id } = event
+                    && playing == Some(*id)
+                    && let Some((_, _, played)) = queues.round.as_mut()
+                {
+                    *played = true;
+                }
                 if let Event::PlayEnded { id } | Event::PlayStopped { id, .. } = event
                     && playing == Some(*id)
                 {
+                    playing = None;
                     queues.playing = false;
                     queues.calm_since = Some(*at);
                 }
                 queues.event(*at, event);
             }
             Item::Out(action) => {
-                if let Action::Play { id } = action {
-                    playing = Some(*id);
+                match action {
+                    Action::Play { id } => playing = Some(*id),
+                    Action::Hold { .. } | Action::Stop => playing = None,
+                    _ => {}
                 }
                 problems.extend(queues.action(*at, action, &heard));
             }

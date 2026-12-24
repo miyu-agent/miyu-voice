@@ -56,6 +56,8 @@ With `Always`, and during a live stream, a conversation has no start or end, and
 - If the AI is speaking, or your voice interrupted it less than 3 seconds ago, the AI stops: it does not say the interrupted sentence or the replies it has already prepared, and it does not answer ordinary live comments for the next 30 seconds;
 - Otherwise, the AI treats what you say next as spoken to it.
 
+Also with `Always` and during a live stream, if you interrupt the AI and say something, the AI decides from what you said whether to go on, correct itself or say nothing more. If you only coughed, the AI says the interrupted sentence again from the beginning.
+
 A conversation also ends on its own: if you do not start speaking within 30 seconds after waking it, or do not speak again within 30 seconds after the AI finishes, the voice assistant plays the ending sound and shows a `Conversation ended` notification. Until the conversation ends, you can simply keep talking without saying the wake word again.
 
 During a conversation, the voice assistant shows its current state in system notifications: listening, what it recognized, thinking, how far the AI has got in speaking, did not catch that, and which step went wrong. On Linux these states are shown in one notification that keeps updating. Windows and macOS cannot replace a notification that has already been shown, so only the recognition result, the finished answer and errors are shown there.

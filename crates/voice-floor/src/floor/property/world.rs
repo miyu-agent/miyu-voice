@@ -108,13 +108,25 @@ impl World {
                     } else {
                         self.range(800, 5_000)
                     };
-                    let judged = Event::Judged(Judged {
-                        speaker: "甲".to_string(),
-                        to,
-                        line: format!("l{line}"),
-                        end: at + length,
-                    });
-                    self.schedule(quiet + delay, judged);
+                    let judged = |to: To, line: String, end: u64| {
+                        Event::Judged(Judged {
+                            speaker: "甲".to_string(),
+                            to,
+                            line,
+                            end,
+                        })
+                    };
+                    // 施工 LV-76：有时切成两段认，头一段人还在说的时候就认出来了；有时没有字，一直没有判断。
+                    if self.chance(20) {
+                        let end = at + length / 2;
+                        let when = end + self.range(200, 1_500);
+                        let to = if self.chance(20) { To::Ai } else { To::Unsure };
+                        self.schedule(when, judged(to, format!("l{line}a"), end));
+                    }
+                    if self.chance(80) {
+                        let last = judged(to, format!("l{line}"), at + length);
+                        self.schedule(quiet + delay, last);
+                    }
                 }
                 45..=79 => self.text(at),
                 80..=84 => {

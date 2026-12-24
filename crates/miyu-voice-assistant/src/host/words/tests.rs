@@ -10,6 +10,7 @@ fn start(reason: Reason, since_voice: Option<u64>, since_ai: Option<u64>) -> Sta
         round: 1,
         reason,
         lines: vec!["L1".to_string()],
+        cut: None,
         situation: Situation {
             mode: Mode::Active,
             hot: false,
@@ -39,6 +40,12 @@ fn every_reason_has_its_sentence() {
         said(Reason::Unsure).as_deref(),
         Some(
             "It is unclear whether the last speech was meant for you. Calling stay_silent keeps you silent this turn."
+        )
+    );
+    assert_eq!(
+        said(Reason::CutOff).as_deref(),
+        Some(
+            "You were cut off before you finished, and people have spoken since. Calling stay_silent keeps you silent this turn."
         )
     );
     assert_eq!(
