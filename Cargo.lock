@@ -2425,20 +2425,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "voice-floor"
-version = "0.1.0"
-dependencies = [
- "pinyin",
- "serde_json",
-]
-
-[[package]]
 name = "voice-hear"
 version = "0.1.0"
 dependencies = [
  "serde_json",
  "sherpa-onnx",
- "voice-floor",
 ]
 
 [[package]]

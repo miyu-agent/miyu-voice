@@ -1,5 +1,5 @@
 //! 施工 LV-63 验收第 2 条：对话引擎接上宿主真用的「念得出来」（[`super::speakable`]），回答末尾另起几行的链接不交给合成、
-//! 不交给场控、不上字幕；整轮只有链接的照「一句都念不出来」收尾；句子里夹着链接的照旧念链接的文字。
+//! 不念、不上字幕；整轮只有链接的照「一句都念不出来」收尾；句子里夹着链接的照旧念链接的文字。
 
 use std::sync::{Arc, Mutex};
 
@@ -138,7 +138,7 @@ fn link_lines_after_a_sentence_are_not_spoken() {
         "有的，官网在下面。\n\n**[某某官网](https://example.com/zh)**\n**[某某文档](https://example.org/docs)**",
     );
     assert_eq!(synthesized, ["有的，官网在下面。"], "合成只调了一次");
-    assert_eq!(plays, 1, "交给场控、播出去的只有那一句");
+    assert_eq!(plays, 1, "播出去的只有那一句");
     assert_eq!(captions(&entries), ["有的，官网在下面。"]);
     assert_eq!(
         entries

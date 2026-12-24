@@ -58,23 +58,31 @@ struct Gate {
 }
 
 impl Gate {
+    /// 从 `now` 起等下一句，最多等 `wait`。
+    fn wait(&mut self, now: Instant, wait: Duration) {
+        self.awaiting = Some((now, wait));
+    }
+
+    /// 到 `now` 还等不等：等够了、这时没有人在说话的不等了。
+    fn still_waits(&mut self, now: Instant, hearing: bool) -> bool {
+        let over = |(since, wait): &mut (Instant, Duration)| now.duration_since(*since) > *wait;
+        self.awaiting.take_if(|one| over(one) && !hearing);
+        self.awaiting.is_some()
+    }
+
     fn frame(&mut self, service: &Service, listener: &mut Listener, frame: &[f32]) {
         let switches = &service.switches;
         if switches.wake.swap(false, Ordering::SeqCst) {
-            self.awaiting = Some((Instant::now(), AWAIT_COMMAND));
+            self.wait(Instant::now(), AWAIT_COMMAND);
         }
-        if switches.ended.swap(false, Ordering::SeqCst)
-            || self
-                .awaiting
-                .is_some_and(|(since, wait)| since.elapsed() > wait)
-                && !listener.hearing()
-        {
+        if switches.ended.swap(false, Ordering::SeqCst) {
             self.awaiting = None;
         }
+        let waits = self.still_waits(Instant::now(), listener.hearing());
         service.apply_listening();
         let always = service.always();
         // 对话：叫醒以后等下一句、她在想在说、念完以后的追问窗口（一直在听时没有「对话」这回事，门一直开）。
-        let open = !always && (self.awaiting.is_some() || service.window_open());
+        let open = !always && (waits || service.window_open());
         switches.open.store(open, Ordering::SeqCst);
         listener.set_window(open);
         if self.was_open && !open {
@@ -88,11 +96,7 @@ impl Gate {
         self.was_open = open;
         let echo =
             switches.speaking.load(Ordering::SeqCst) && switches.mostly_echo.load(Ordering::SeqCst);
-        if (always || open) && !echo {
-            service.host.feed(frame.to_vec());
-        } else {
-            service.host.feed(vec![0.0; frame.len()]);
-        }
+        service.host.feed(let_in(always || open, echo, frame));
         for event in listener.feed(frame) {
             match event {
                 Event::Wake { rest, .. } => {
@@ -104,14 +108,14 @@ impl Gate {
                         service.woken(core);
                     }
                     service.notifier.show(Notice::Listening);
-                    self.awaiting = Some((Instant::now(), AWAIT));
+                    self.wait(Instant::now(), AWAIT);
                     // 唤醒词后面紧跟着说的：那时门还关着，引擎没听到，补交。
                     if !rest.is_empty() {
                         service.host.feed(rest);
                     }
                 }
                 // 窗口开着时说的一句：窗口再留一会儿（认字、交给她这段不关）。
-                Event::Speech(_) => self.awaiting = Some((Instant::now(), AWAIT)),
+                Event::Speech(_) => self.wait(Instant::now(), AWAIT),
                 // 对话里有人开口了：再交一次「对它说」开（按一次只算到紧接着的那一句）。她正在说的时候不交，停不停由引擎照人声定。
                 Event::Onset => {
                     if open && !switches.speaking.load(Ordering::SeqCst) {
@@ -122,3 +126,15 @@ impl Gate {
         }
     }
 }
+
+/// 交给引擎的一帧：门关着、主要是她自己的声音的，换成同样长的静音（不是不交，引擎的钟照声音走）。
+fn let_in(open: bool, echo: bool, frame: &[f32]) -> Vec<f32> {
+    if open && !echo {
+        frame.to_vec()
+    } else {
+        vec![0.0; frame.len()]
+    }
+}
+
+#[cfg(test)]
+mod tests;

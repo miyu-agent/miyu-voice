@@ -11,8 +11,6 @@
 //!        [--time-vad]                    先单独量两个人声检测器处理整段声音各用多少秒
 //!        [--threads <n>]                 声纹提取、识别各用几个线程，默认 2
 //!        [--set <配置项>=<值>]...         改库的配置（试参数用）：sure、margin、maybe 是相似度，其余是秒
-//!        [--floor <输出.jsonl>]          另写一种输出：片段、文字、对谁说的判断连在一起，一行一条
-//!        [--name <AI 的名字>]...          AI 的名字，可以写多个、可以不写；按识别出来的文字兜底找有没有叫到
 //! ```
 //!
 //! 结束时在标准错误上打印：声音总长、处理用时、每个片段从「这段话结束」到「事件发出」隔了多久（按声音的时间算，中位数
@@ -20,7 +18,6 @@
 
 mod args;
 mod backend;
-mod floor;
 mod pauses;
 mod wav;
 
@@ -33,7 +30,6 @@ use voice_hear::{Confidence, Event, Hearer, Piece, RATE, Roster};
 
 use args::{Options, parse};
 use backend::Asr;
-use floor::Floor;
 use pauses::Pauses;
 
 /// 一次喂多少个采样：20 毫秒。
@@ -69,10 +65,6 @@ fn run() -> Result<(), String> {
     let roster = enroll(&options, &audio, &mut speaker)?;
     let mut hearer = Hearer::new(vad, speaker, options.config.clone(), roster);
     let mut out = create(options.out.as_deref())?;
-    let mut floor = match &options.floor {
-        Some(path) => Some(Floor::new(options.names.clone(), create(Some(path))?)),
-        None => None,
-    };
     let mut stats = Stats::default();
     let chunks: Vec<&[f32]> = audio.chunks(CHUNK).collect();
     for index in 0..=chunks.len() {
@@ -107,9 +99,6 @@ fn run() -> Result<(), String> {
                     let began = Instant::now();
                     let text = asr.as_ref().map(|asr| asr.text(&piece.audio));
                     stats.recognizing += began.elapsed();
-                    if let Some(floor) = &mut floor {
-                        floor.piece(&piece, text.as_deref())?;
-                    }
                     piece_line(&piece, now, text.as_deref())
                 }
             };
@@ -117,9 +106,6 @@ fn run() -> Result<(), String> {
         }
     }
     out.flush().map_err(|error| error.to_string())?;
-    if let Some(floor) = &mut floor {
-        floor.flush()?;
-    }
     report(&options, &mut stats, audio.len(), &hearer);
     Ok(())
 }

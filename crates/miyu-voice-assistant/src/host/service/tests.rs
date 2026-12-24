@@ -132,3 +132,9 @@ fn wait(done: &dyn Fn() -> bool) -> bool {
 }
 
 mod conversation;
+
+/// 静 0.6 秒算一句说完（施工 LV-62）。真的停顿怎么切，端到端的 `breath`（0.2 秒，一句）、`both`（1 秒，两句）看。
+#[test]
+fn six_tenths_of_a_second_of_silence_end_a_sentence() {
+    assert_eq!(super::VAD_SILENCE.to_bits(), 0.6_f32.to_bits());
+}

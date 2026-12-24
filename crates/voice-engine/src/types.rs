@@ -62,7 +62,7 @@ impl fmt::Debug for Piece {
 pub struct Transcript {
     /// 文字。
     pub text: String,
-    /// 清不清楚：不清楚的不记台本、不交场控，只记一笔。
+    /// 清不清楚：不清楚的不记台本、不回，只记一笔。
     pub clear: bool,
 }
 

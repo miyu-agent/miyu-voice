@@ -9,10 +9,10 @@
 #   {"tool": "history", "args": {…}, "again": 9}                   叫这件工具；之后最后一条是工具结果的请求，照样再叫它，最多 9 次
 #                                                                 （施工 LV-19：一轮光调工具、不说话）；下一个不是工具结果的请求就不再接着叫
 #   "hold": 0.3                                                   叫工具时，交出工具调用以后等这么久再结束这次回答（模拟流式写参数）
-#   "match": "第二条"                                              施工 LV-43：只给「这一轮的那几行」（最后一条人话里「只回这几条」
-#                                                                 点到的 msg 所在的行；没有这块的是最后一条带 [msg= 的人话加上最后一条
-#                                                                 人话）里含这几个字的请求用；不写 match 的照旧给最早来的
-#                                                                 请求（只带 match 的项不会被不含它的请求取走）
+#   "match": "第二条"                                              只给「这一轮的那几行」（当前情况里写的那几条 msg 所在的行；没有这一句的是
+#                                                                 最后一条带 [msg= 的人话加上最后一条人话）里含这几个字的请求用；不写
+#                                                                 match 的照旧给最早来的请求
+#   "status": 500, "times": 9                                      不回字，回这个 HTTP 状态；这一项用 times 次才拿走（不写是一次）
 #   "again_delay": 2                                              带 again 的：之后每次接着叫以前等这么久（秒）
 #   "prompt_tokens": 4500                                          施工 LV-53：结尾报的用量里输入算这么多（不写是 10）；用来让下一轮到压缩线
 #   "then": {"chunks": ["…"]}                                     带 again 的：叫完了以后（最后一次工具结果之后）照这一项回字，不写的回空；
@@ -37,14 +37,14 @@ def text_of(message):
 
 
 def current_lines(messages):
-    """这一轮的那几行：最后一条人话里有「只回这几条」（another-line）的，是它点到的那几条 msg 所在的行；没有的是最后一条带
-    [msg= 的人话加上最后一条人话（只带事实开的轮，事实在最后一条）。"""
+    """这一轮的那几行：最后一条人话里有当前情况（turn-note）的，是它写的那几条 msg 所在的行；没有的（外面开的一轮、省掉了编号的）
+    是最后一条带 [msg= 的人话加上最后一条人话。"""
     users = [text_of(m) for m in messages if m.get("role") == "user"]
     last = users[-1] if users else ""
-    if "<another-line>" in last:
-        # 打断了、重新开的一轮，上一轮的那一块还在同一条里：照最后那一块。
-        block = last.rsplit("<another-line>", 1)[1].split("</another-line>", 1)[0]
-        ids = re.findall(r"msg=([^,\s]+)", block)
+    if "<turn-note>New since" in last:
+        block = last.rsplit("<turn-note>New since", 1)[1].split("</turn-note>", 1)[0]
+        listed = block.split(". ", 1)[0]
+        ids = [one.strip() for group in re.findall(r"\(msg=([^)]*)\)", listed) for one in group.split(",")]
         rows = [row for u in users for row in u.splitlines() if any(f"[msg={i}]" in row for i in ids)]
         if rows:
             return "\n".join(rows)
@@ -68,25 +68,37 @@ def next_behavior(lines):
                 break
         if pick is None:
             return DEFAULT
-        first = plan.pop(pick)
+        # "times"：这一项用这么多次才拿走（施工 LV-91：连着出错）。
+        first = plan[pick] if plan[pick].get("times", 1) > 1 else plan.pop(pick)
+        if first.get("times", 1) > 1:
+            first["times"] -= 1
         with open(PLAN + ".tmp", "w") as f:
             json.dump(plan, f, ensure_ascii=False)
         os.replace(PLAN + ".tmp", PLAN)
         return first
 
 
-def after_tool_result(messages):
-    """最后一条是工具结果；或者工具结果后面只跟着当前情况那一句（`tail` 接在每次请求的最末尾，是一条不带 `[msg=` 的 user）。"""
-    if not messages:
+def planned(lines):
+    """控制文件里有没有专门给这几行的一项。"""
+    with LOCK:
+        try:
+            with open(PLAN) as f:
+                return any(item.get("match") and item["match"] in lines for item in json.load(f))
+        except (OSError, ValueError):
+            return False
+
+
+def after_tool_result(messages, fresh):
+    """最后一条是工具结果，或者工具结果后面只跟着当前情况那一句、并进这一轮的一句话（施工 LV-91：`fresh` 说控制文件里另有一项给后面
+    的那几行，是打断以后新开的一轮）。"""
+    since = []
+    for message in reversed(messages):
+        if message.get("role") == "assistant":
+            break
+        since.append(message)
+    if not any(message.get("role") == "tool" for message in since):
         return False
-    if messages[-1].get("role") == "tool":
-        return True
-    if len(messages) < 2 or messages[-2].get("role") != "tool" or messages[-1].get("role") != "user":
-        return False
-    content = messages[-1].get("content")
-    if isinstance(content, list):
-        content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
-    return "[msg=" not in str(content)
+    return since[0].get("role") == "tool" or "[msg=" not in text_of(since[0]) or not fresh
 
 
 def sse(handler, chunk):
@@ -107,7 +119,7 @@ class H(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
         messages = body.get("messages") or []
         offered = [t["function"]["name"] for t in body.get("tools") or []]
-        after_tool = after_tool_result(messages)
+        after_tool = after_tool_result(messages, body.get("messages") and planned(current_lines(messages)))
         # 不带工具的是核心的旁务（起标题这类），不取控制文件，回一个固定的标题。
         if not offered:
             behavior = {"chunks": ["试用"], "side": True}
@@ -138,6 +150,11 @@ class H(http.server.BaseHTTPRequestHandler):
         with LOCK, open(LOG, "a") as f:
             f.write(json.dumps({"t": round(time.time(), 3), "path": self.path, "messages": messages,
                                 "tools": offered, "behavior": behavior}, ensure_ascii=False) + "\n")
+        if behavior.get("status"):
+            self.send_response(int(behavior["status"]))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()

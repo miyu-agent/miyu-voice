@@ -38,7 +38,7 @@ You can choose which persona and preset voice conversations use under `Persona` 
 The voice assistant can listen in two ways, chosen under `Listening` on the settings page:
 
 - `Wake word` (default): the voice assistant listens to you only after you say the wake word. Before that, sound is only checked on this computer for the wake word; it is not turned into text and not stored.
-- `Always`: everything said nearby is turned into text and recorded in the voice session, and the AI decides by itself when to answer and when to stay silent. Saying the wake word, or one of the names under `AI names` in the settings, calls it. What it hears is sent to the model with the next request; if voice input uses a cloud recognizer, the recording of every sentence is sent too. When nobody is speaking, the AI also asks the model from time to time whether to speak, which costs money.
+- `Always`: everything said nearby is turned into text and recorded in the voice session, and the AI decides by itself when to answer and when to stay silent. Saying the wake word, or one of the names under `AI names` in the settings, calls it. After every sentence, the voice assistant sends what it heard to the model and asks whether to speak, so the more is said, the more it costs; if voice input uses a cloud recognizer, the recording of every sentence is sent too. We recommend filling in `AI names`: if it is empty, the AI can only tell from what you say whether you are talking to it, and calling its name does not wake it in the 30 seconds after you tell it to stop.
 
 When the live package hands a live room to the voice assistant, it listens as with `Always` during the stream, whichever way is chosen, and goes back to your choice afterwards.
 
@@ -53,10 +53,10 @@ If you delete the voice session in the terminal UI or the web UI, the next time 
 
 With `Always`, and during a live stream, a conversation has no start or end, and `miyu listen` without `on` or `off` does this:
 
-- If the AI is speaking, or your voice interrupted it less than 3 seconds ago, the AI stops: it does not say the interrupted sentence or the replies it has already prepared, and it does not answer ordinary live comments for the next 30 seconds;
+- If the AI is speaking, or your voice interrupted it less than 3 seconds ago, the AI stops and does not say the rest; for the next 30 seconds it answers only gifts and paid messages, or you when you call its name;
 - Otherwise, the AI treats what you say next as spoken to it.
 
-Also with `Always` and during a live stream, if you interrupt the AI and say something, the AI decides from what you said whether to go on, correct itself or say nothing more. If you only coughed, the AI says the interrupted sentence again from the beginning.
+Also with `Always` and during a live stream, if you interrupt the AI and say something, it does not say the rest; it decides from what you said how to answer, and it may also stay silent. If you only coughed, the AI says the interrupted sentence again from the beginning; if that is interrupted too, it says neither that sentence nor the rest.
 
 A conversation also ends on its own: if you do not start speaking within 30 seconds after waking it, or do not speak again within 30 seconds after the AI finishes, the voice assistant plays the ending sound and shows a `Conversation ended` notification. Until the conversation ends, you can simply keep talking without saying the wake word again.
 

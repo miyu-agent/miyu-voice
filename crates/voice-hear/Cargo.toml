@@ -19,8 +19,6 @@ sherpa-onnx = { version = "=2.0.1", optional = true }
 [dev-dependencies]
 # 回放工具一行一条的 JSON。
 serde_json.workspace = true
-# 回放工具把片段、文字连上「对谁说」的判断。
-voice-floor = { path = "../voice-floor" }
 
 # 回放工具用真的后端（还有 SenseVoice 识别），开着 sherpa 才编。
 [[example]]

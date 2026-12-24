@@ -13,10 +13,6 @@ pub struct Options {
     pub threads: i32,
     pub config: Config,
     pub sets: Vec<String>,
-    /// 「对谁说」那一种输出写到哪里；不写就不出这一种。
-    pub floor: Option<String>,
-    /// AI 的名字（可以写多个，可以不写）：按识别出来的文字兜底找有没有叫到。
-    pub names: Vec<String>,
     /// 第二个人声检测器静多久算停了一下（秒）；`None` 是不要第二个检测器。
     pub pause: Option<f32>,
     /// 先单独量两个人声检测器各要多少处理时间。
@@ -35,8 +31,6 @@ pub fn parse(args: Vec<String>) -> Result<Options, String> {
         threads: 2,
         config: Config::default(),
         sets: Vec::new(),
-        floor: None,
-        names: Vec::new(),
         pause: Some(voice_hear::sherpa::PAUSE),
         time_vad: false,
     };
@@ -48,8 +42,6 @@ pub fn parse(args: Vec<String>) -> Result<Options, String> {
             "--spk" => options.spk = value()?,
             "--asr" => options.asr = Some(value()?),
             "--out" => options.out = Some(value()?),
-            "--floor" => options.floor = Some(value()?),
-            "--name" => options.names.push(value()?),
             "--vad-silence" => options.vad_silence = number(&value()?)?,
             "--pause" => {
                 let value = value()?;

@@ -99,7 +99,7 @@ default = "wake"
 layers = ["system"]
 applies = "now"
 name = { en = "Listening", zh = "怎么听", ja = "聞き方" }
-description = { en = "Wake word: it listens to you only after you say the wake word. Always: it hears everything said nearby and decides by itself when to speak; what it hears is recorded in the voice session and sent to the model with the next request.", zh = "叫唤醒词才听：说了唤醒词以后才听你说话。一直在听：附近说的话它都听，自己决定什么时候开口；听到的话会记进语音会话，下一次请求时交给模型。", ja = "ウェイクワード：呼ばれてから聞きます。常に聞く：周りの話をすべて聞き、話すタイミングを自分で決めます。聞いた内容は音声セッションに記録され、次の要求でモデルに送られます。" }
+description = { en = "Wake word: it listens to you only after you say the wake word. Always: it hears everything said nearby and records it in the voice session. After every sentence it asks the model whether to speak, so the more is said, the more it costs.", zh = "叫唤醒词才听：说了唤醒词以后才听你说话。一直在听：附近说的话它都听，并记进语音会话。每说完一句话都会问一次模型要不要开口，说话越多，费用越高。", ja = "ウェイクワード：呼ばれてから聞きます。常に聞く：周りの話をすべて聞き、音声セッションに記録します。一文話し終わるたびに、話すかどうかをモデルに尋ねるので、会話が多いほど費用が増えます。" }
 choices = [
   { value = "wake", name = { en = "Wake word", zh = "叫唤醒词才听", ja = "ウェイクワード" } },
   { value = "always", name = { en = "Always", zh = "一直在听", ja = "常に聞く" } },
@@ -112,7 +112,7 @@ element = "text"
 layers = ["system"]
 applies = "program_start"
 name = { en = "AI names", zh = "AI 的名字", ja = "AI の名前" }
-description = { en = "When listening all the time, saying one of these names means talking to the AI. If you leave it empty, saying a name means nothing.", zh = "一直在听时，有人说到这些名字，AI 知道是在叫它。不填写时，叫名字不起作用。", ja = "常に聞いているとき、この名前を言うと AI に話しかけたことになります。空欄なら名前で呼んでも反応しません。" }
+description = { en = "When listening all the time, saying one of these names means talking to the AI. If you leave it empty, the AI can only tell from what you say whether you are talking to it, and calling its name does not wake it in the 30 seconds after you tell it to stop.", zh = "一直在听时，有人说到这些名字，AI 知道是在叫它。不填写时，AI 只能根据内容判断是不是在叫它；让它停下之后的 30 秒内，叫名字也叫不醒它。", ja = "常に聞いているとき、この名前を言うと AI に話しかけたことになります。空欄の場合、AI は話の内容だけで自分への呼びかけかどうかを判断し、止めてから 30 秒間は名前で呼んでも反応しません。" }
 
 [settings.full_duplex]
 type = "bool"

@@ -147,6 +147,32 @@ fn sixty_seconds_without_a_pause_are_force_cut_and_the_buffer_stays_bounded() {
     );
 }
 
+/// 多长的一声算开口：默认 0.3 秒（施工 LV-62；假的检测按 512 个采样一块算，短的那一声凑整以后也不到）。短一点的一声不报，满了当场报，不等说完。
+#[test]
+fn a_voice_counts_as_somebody_speaking_after_three_tenths_of_a_second() {
+    let onsets = |events: &[Event]| {
+        let is_onset = |event: &&Event| matches!(event, Event::Onset { .. });
+        events.iter().filter(is_onset).count()
+    };
+    let mut short = hearer(&[("甲", JIA)]);
+    let blip = hear(
+        &mut short,
+        &join(&[voice(0.0, 0.5), voice(JIA, 0.24), voice(0.0, 0.5)]),
+        160,
+    );
+    assert_eq!(onsets(&blip), 0, "{blip:?}");
+    let mut long = hearer(&[("甲", JIA)]);
+    assert_eq!(onsets(&long.feed(&voice(0.0, 0.5))), 0);
+    let mut told = None;
+    for (n, part) in voice(JIA, 1.0).chunks(160).enumerate() {
+        if onsets(&long.feed(part)) == 1 {
+            assert_eq!(told, None, "只报一次");
+            told = Some((n + 1) * 10);
+        }
+    }
+    assert_eq!(told, Some(300), "说了几毫秒报的");
+}
+
 #[test]
 fn one_sample_or_one_second_at_a_time_hears_the_same() {
     let audio = join(&[
