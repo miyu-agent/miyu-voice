@@ -42,7 +42,8 @@ pub struct FloorConfig {
     pub silence: u64,
     /// 安静了很久：保守时多久：90 秒。
     pub silence_cautious: u64,
-    /// 「它选择不说」以后最短间隔翻倍，最多翻到多久：5 分钟。
+    /// 「它选择不说」以后最短间隔翻倍，最多翻到多久：5 分钟。什么时候恢复见 `start.rs`（施工 LV-73：回文字的一轮说了话不恢
+    /// 复）。
     pub silent_cap: u64,
     /// 回应刚对它说完话的人：200 到 600 毫秒。
     pub reply: Span,

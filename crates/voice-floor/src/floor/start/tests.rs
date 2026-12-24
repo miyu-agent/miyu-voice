@@ -452,3 +452,5 @@ fn with_proactive_rounds_off_only_speech_meant_for_the_ai_starts_a_round() {
         reasons(&stage)
     );
 }
+
+mod doubled;

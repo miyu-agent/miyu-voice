@@ -10,9 +10,19 @@
 //! 重播它，记成同一轮里接着说。
 
 use super::config::Span;
-use super::round::Round;
+use super::round::{Round, slot};
 use super::{Floor, Playing, Wait, note};
-use crate::{Action, Row, What, Why};
+use crate::{Action, Reason, Row, What, Why};
+
+/// 这种原因的一轮说了话，哪一种的最短间隔恢复原值（施工 LV-73，冷却数组里的位置）：不确定、人对 AI 说话的恢复「不确定」的（在和
+/// 人说话，下一句没说清对谁说的多半还是对它说的），安静了很久的恢复它自己的；回文字的（付费、点名、普通、主人的单位、补谢）都
+/// 不恢复：直播里隔一会儿就回一条，不然翻的倍永远攒不起来。
+fn revives(reason: Reason) -> Option<usize> {
+    match reason {
+        Reason::Addressed => slot(Reason::Unsure),
+        reason => slot(reason),
+    }
+}
 
 impl Floor {
     /// 「播这一句」唯一的出口：没有人声、没有在播、这一轮有排着的句子，并且间隔表要的时间到了，就播最前面那一句。
@@ -49,6 +59,7 @@ impl Floor {
         };
         round.played += 1;
         round.activity = now;
+        let reason = round.reason;
         if !head.before_tool {
             // 工具回来以后的句子播出去了：不再是「AI 在做事」。
             round.working = false;
@@ -64,8 +75,10 @@ impl Floor {
             finishing: false,
             text: head.text,
         });
-        // 真的说了话：「它选择不说」翻的倍恢复原值；之前那句不确定的语音也过了时候。
-        self.doubled = [0; 2];
+        // 真的说了话：「它选择不说」翻的倍，和这一轮有关的那一种恢复原值（施工 LV-73）；之前那句不确定的语音也过了时候。
+        if let Some(slot) = revives(reason) {
+            self.doubled[slot] = 0;
+        }
         self.pending.unsure = None;
         self.wait = None;
         self.replayed(head.id);
