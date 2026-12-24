@@ -1,5 +1,6 @@
-//! 规则（`rules`）、这一周真实出过的问题（`week`）、随机的一整场（`random`）。
+//! 规则（`rules`、`rules_later`、`foreign`）、这一周真实出过的问题（`week`）、随机的一整场（`random`）。
 
+mod foreign;
 mod random;
 mod rules;
 mod rules_later;

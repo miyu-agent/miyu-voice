@@ -1,4 +1,4 @@
-//! 随机的一整场：一个假的宿主按时间排好人声、认字、弹幕、按键和模型那一头，每走一步都对一遍不变的几条。
+//! 随机的一整场：一个假的宿主按时间排好人声、认字、弹幕、按键、外面开的轮和模型那一头，每走一步都对一遍不变的几条。
 
 mod check;
 
@@ -11,6 +11,8 @@ use crate::{Action, Event, State, Step, Turn};
 /// 每一场走多少步、走几场：一共 24 万步。
 const STEPS: usize = 40_000;
 const SEEDS: u64 = 6;
+/// 外面开的轮从这里往上编。
+const OUTSIDE: u64 = 1 << 32;
 
 /// 小小的随机数（SplitMix64）。
 struct Random(u64);
@@ -57,6 +59,10 @@ struct Host {
     ids: u64,
     /// 没结束、没被打断的一轮。
     running: Option<u64>,
+    /// 模型那一头真的开始写了；还没有的，外面可能抢先开一轮。
+    begun: bool,
+    /// 外面开过几轮。
+    foreign: u64,
     lines: u64,
     working: bool,
     /// 第几次出声、是哪一轮的哪一句。
@@ -77,6 +83,8 @@ impl Host {
             order: 0,
             ids: 0,
             running: None,
+            begun: false,
+            foreign: 0,
             lines: 0,
             working: false,
             playing: None,
@@ -171,13 +179,16 @@ impl Host {
                 assert_eq!(self.running, None, "一次只有一轮");
                 assert_eq!(self.playing, None, "开始想的时候没有在念");
                 self.running = Some(round);
+                self.begun = false;
                 self.working = false;
                 let after = self.random.within(100, 3_000);
                 self.plan(after, Due::Go(round));
             }
-            // 那一头刚好自己结束、到点的打断才补做，是会有的。
+            // 那一头刚好自己结束、到点的打断才补做，是会有的；还没开始写就让给外面那一轮的，停的不是外面那一轮。
             Action::Interrupt { round } => {
-                assert_eq!(self.running.take().unwrap_or(round), round);
+                let foreign = self.running.is_some_and(|one| one > OUTSIDE);
+                assert!(foreign || self.running.is_none_or(|one| one == round));
+                self.running.take_if(|one| *one == round);
             }
             Action::Join { round, id } => {
                 let after = self.random.within(1, 300);
@@ -203,6 +214,7 @@ impl Host {
     /// 模型那一头：写一句、用工具、结束、不说、出错。
     fn go(&mut self, round: u64) {
         let running = self.running == Some(round);
+        self.begun |= running;
         if !running && self.random.chance(70) {
             return;
         }
@@ -240,7 +252,8 @@ impl Host {
         let id = self.id();
         match self.random.within(0, 1_000) {
             0..400 => self.speech(),
-            400..800 => self.feed(Event::Text { id }),
+            400..760 => self.feed(Event::Text { id }),
+            760..800 => self.outside(id),
             800..950 => {
                 let names = [vec![], vec![format!("甲{id}乙")]];
                 let names = names[usize::from(self.random.chance(90))].clone();
@@ -262,6 +275,24 @@ impl Host {
             975..990 => self.feed(Event::Talk),
             _ => self.feed(Event::Scene),
         }
+    }
+
+    /// 外面开了一轮：核心一次只跑一轮，手上那一轮真的在写的时候不会有。
+    fn outside(&mut self, id: u64) {
+        // 到点的事先补做：可能正好在这时开了一轮。
+        self.feed(Event::Tick);
+        if self.running.is_some() && self.begun {
+            return;
+        }
+        self.foreign += 1;
+        let round = OUTSIDE + self.foreign;
+        self.running = Some(round);
+        self.begun = true;
+        self.working = false;
+        let after = self.random.within(20, 3_000);
+        self.plan(after, Due::Go(round));
+        let owner = self.random.chance(40);
+        self.feed(Event::Foreign { round, id, owner });
     }
 
     /// 一段人声，和它认出来的（也可能一直没有结果）。

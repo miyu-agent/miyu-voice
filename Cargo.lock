@@ -1230,6 +1230,7 @@ dependencies = [
  "voice-engine",
  "voice-floor",
  "voice-hear",
+ "voice-turn",
 ]
 
 [[package]]
@@ -2418,6 +2419,7 @@ dependencies = [
 name = "voice-engine"
 version = "0.1.0"
 dependencies = [
+ "pinyin",
  "voice-common",
  "voice-floor",
  "voice-hear",

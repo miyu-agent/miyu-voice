@@ -17,20 +17,31 @@ pub enum State {
     Work,
 }
 
+/// 一条内容在安静期里怎么算。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Quiet {
+    /// 自己不能让它开始想，别的让它开始想了就一起交。
+    #[default]
+    Along,
+    /// 能让它开始想：付费的、主人叫它名字的。
+    Calls,
+    /// 让它停以前就有的付费的：安静期完了才算新的。
+    Held,
+}
+
 /// 一条还没有结局的内容。
 #[derive(Debug, Default)]
 pub(crate) struct Item {
     pub(crate) id: u64,
     /// 是主人说的。
     pub(crate) owner: bool,
-    /// 安静期里也能让它开始想：付费的、主人叫它名字的。
-    pub(crate) calls: bool,
+    /// 是听到的一句话。
+    pub(crate) spoken: bool,
+    pub(crate) quiet: Quiet,
     /// 付费的，和要念到的名字。
     pub(crate) paid: Option<Vec<String>>,
     /// 付费的没念到名字，又来了几次。
     pub(crate) again: u8,
-    /// 让它停以前就有的付费的：安静期里不算新的。
-    pub(crate) held: bool,
 }
 
 /// 一段人声：结束了并且有结果、或者等满了，就不再记着。
@@ -48,7 +59,8 @@ pub(crate) struct Voice {
 /// 正在念的一句。
 #[derive(Debug, Default)]
 pub(crate) struct Reading {
-    pub(crate) line: u64,
+    /// 哪一轮的哪一句：念着的时候外面开了一轮，手上的就不是写它的那一轮了。
+    pub(crate) line: (u64, u64),
     pub(crate) text: String,
     /// 在出声；被停下、等着再念的是假。
     pub(crate) sounding: bool,
@@ -70,7 +82,7 @@ pub(crate) struct Round {
     pub(crate) id: u64,
     pub(crate) items: Vec<Item>,
     /// 写好、还没念的。
-    pub(crate) lines: VecDeque<(u64, String)>,
+    pub(crate) lines: VecDeque<Reading>,
     pub(crate) reading: Option<Reading>,
     /// 完整念完的几句。
     pub(crate) read: Vec<String>,
@@ -78,6 +90,8 @@ pub(crate) struct Round {
     pub(crate) answered: bool,
     /// 什么时候开始用工具。
     pub(crate) working: Option<u64>,
+    /// 外面开的。
+    pub(crate) foreign: bool,
     /// 不会再写了：结束、出错、打断了。
     pub(crate) over: bool,
     /// 正在并进来、还不知道成没成的几条。
@@ -86,13 +100,18 @@ pub(crate) struct Round {
 
 impl Round {
     pub(crate) fn state(&self) -> State {
-        if self.working.is_some() && (!self.over || !self.joining.is_empty()) {
+        if self.is_at_work() || !self.joining.is_empty() {
             State::Work
         } else if self.answered {
             State::Speak
         } else {
             State::Think
         }
+    }
+
+    /// 规则 5：有人说话不打断，并进去。
+    pub(crate) fn is_at_work(&self) -> bool {
+        !self.over && (self.working.is_some() || self.foreign)
     }
 
     pub(crate) fn is_done(&self) -> bool {

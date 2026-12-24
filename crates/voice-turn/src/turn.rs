@@ -1,6 +1,6 @@
-//! 状态机：八条规则各一段（原文在库的文档里）。
+//! 状态机：九条规则各一段（原文在库的文档里）。
 
-use crate::round::{Item, Reading, Round, State, Voice};
+use crate::round::{Item, Quiet, Reading, Round, State, Voice};
 use crate::{
     AGAIN_MAX, Action, Event, ITEMS_MAX, Outcome, QUIET_MS, RECOGNISE_MS, RETRY_MS, Step, VOICE_MS,
 };
@@ -100,10 +100,12 @@ impl Turn {
                     self.settle(id, Outcome::Dropped);
                     self.stop(now);
                 } else {
+                    let calls = owner && named;
                     let item = Item {
                         id,
                         owner,
-                        calls: owner && named,
+                        spoken: true,
+                        quiet: if calls { Quiet::Calls } else { Quiet::Along },
                         ..Item::default()
                     };
                     self.words(now, item);
@@ -116,7 +118,7 @@ impl Turn {
             }),
             Event::Paid { id, names } => self.fresh.push(Item {
                 id,
-                calls: true,
+                quiet: Quiet::Calls,
                 paid: Some(names),
                 ..Item::default()
             }),
@@ -124,6 +126,14 @@ impl Turn {
             Event::Talk => self.end_quiet(),
             Event::Scene => self.leave(now),
             Event::Tick => {}
+            Event::Foreign { round, id, owner } => {
+                let item = Item {
+                    id,
+                    owner,
+                    ..Item::default()
+                };
+                self.foreign(round, item);
+            }
             Event::Round { round, step } => self.progress(now, round, step),
         }
     }
@@ -136,14 +146,29 @@ impl Turn {
         self.voices.retain(|one| one.ended.is_none() || !one.known);
     }
 
-    /// 手上这一轮的事；作废了的轮晚到的不理。
+    /// 手上这一轮的事；作废了的轮晚到的不理。念的照哪一句认：念着的时候外面可能开了一轮。
     fn progress(&mut self, now: u64, id: u64, step: Step) {
-        let Some(round) = self.round.as_mut().filter(|round| round.id == id) else {
+        let Some(round) = self.round.as_mut() else {
             return;
         };
         match step {
+            Step::Reading { line, left_ms } => {
+                if let Some(reading) = round.reading.as_mut().filter(|one| one.line == (id, line)) {
+                    reading.ends = Some(now + left_ms);
+                }
+            }
+            Step::Read { line } => {
+                if let Some(reading) = round.reading.take_if(|one| one.line == (id, line)) {
+                    round.read.push(reading.text);
+                }
+            }
+            _ if round.id != id => {}
             Step::Wrote { .. } | Step::Working | Step::Failed if round.over => {}
-            Step::Wrote { line, text } => round.lines.push_back((line, text)),
+            Step::Wrote { line, text } => round.lines.push_back(Reading {
+                line: (id, line),
+                text,
+                ..Reading::default()
+            }),
             Step::Working => {
                 round.working.get_or_insert(now);
             }
@@ -158,16 +183,6 @@ impl Turn {
                     round.over = true;
                     self.cut(now);
                     self.fresh.push(item);
-                }
-            }
-            Step::Reading { line, left_ms } => {
-                if let Some(reading) = round.reading.as_mut().filter(|one| one.line == line) {
-                    reading.ends = Some(now + left_ms);
-                }
-            }
-            Step::Read { line } => {
-                if let Some(reading) = round.reading.take_if(|one| one.line == line) {
-                    round.read.push(reading.text);
                 }
             }
         }
@@ -198,7 +213,7 @@ impl Turn {
             self.settle(item.id, Outcome::Dropped);
         }
         let quiet = self.quiet.is_some();
-        let wanted = |item: &Item| !quiet || (item.calls && !item.held);
+        let wanted = |item: &Item| !quiet || item.quiet == Quiet::Calls;
         if self.round.is_some()
             || !self.voices.is_empty()
             || self.retry.is_some()
@@ -208,7 +223,7 @@ impl Turn {
         }
         let mut items = Vec::new();
         for item in std::mem::take(&mut self.fresh) {
-            if (quiet && item.held) || items.len() == ITEMS_MAX {
+            if (quiet && item.quiet == Quiet::Held) || items.len() == ITEMS_MAX {
                 self.fresh.push(item);
             } else {
                 items.push(item);
@@ -240,19 +255,20 @@ impl Turn {
     /// 认出了一句话。
     fn words(&mut self, now: u64, item: Item) {
         self.spoken_to(now);
-        match &mut self.round {
-            // 规则 5：手上的活不停，把这句话并进去。
-            Some(round) if round.working.is_some() && !round.over => {
-                let (round_id, id) = (round.id, item.id);
-                round.joining.push(id);
-                round.items.push(item);
-                self.out.push(Action::Join {
-                    round: round_id,
-                    id,
-                });
-            }
-            _ => self.fresh.push(item),
-        }
+        self.join(item);
+    }
+
+    /// 规则 5：手上的活不停，把这句话并进去；没有活的算新的。
+    fn join(&mut self, item: Item) {
+        let Some(round) = self.round.as_mut().filter(|round| round.is_at_work()) else {
+            return self.fresh.push(item);
+        };
+        round.joining.push(item.id);
+        self.out.push(Action::Join {
+            round: round.id,
+            id: item.id,
+        });
+        round.items.push(item);
     }
 
     /// 真的有人在说话了：认出了字，或者攒满了。
@@ -291,11 +307,7 @@ impl Turn {
             return;
         };
         if round.reading.is_none() {
-            round.reading = round.lines.pop_front().map(|(line, text)| Reading {
-                line,
-                text,
-                ..Reading::default()
-            });
+            round.reading = round.lines.pop_front();
         }
         let Some(reading) = round.reading.as_mut().filter(|one| !one.sounding) else {
             return;
@@ -307,10 +319,8 @@ impl Turn {
         reading.sounding = true;
         reading.ends = None;
         round.answered = true;
-        self.out.push(Action::Say {
-            round: round.id,
-            line: reading.line,
-        });
+        let (round, line) = reading.line;
+        self.out.push(Action::Say { round, line });
     }
 
     /// 没念的都作废，停下的那一句记下念到了哪里；快念完的让它念完。
@@ -324,10 +334,8 @@ impl Turn {
             if reading.sounding {
                 self.out.push(Action::Hush);
             }
-            self.out.push(Action::Cut {
-                round: round.id,
-                line: reading.line,
-            });
+            let (round, line) = reading.line;
+            self.out.push(Action::Cut { round, line });
         }
     }
 
@@ -357,7 +365,7 @@ impl Turn {
         }
         for mut item in std::mem::take(&mut self.fresh) {
             if item.paid.is_some() {
-                item.held = true;
+                item.quiet = Quiet::Held;
                 self.fresh.push(item);
             } else {
                 self.settle(item.id, Outcome::Dropped);
@@ -368,8 +376,9 @@ impl Turn {
 
     fn end_quiet(&mut self) {
         self.quiet = None;
-        for item in &mut self.fresh {
-            item.held = false;
+        let held = |item: &&mut Item| item.quiet == Quiet::Held;
+        for item in self.fresh.iter_mut().filter(held) {
+            item.quiet = Quiet::Calls;
         }
     }
 
@@ -434,6 +443,40 @@ impl Turn {
         } else if let Some(round) = &mut self.round {
             round.over = true;
             round.answered = true;
+        }
+    }
+
+    // ---- 规则 9：外面开的一轮 ----
+
+    fn foreign(&mut self, id: u64, item: Item) {
+        if item.owner {
+            self.end_quiet();
+        }
+        if self.quiet.is_some() {
+            self.out.push(Action::Interrupt { round: id });
+            return self.fresh.push(item);
+        }
+        let thinking = self.state() == State::Think;
+        let mut round = self.interrupt().unwrap_or_default();
+        if thinking {
+            let old = std::mem::take(&mut round);
+            self.give_back(old.items);
+        }
+        // 还不知道并进去没有的，再并一次。
+        let joining = std::mem::take(&mut round.joining);
+        let again = |one: &mut Item| joining.contains(&one.id);
+        self.fresh.extend(round.items.extract_if(.., again));
+        round.items.push(item);
+        self.round = Some(Round {
+            id,
+            foreign: true,
+            working: None,
+            over: false,
+            ..round
+        });
+        let heard: Vec<Item> = self.fresh.extract_if(.., |one| one.spoken).collect();
+        for one in heard {
+            self.join(one);
         }
     }
 }

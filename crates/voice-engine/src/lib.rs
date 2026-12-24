@@ -24,6 +24,7 @@ mod entry;
 mod heart;
 pub mod hush;
 mod runtime;
+pub mod sound;
 mod split;
 mod types;
 

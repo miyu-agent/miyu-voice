@@ -27,6 +27,8 @@ struct Round {
     order: u64,
     /// 并进来了的话。
     joined: BTreeSet<u64>,
+    /// 念过它写的。
+    said: bool,
     /// 完整念完的。
     read: String,
 }
@@ -45,6 +47,8 @@ pub(super) struct Checks {
     said: BTreeMap<(u64, u64), u8>,
     /// 最近一句认出来的话：第几件事、编号。
     words: Option<(u64, u64)>,
+    /// 是人说的一句话。
+    spoken: BTreeSet<u64>,
     quiet: Option<u64>,
     retry: u64,
     /// 正在念的这一句什么时候念完（报过的）。
@@ -105,6 +109,7 @@ impl Checks {
                 self.voice(*voice, |one| one.known = true);
                 self.outcomes.insert(*id, None);
                 self.words = Some((self.order, *id));
+                self.spoken.insert(*id);
                 if *stop {
                     self.quiet(now);
                 } else if *owner && *named {
@@ -124,6 +129,19 @@ impl Checks {
             Event::Stop => self.quiet(now),
             Event::Talk | Event::Scene => self.quiet = None,
             Event::Tick => {}
+            Event::Foreign { round, id, owner } => {
+                self.count("外面开的");
+                self.outcomes.insert(*id, None);
+                if *owner {
+                    self.quiet = None;
+                }
+                let new = Round {
+                    items: vec![*id],
+                    order: self.order,
+                    ..Round::default()
+                };
+                self.rounds.insert(*round, new);
+            }
             Event::Round { round, step } => self.step(now, *round, step),
         }
         self.voices.retain(|_, voice| voice.counts(now));
@@ -229,6 +247,17 @@ impl Checks {
             let heard = one.order >= order || one.joined.contains(&id);
             assert!(heard, "第 {round} 轮没听到最近那句话 {id}");
         }
+        // 还没有结局的话，不是这一轮知道的，就是念过的哪一轮回的。
+        let its = |id: &u64, (at, one): (&u64, &Round)| {
+            (*at == round || one.said) && one.items.contains(id)
+        };
+        for id in &self.spoken {
+            let known = self.rounds.iter().any(|round| its(id, round));
+            assert!(known, "第 {round} 轮不知道还没回的那句话 {id}");
+        }
+        if let Some(one) = self.rounds.get_mut(&round) {
+            one.said = true;
+        }
         let times = self.said.entry((round, line)).or_default();
         *times += 1;
         assert!(*times <= 2, "一句最多念两遍");
@@ -251,8 +280,10 @@ impl Checks {
         }
         // 账只留用得着的，走几十万步也快。
         self.outcomes.retain(|_, outcome| outcome.is_none());
-        if self.rounds.len() > 8 {
-            self.rounds.pop_first();
+        self.spoken.retain(|id| self.outcomes.contains_key(id));
+        let oldest = self.rounds.iter().min_by_key(|(_, one)| one.order);
+        if let (Some((&round, _)), true) = (oldest, self.rounds.len() > 8) {
+            self.rounds.remove(&round);
         }
     }
 

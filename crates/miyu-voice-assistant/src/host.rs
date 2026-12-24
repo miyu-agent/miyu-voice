@@ -14,6 +14,7 @@ mod models;
 mod notify;
 mod parts;
 mod people;
+pub mod round;
 pub mod service;
 mod settings;
 mod turns;
