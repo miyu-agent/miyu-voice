@@ -4,6 +4,7 @@
 //!   带 `tail` 那一句、`direct` 照旧；补谢、安静太久、不确定，还有几条都是收回来重新写的文字（施工 LV-70），只带事实（当前情况
 //!   那一句，kind `voice`）；并进的只带 `to`。结果交回
 //!   `In::Responded`（带回应的 `events`：认只带事实的那一轮用）。主线的会话没了的照旧重开或者回到自己的会话。
+//! - 开轮以前要画面（`look.rs`，施工 LV-79）：要回来的放进 `to` 的最前面。
 //! - 打断（`session.interrupt`）：只调、不交回。
 //! - 主线的事实（打断、没说出来）照 `words.rs` 原样拼，记在主线（`session.note`）。
 //! - 取回朗读工具的语音（推送的线程上一般就做了，这里是补交压着的推送时生出来的）。
@@ -21,6 +22,7 @@ impl Desk {
     pub(super) fn core_do(&mut self, todo: Do) {
         match todo {
             todo @ Do::Respond { .. } => self.respond(todo),
+            Do::Look { job, session, to } => self.look(job, &session, &to),
             Do::Interrupt { session } => {
                 self.journal.note("interrupt", json!({"session": session}));
                 let _ = self.call(
@@ -69,6 +71,7 @@ impl Desk {
             job,
             session,
             to,
+            look,
             msgs,
             first,
             ask,
@@ -81,8 +84,10 @@ impl Desk {
         };
         let session = session.as_str();
         let mut params = json!({"session": session});
-        if !to.is_empty() {
-            params["to"] = json!(to);
+        // 画面放在最前面（施工 LV-79）；它不算回的谁：只带事实开的轮，事实照带。
+        let lines: Vec<u64> = look.into_iter().chain(to.iter().copied()).collect();
+        if !lines.is_empty() {
+            params["to"] = json!(lines);
         }
         if direct {
             params["direct"] = true.into();

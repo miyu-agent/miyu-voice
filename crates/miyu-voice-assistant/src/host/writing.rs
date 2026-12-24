@@ -20,6 +20,7 @@ mod events;
 mod heard;
 mod job;
 mod lines;
+mod look;
 mod types;
 mod waits;
 
@@ -43,6 +44,8 @@ const PAST_MAX: usize = 16;
 pub struct Writing {
     limits: Limits,
     main: Option<String>,
+    /// 开轮以前要不要先要一张画面（施工 LV-79）：场景给得了才要。
+    look: bool,
     /// 主线的认轮。
     turns: Turns,
     /// 交来了、场控还没请写的文字（施工 LV-70）。
@@ -74,6 +77,7 @@ impl Writing {
             heard: heard::Cache::new(limits.heard_max),
             limits,
             main: None,
+            look: false,
             turns: Turns::default(),
             waits: waits::Waits::default(),
             jobs: Vec::new(),
@@ -149,6 +153,7 @@ impl Writing {
             In::Recall { id } => self.recall(now, &id, &mut out),
             In::Late { ids } => self.waits.late(&ids, &mut out),
             In::Event { session, event } => self.event(now, &session, &event, &mut out),
+            In::Looked { job, look } => self.looked(job, look),
             In::Responded { job, ok, events } => self.responded(now, job, ok, events, &mut out),
             In::Voice { job, text, clip } => {
                 if let Some(job) = self.job_mut(job) {
@@ -263,6 +268,7 @@ impl Writing {
             self.cancel(id, Why::Timeout, out);
         }
         self.waits.lost(now, self.limits.lost_ms, out);
+        self.look_lost(now);
     }
 
     /// 收住一件活：还在跑的打断，没开轮的段撤掉，开了轮的段收尾；文字的推 `dropped`。

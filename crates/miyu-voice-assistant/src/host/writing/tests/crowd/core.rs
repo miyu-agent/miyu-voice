@@ -76,7 +76,7 @@ impl FakeCore {
         let body = if request.to.is_empty() {
             json!({"trigger": request.facts})
         } else {
-            json!({"trigger": request.to[0], "triggers": request.to})
+            json!({"trigger": request.to.last(), "triggers": request.to})
         };
         let mut out = vec![(
             0,

@@ -32,6 +32,8 @@ pub(super) enum Origin {
 pub(super) enum Write {
     /// 等主线。
     Waiting,
+    /// 主线轮到它了，在等一张现在的画面（施工 LV-79）：主线算忙，核心那一轮还没开。
+    Looking,
     /// 开轮的请求发出去了。
     Responding,
     /// 核心那一轮在跑。
@@ -148,6 +150,9 @@ pub(super) struct Job {
     pub(super) reported: bool,
     /// 核心那一轮的序号（`turn.started`）。
     pub(super) turn: Option<u64>,
+    /// 开轮以前要过画面了没有、要到的那张的序号（施工 LV-79）。
+    pub(super) looked: bool,
+    pub(super) look: Option<u64>,
     /// 开轮失败了几次。
     pub(super) retries: u32,
     /// 开轮回应的 `events`（认只带事实的那一轮，施工 LV-43）。
@@ -200,6 +205,8 @@ impl Job {
             last_event: now,
             reported: false,
             turn: None,
+            looked: false,
+            look: None,
             retries: 0,
             answer: Vec::new(),
             tools: Tools::Idle,

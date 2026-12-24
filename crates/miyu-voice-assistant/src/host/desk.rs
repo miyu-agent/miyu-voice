@@ -14,8 +14,10 @@
 //! 一轮结束、调核心的结果、钟（每秒一次）交给它（`rounds.rs`），它交回的事里交引擎的在锁里当场交（[`Shared::apply`]），调核心的
 //! 照先后做（`core.rs`），做完把结果再交回去；做的时候生出来的排在自己的一条队里先做。
 
+mod book;
 pub(crate) mod brain;
 mod core;
+mod look;
 mod rounds;
 mod scene;
 mod shared;
@@ -29,13 +31,13 @@ use std::time::Duration;
 
 use miyu_ext::{Core, CoreError, MethodError};
 use serde_json::{Value, json};
-use voice_engine::{Heard, LINES_MAX, Line};
-use voice_floor::{Start, To};
-use voice_hear::Confidence;
+use voice_engine::{Heard, Line};
+use voice_floor::Start;
 
 use crate::host::journal::Journal;
 use crate::host::writing::{Do, In};
 
+use book::Booked;
 pub use brain::TalkBrain;
 pub use scene::{Scene, SceneRequest};
 pub(crate) use shared::lock;
@@ -147,6 +149,8 @@ pub enum Work {
         from: String,
         /// 付费的：致谢里必须说到的词（补上名字时用）。
         words: Vec<String>,
+        /// 主人自己打的（`external` 是场景的 `owner`，施工 LV-79）。
+        owner: bool,
     },
     /// 「在写的回答」在别的线程上交回的、要调核心的一件事（施工 LV-43）。
     Core(Do),
@@ -173,17 +177,6 @@ impl Place {
             prefix: home.platform.clone(),
         }
     }
-}
-
-/// 记进会话的一行：行号、序号、说话人的写法、付费的词。
-#[derive(Debug, Clone)]
-struct Booked {
-    id: String,
-    seq: u64,
-    name: String,
-    words: Vec<String>,
-    /// 声音认出来的主人、把握「确定」、判断是「对 AI 说」（施工 LV-12：回它的轮可以担保 `direct`）。
-    direct: bool,
 }
 
 /// 场控开的一轮开轮时要的：当前情况、回的最后一行的说话人、付费的词（写 `tail` 用）。
@@ -326,12 +319,14 @@ impl Desk {
                 seq,
                 from,
                 words,
+                owner,
             } => self.book(Booked {
                 id,
                 seq,
                 name: from,
                 words,
                 direct: false,
+                owner,
             }),
             Work::Core(todo) => self.local.push_back(todo),
         }
@@ -392,107 +387,12 @@ impl Desk {
         });
     }
 
-    /// 平台上的身份：主人是这个场所里主人的身份，别人是 `<前缀>:<写法>`。
-    fn identity(&self, speaker: &str) -> String {
-        // 主人私聊（施工 LV-55）：只有主人一个对方，谁说的都照主人记。
-        let private = self.shared.home.private && self.place.venue == self.shared.home.venue;
-        if private || self.is_owner(speaker) {
-            self.place.owner.clone()
-        } else {
-            format!("{}:{speaker}", self.place.prefix)
-        }
-    }
-
-    /// 记成旁听；会话没了的重开一次、重发一次（场景里的会话没了：回到自己的会话，这一句不重发）。
-    fn record(&mut self, id: String, line: &Line) {
-        self.sent += 1;
-        let external = self.identity(&line.speaker);
-        let name = written(line);
-        let msg = format!("{}-{}", self.stamp, self.sent);
-        let params = |session: &str| {
-            json!({"session": session, "text": line.text, "as": {"external": external},
-                   "venue": {"msg": msg, "ambient": true, "name": name}})
-        };
-        let Some(session) = self.session() else {
-            return;
-        };
-        let mut sent = self.call("session.send", params(&session));
-        if let Err(error) = &sent
-            && gone(error)
-        {
-            if lock(&self.shared.scene).is_some() {
-                self.lost_scene();
-                return;
-            }
-            if self.open().is_ok()
-                && let Some(session) = self.session()
-            {
-                sent = self.call("session.send", params(&session));
-            }
-        }
-        let sent = match sent {
-            Ok(answer) => answer,
-            Err(error) => {
-                // 交不给 AI（施工 LV-55：语音助手照它弹「交不给 Miyu」）。
-                if let Some(hitch) = self.shared.hitch.get() {
-                    hitch(Hitch::Sending(error));
-                }
-                return;
-            }
-        };
-        let Some(seq) = sent["events"][0].as_u64() else {
-            return;
-        };
-        let direct = self.is_owner(&line.speaker)
-            && line.confidence == Confidence::Sure
-            && line.to == To::Ai;
-        self.book(Booked {
-            id,
-            seq,
-            name,
-            words: Vec::new(),
-            direct,
-        });
-    }
-
-    /// 行号和序号对上。
-    fn book(&mut self, booked: Booked) {
-        self.lines.push_back(booked);
-        while self.lines.len() > LINES_MAX {
-            self.lines.pop_front();
-        }
-    }
-
-    /// 行号换成序号（没记上的跳过），连同最后一行的说话人、这几行付费的词。
-    fn seqs(&self, ids: &[String]) -> (Vec<u64>, Option<String>, Vec<String>) {
-        let mut seqs = Vec::new();
-        let mut speaker = None;
-        let mut words = Vec::new();
-        for id in ids {
-            if let Some(booked) = self.lines.iter().find(|booked| booked.id == *id) {
-                seqs.push(booked.seq);
-                speaker = Some(booked.name.clone());
-                words.extend(booked.words.iter().cloned());
-            }
-        }
-        (seqs, speaker, words)
-    }
-
     /// 记下 `session` 里记过「回答是念出来的」。
     fn noted(&mut self, session: &str) {
         self.noted.push_back(session.to_string());
         while self.noted.len() > NOTED_MAX {
             self.noted.pop_front();
         }
-    }
-}
-
-/// 这一行的说话人在会话里怎么写：认人的把握是「可能」的，名字后面加 `?`（例如 `阿明?`）；认不出的照旧是 `?`。
-fn written(line: &Line) -> String {
-    if line.confidence == Confidence::Likely && !line.speaker.ends_with('?') {
-        format!("{}?", line.speaker)
-    } else {
-        line.speaker.clone()
     }
 }
 

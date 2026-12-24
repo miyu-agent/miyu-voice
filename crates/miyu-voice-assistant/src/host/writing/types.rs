@@ -133,6 +133,13 @@ pub enum In {
         /// 事件。
         event: Value,
     },
+    /// 画面要回来了（[`Do::Look`]，施工 LV-79）：没有新的、拿不到的是 `None`。
+    Looked {
+        /// 哪件活。
+        job: u64,
+        /// 那张画面记进主线的序号。
+        look: Option<u64>,
+    },
     /// 开轮（[`Do::Respond`]）的结果：成了的带回应的 `events`（认只带事实的那一轮用，施工 LV-43）。
     Responded {
         /// 哪件活。
@@ -220,6 +227,15 @@ pub enum Refused {
 /// 要做的事。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Do {
+    /// 要开轮了，先要一张现在的画面（施工 LV-79，场景带了 `look` 才有）：做完交回 [`In::Looked`]，再开轮。
+    Look {
+        /// 哪件活。
+        job: u64,
+        /// 哪个会话。
+        session: String,
+        /// 这一轮回的序号（只带事实开的是空的）。
+        to: Vec<u64>,
+    },
     /// `session.respond {session, to, facts?, tail?, direct?}`：`msgs` 是「只回这几条」要填的平台编号；`join` 是并进正在跑的
     /// 一轮。做完交回 [`In::Responded`]（并进的不用交）。
     Respond {
@@ -230,6 +246,8 @@ pub enum Do {
         /// 回的序号（那个会话里的）。收回以前写过的几条不在里面（施工 LV-70：当过触发的核心不让再放进 `to`，回
         /// `already_answered`），只写在 `msgs` 里；一条都没剩就是空的，照事实开。
         to: Vec<u64>,
+        /// 开轮以前要来的那张画面的序号（施工 LV-79），也放进 `to`。它不是回的谁：`msgs`、字幕的 `seqs` 都没有它。
+        look: Option<u64>,
         /// 平台编号：这一轮回的每一条都在，含不在 `to` 里的。
         msgs: Vec<String>,
         /// 回的文字里最早那一条的序号（不在 `to` 里的也算）；不是文字的是 `None`。

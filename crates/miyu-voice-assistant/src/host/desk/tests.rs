@@ -21,6 +21,7 @@ mod cut_off;
 mod direct;
 mod home;
 mod lines;
+mod look;
 mod model;
 mod people;
 mod rounds;
@@ -99,6 +100,7 @@ pub(super) fn arrive(desk: &mut Desk, shared: &Shared, seq: u64, class: Class) {
         seq,
         from: "样本观众".to_string(),
         words: vec!["样本观众".to_string()],
+        owner: class == Class::Owner,
     });
     let text = Text {
         seq,

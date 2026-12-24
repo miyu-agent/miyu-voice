@@ -154,6 +154,7 @@ fn speech_merged_into_a_floor_round_on_the_main_line_joins_it() {
             session: MAIN.to_string(),
             to: vec![31],
             msgs: Vec::new(),
+            look: None,
             first: None,
             ask: Ask::Floor(Reason::Addressed),
             round: Some(1),

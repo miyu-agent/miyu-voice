@@ -72,6 +72,7 @@ fn scene(desk: &mut Desk, session: Option<&str>) {
         notify: None,
         from: Some("live".to_string()),
         banned: Vec::new(),
+        look: false,
     };
     let (reply, answer) = sync_channel(1);
     desk.handle(Work::Scene { request, reply });

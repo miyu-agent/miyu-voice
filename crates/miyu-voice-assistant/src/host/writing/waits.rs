@@ -129,8 +129,8 @@ impl Writing {
         if job.on_main() && !unsaid.is_empty() {
             self.facts.push_back(Fact::Unsaid(unsaid));
         }
-        // 开过轮的（在跑、跑完了）核心都记成当过触发；还在等主线的没有。
-        let used = job.write != Write::Waiting;
+        // 开过轮的（在跑、跑完了）核心都记成当过触发；还在等主线、等画面的没有。
+        let used = !matches!(job.write, Write::Waiting | Write::Looking);
         for text in job.take_back(out) {
             self.waits.give_back(now, text, used);
         }

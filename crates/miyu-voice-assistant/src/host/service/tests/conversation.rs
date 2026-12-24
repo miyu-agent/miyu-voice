@@ -19,6 +19,7 @@ use crate::host::service::Service;
 use crate::host::settings::Settings;
 
 mod busy;
+mod look;
 mod plain_after;
 mod speak_max;
 mod switched;
@@ -346,7 +347,7 @@ fn a_write_from_the_opener_books_the_line_then_reaches_the_engine() {
     );
     let booked = rig.work.recv_timeout(Duration::from_secs(3)).unwrap();
     assert!(
-        matches!(&booked, Work::Text { id, seq: 40, from, words }
+        matches!(&booked, Work::Text { id, seq: 40, from, words, owner: false }
             if id == "T40" && from == "样本观众" && words == &["样本观众".to_string()]),
         "{booked:?}"
     );

@@ -29,6 +29,7 @@ fn request(on: bool, session: &str, from: &str) -> SceneRequest {
         notify: on.then(|| "fake-stage".to_string()),
         from: Some(from.to_string()),
         banned: Vec::new(),
+        look: false,
     }
 }
 

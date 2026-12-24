@@ -80,7 +80,12 @@ impl World {
             scheduled: BTreeMap::new(),
             order: 0,
             heart,
-            writing: super::super::with(crate::host::writing::Limits::default()),
+            // 一半的世界里场景给得了画面（施工 LV-79）。
+            writing: {
+                let mut writing = super::super::with(crate::host::writing::Limits::default());
+                writing.set_look(seed % 2 == 1);
+                writing
+            },
             core: FakeCore::default(),
             orders,
             desk: VecDeque::new(),
@@ -293,9 +298,16 @@ impl World {
                     id,
                     kind: kind(class),
                 }),
+                // 画面（施工 LV-79）：过一会儿回来，有时没有；有的先记进会话（占一个序号）。
+                Do::Look { job, .. } => {
+                    let look = self.rng.chance(60).then(|| self.core.next());
+                    let at = self.now + self.rng.range(0, 1_500);
+                    self.at(at, Ev::Answer(In::Looked { job, look }));
+                }
                 Do::Respond {
                     job,
-                    to,
+                    mut to,
+                    look,
                     msgs,
                     ask,
                     join,
@@ -322,6 +334,9 @@ impl World {
                         .iter()
                         .all(|seq| !self.accepted.contains(seq) || texts.contains(seq));
                     assert!(known, "`to` {to:?} without its numbers {msgs:?}");
+                    // 核心照序号排，触发条是最新的那一条：有画面的就是画面。
+                    to.extend(look);
+                    to.sort_unstable();
                     let refused = self.rng.chance(4);
                     let request = Request {
                         job,

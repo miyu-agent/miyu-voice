@@ -183,6 +183,7 @@ impl Service {
             notify: None,
             from: from.map(str::to_string),
             banned: Vec::new(),
+            look: false,
         };
         if on {
             request.venue = live_id(&params["venue"], "venue")?;
@@ -198,6 +199,11 @@ impl Service {
                 _ => return Err(bad("notify must be a bus name.")),
             };
             request.banned = banned(&params["banned"])?;
+            request.look = match &params["look"] {
+                Value::Null => false,
+                Value::Bool(look) => *look,
+                _ => return Err(bad("look must be true or false.")),
+            };
             pace = millis(&params["plain_after_ms"], "plain_after_ms", PLAIN_AFTER_MAX)?;
             cap = millis(&params["speak_max_ms"], "speak_max_ms", SPEAK_MAX_MAX)?;
         }
@@ -283,8 +289,8 @@ impl Service {
         let mut kind = kind(params)?;
         let msg = optional_id(&params["msg"], "msg")?;
         let external = optional_id(&params["external"], "external")?;
-        if external.is_some_and(|external| external == owner) && !matches!(kind, Kind::Paid { .. })
-        {
+        let owner = external.is_some_and(|external| external == owner);
+        if owner && !matches!(kind, Kind::Paid { .. }) {
             kind = Kind::Owner;
         }
         let words = match &kind {
@@ -320,6 +326,7 @@ impl Service {
                 seq,
                 from: sender.clone(),
                 words,
+                owner,
             };
             if work.try_send(booked).is_err() {
                 self.journal.note("write", json!({"dropped": seq}));

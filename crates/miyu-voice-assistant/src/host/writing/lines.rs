@@ -1,7 +1,8 @@
 //! 主线（施工 LV-37，LV-60 起只有这一条）：忙不忙、分派、开轮、并进、开轮的结果和重来。
 //!
 //! 所有的活都在主线上一个接一个地开轮：主线忙（有活在开轮、在跑，含外来的轮）就等，那一轮结束就算空（不等它写的话播完）。场
-//! 控请来的文字另外要等场上没有别的在说、马上要说的（施工 LV-70：写和念一前一后）；主人自己打的字不等。
+//! 控请来的文字另外要等场上没有别的在说、马上要说的（施工 LV-70：写和念一前一后）；主人自己打的字不等。场景给得了画面的，开
+//! 轮以前先要一张（施工 LV-79，`look.rs`）。
 //! 主人说的轮来了而主线上那一件让出场了、手里没有待播的句子、又不是主人直接说的，打断它（施工 LV-60 乙）。
 //!
 //! 认轮看推来的 `turn.started` 的 `triggers`；只带事实的一轮没有 `triggers`，照开轮回应的 `events` 认（施工 LV-43，探针第 4 条，
@@ -120,12 +121,21 @@ impl Writing {
         let first = job.texts().iter().map(|text| text.seq).min();
         // 收回以前写过的当过触发了，不能再放进 `to`（施工 LV-70）。
         to.retain(|seq| !self.waits.used(*seq));
-        let (ask, direct) = (ask(job), job.direct());
+        // 场景给得了画面的先要一张（施工 LV-79），要回来了再到这里。
+        if self.look_first(now, id, &main, &to, out) {
+            return;
+        }
+        let Some(job) = self.jobs.iter().find(|job| job.id == id) else {
+            return;
+        };
+        let (ask, direct, look) = (ask(job), job.direct(), job.look);
         let round = match &job.origin {
             Origin::Floor { round, .. } => Some(*round),
             _ => None,
         };
-        self.expect(id, &to, true);
+        // 核心照序号排 `to`，画面最新、是触发条：认轮的时候也算上它。
+        let lines: Vec<u64> = look.into_iter().chain(to.iter().copied()).collect();
+        self.expect(id, &lines, true);
         if let Some(job) = self.job_mut(id) {
             job.place = Place::Main;
             job.write = Write::Responding;
@@ -138,6 +148,7 @@ impl Writing {
             job: id,
             session: main,
             to,
+            look,
             msgs,
             first,
             ask,
@@ -165,7 +176,7 @@ impl Writing {
         if let Some(job) = self
             .jobs
             .iter_mut()
-            .find(|job| job.bound(round) && job.write == Write::Waiting)
+            .find(|job| job.bound(round) && matches!(job.write, Write::Waiting | Write::Looking))
         {
             job.join(&seqs, direct);
             return;
@@ -188,6 +199,7 @@ impl Writing {
             job: id,
             session: main,
             to: seqs,
+            look: None,
             msgs,
             first: None,
             ask,
@@ -237,13 +249,16 @@ impl Writing {
         } else {
             job.write = Write::Waiting;
             job.place = Place::None;
+            // 再开时不带画面：说不准拒的就是它。
+            job.look = None;
         }
     }
 }
 
-/// 占着主线：在主线上开轮、在跑。
+/// 占着主线：在主线上开轮、在跑，或者开轮以前在等画面。
 fn holds_main(job: &Job) -> bool {
-    job.on_main() && matches!(job.write, Write::Responding | Write::Running)
+    job.write == Write::Looking
+        || job.on_main() && matches!(job.write, Write::Responding | Write::Running)
 }
 
 /// 主人说的轮来了能打断它：让出场了、手里没有待播的句子（报好了的、开了轮的段都没有，`busy` 也不数它），并且不是主人

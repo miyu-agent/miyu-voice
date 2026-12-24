@@ -123,7 +123,17 @@ fn the_owners_own_message_is_written_at_once_as_said_by_the_owner() {
         json!({})
     );
     let booked = rig.work.recv_timeout(Duration::from_secs(3)).unwrap();
-    assert!(matches!(booked, Work::Text { seq: 40, .. }), "{booked:?}");
+    assert!(
+        matches!(
+            booked,
+            Work::Text {
+                seq: 40,
+                owner: true,
+                ..
+            }
+        ),
+        "{booked:?}"
+    );
     let respond = rig.work.recv_timeout(Duration::from_secs(3)).unwrap();
     assert!(
         matches!(&respond, Work::Core(Do::Respond { to, direct: true, .. }) if *to == [40]),

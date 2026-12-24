@@ -31,4 +31,4 @@ sessions = { en = "Fake live", zh = "假直播", ja = "テスト用ライブ" }
 
 [export]
 provides = ["fake-stage"]
-methods = ["fake-stage.event"]
+methods = ["fake-stage.event", "fake-stage.look"]

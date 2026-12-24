@@ -36,6 +36,7 @@ fn respond_as(owners: &[&str], lines: &[Line], texts: &[&str], reason: Reason) -
             seq: 40 + u64::try_from(n).unwrap(),
             from: "样本观众".to_string(),
             words: vec!["样本观众".to_string()],
+            owner: false,
         });
         ids.push((*id).to_string());
     }

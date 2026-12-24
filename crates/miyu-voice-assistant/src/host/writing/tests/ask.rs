@@ -63,6 +63,7 @@ fn three_running() -> Writing {
             session: MAIN.to_string(),
             to: vec![10, 11, 12],
             msgs: ["m10", "m11", "m12"].map(String::from).to_vec(),
+            look: None,
             first: Some(10),
             ask: Ask::Text(Class::Plain),
             round: None,

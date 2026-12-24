@@ -22,7 +22,10 @@
 //! - `call`：调核心的任意方法（`method`、`params`，`save` 记下回应），`wait`：等别人调到自己的方法 `method`（`save` 记下参数），
 //!   `method` 写成 `event:<种类>` 的等会话推来的那一种事件（`save` 记下推送的参数）。
 //!   参数里写成 `$名字.路径` 的字符串换成记下的值（例如 `$open.session`、`$w.events.0`）。这两种给探针用（验收第 1 条）。
-//! - `provide`：自己登记的方法和固定的回应；`tools`：登记的工具（`name`、`description`、`plugin`），调了就结束这一轮、什么都不回。
+//! - `provide`：自己登记的方法和固定的回应；回应写成 `{"picture": "<字>"}` 的是给一张画面（施工 LV-79）：往参数里的
+//!   `session` 记一条旁听的字（第几张接在后面；参数带 `owner` 的记成主人说的，不然是 `live:screen`），回
+//!   `{"seq": <它的序号>}`。
+//! - `tools`：登记的工具（`name`、`description`、`plugin`），调了就结束这一轮、什么都不回。
 //!
 //! 调用和回应写进 `out/calls.jsonl`，别人调到的方法（例如 `fake-stage.event`）原样写进 `out/received.jsonl`，会话推来的事件写进
 //! `out/pushed.jsonl`。
@@ -61,7 +64,8 @@ fn main() {
     let mut ext = Extension::new("fake-live", "0.1.0");
     for (method, answer) in script["provide"].as_object().cloned().unwrap_or_default() {
         let (out, inbox, name) = (out.clone(), Arc::clone(&inbox), method.clone());
-        ext.method_with(Method::new(&method), move |params, from, _| {
+        let taken = std::sync::atomic::AtomicU64::new(0);
+        ext.method_with(Method::new(&method), move |params, from, core| {
             append(
                 &out,
                 "received.jsonl",
@@ -73,6 +77,10 @@ fn main() {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push((name.clone(), params.clone()));
             inbox.arrived.notify_all();
+            if let Some(text) = answer["picture"].as_str() {
+                let n = taken.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                return Ok(picture(core, &out, params, &format!("{text}{n}")));
+            }
             Ok(answer.clone())
         });
     }
@@ -113,6 +121,21 @@ fn main() {
     });
     ext.ready(move |core| run(core, &script, &out, &inbox));
     ext.run();
+}
+
+/// 记一张画面，交回它的序号；记不成是 `{}`。
+fn picture(core: &Core, out: &Path, params: &Value, text: &str) -> Value {
+    let who = if params["owner"] == true {
+        "live:owner"
+    } else {
+        "live:screen"
+    };
+    let line = json!({"session": params["session"], "text": text, "as": {"external": who},
+                      "venue": {"msg": format!("screen-{}", now()), "ambient": true, "name": "画面"}});
+    match call(core, out, "session.send", &line) {
+        Ok(sent) => json!({"seq": sent["events"][0]}),
+        Err(()) => json!({}),
+    }
 }
 
 /// 照脚本一步步做。
@@ -187,7 +210,7 @@ fn scene(
         params = json!({"on": true, "venue": venue, "session": session,
                         "owner": step["owner"].as_str().unwrap_or("live:owner"), "notify": "fake-stage"});
         // 念之前的禁词（施工 LV-14）、普通的文字要等多久（施工 LV-17）、一轮最多说多久（施工 LV-23）：步子里写了就照样带上。
-        for field in ["banned", "plain_after_ms", "speak_max_ms"] {
+        for field in ["banned", "plain_after_ms", "speak_max_ms", "look"] {
             if let Some(value) = step.get(field) {
                 params[field] = value.clone();
             }
@@ -329,6 +352,7 @@ fn append(out: &Path, file: &str, line: &Value) {
         .append(true)
         .open(out.join(file))
     {
-        let _ = writeln!(file, "{line}");
+        // 一次写完：几个方法会同时被调，分几次写的话两行会交错。
+        let _ = file.write_all(format!("{line}\n").as_bytes());
     }
 }
