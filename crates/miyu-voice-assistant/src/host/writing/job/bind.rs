@@ -33,6 +33,7 @@ impl Job {
             match item {
                 Item::Text(text) => out.push(Do::Think(Thought::Text { round, text })),
                 Item::Voice(text, clip) => out.push(Do::Voice { round, text, clip }),
+                Item::Next => out.push(Do::Think(Thought::Next { round })),
             }
         }
         if seg.closed {

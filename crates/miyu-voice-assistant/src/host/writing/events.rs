@@ -81,6 +81,9 @@ impl Writing {
         }
         if let Some(id) = assistant {
             self.tools_named(now, id, event, out);
+            if let Some(job) = self.job_mut(id) {
+                job.written(out);
+            }
         }
         for thought in thoughts {
             let id = thought.round();
@@ -107,7 +110,7 @@ impl Writing {
                     job.stopped_outside(out);
                 }
                 Thought::Ended { .. } => job.ended(out),
-                Thought::Direct { .. } | Thought::Stopped { .. } => {}
+                Thought::Direct { .. } | Thought::Stopped { .. } | Thought::Next { .. } => {}
             }
         }
         for sent in voices {
@@ -192,7 +195,7 @@ impl Writing {
         self.turns.adopt(turn, id);
         // 人发话开的才算「主人」（施工 LV-51）；子代理的回报、定时这类照普通的文字。
         let typed = trigger.is_some_and(|trigger| self.typed.contains(&trigger));
-        self.jobs.push(Job::foreign(id, now, turn, typed));
+        self.add(Job::foreign(id, now, turn, typed));
     }
 
     /// 开轮的回应到了：压着的照回应认，认不上的、也没有别的请求在等的算外来的；认定了的把压着的事件照先后补交。

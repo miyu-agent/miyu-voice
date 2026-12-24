@@ -132,6 +132,8 @@ pub struct Heart {
     announced: Option<u64>,
     /// 念之前的禁词（施工 LV-14）。
     banned: Banned,
+    /// 一条回答只念头一段（施工 LV-81）。
+    brief: bool,
     /// 被禁词拿掉、场控已经「停下」了的句子：轮、编号、原文。这一轮结束或者被打断时和别的没说出来的合成一条告诉头脑。
     withheld: VecDeque<(u64, u64, String)>,
     /// 场控说说够了的那一轮和它说了多少毫秒（施工 LV-23）：紧接着的「打断这一轮」叫头脑收住，记 [`Entry::Capped`]。
@@ -175,6 +177,7 @@ impl Heart {
             cut_at: None,
             announced: None,
             banned: Banned::default(),
+            brief: false,
             withheld: VecDeque::new(),
             capped: None,
         }
@@ -201,6 +204,7 @@ impl Heart {
             Msg::Withdraw { id } => self.feed_floor(Event::Withdraw { id }),
             Msg::Follow { id, kind } => self.feed_floor(Event::Follow { id, kind }),
             Msg::Voice { round, text, clip } => self.voiced(round, text, clip),
+            Msg::Brief(on) => self.brief = on,
             Msg::Banned(words) => {
                 self.banned = Banned::new(&words);
                 self.log.record(&Entry::Banned {

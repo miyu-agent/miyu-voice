@@ -138,6 +138,11 @@ pub enum Thought {
         /// 字。
         text: String,
     },
+    /// 一条回答写完了，这一轮后面可能还有（施工 LV-81）：半句先交出去，下一条从头切句，场景里又从它的头一段念起。
+    Next {
+        /// 哪一轮。
+        round: u64,
+    },
     /// 开始用工具。
     ToolStarted {
         /// 哪一轮。
@@ -178,6 +183,7 @@ impl Thought {
             | Thought::ToolReturned { round }
             | Thought::Ended { round }
             | Thought::Direct { round }
+            | Thought::Next { round }
             | Thought::Stopped { round } => *round,
         }
     }
@@ -288,6 +294,8 @@ pub enum Msg {
         /// 声音和时长。
         clip: Clip,
     },
+    /// 一条回答只念头一段（施工 LV-81，场景里）：之后开始的轮照它。
+    Brief(bool),
     /// 念之前的禁词（施工 LV-14）：换成这一份词表，空的就是不过滤。
     Banned(Vec<String>),
     /// 文字参与者来了一条（施工 LV-9）：`id` 是这一行的编号（调用者定，和头脑交回的行号不撞），`from` 是发的人。

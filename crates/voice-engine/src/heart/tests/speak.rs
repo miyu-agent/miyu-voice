@@ -38,7 +38,8 @@ fn unsaid(stage: &Stage) -> Vec<String> {
         .collect()
 }
 
-/// 第四节第 2 条第 2 项：字一个字一个字来的，和整段一次来的，合成的句子相同；代码块、表格、中英文句号各有一个。
+/// 第四节第 2 条第 2 项：字一个字一个字来的，和整段一次来的，合成的句子相同；代码块（不念，施工 LV-81）、表格、中英文句号各
+/// 有一个。
 #[test]
 fn one_character_at_a_time_or_all_at_once_gives_the_same_sentences() {
     let whole =
@@ -59,7 +60,6 @@ fn one_character_at_a_time_or_all_at_once_gives_the_same_sentences() {
         at_once,
         [
             "先看代码：",
-            "```\nlet a = 1。\n```",
             "| 甲 | 乙 |\n| 一。 | 二 |\n好的。",
             "Then go.",
             "最后",

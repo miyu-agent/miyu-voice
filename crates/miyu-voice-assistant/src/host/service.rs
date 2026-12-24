@@ -317,10 +317,10 @@ impl Service {
             .notice
             .set(Box::new(move |event| notifier.push(event)));
         let unban = handle.clone();
-        let _ = self
-            .shared
-            .unban
-            .set(Box::new(move || unban.banned(Vec::new())));
+        let _ = self.shared.unban.set(Box::new(move || {
+            unban.banned(Vec::new());
+            unban.brief(false);
+        }));
         self.known.attach(Arc::new(handle.clone()) as Arc<dyn Ear>);
         let _ = self.handle.set(handle);
         *lock(&self.engine) = Some(engine);

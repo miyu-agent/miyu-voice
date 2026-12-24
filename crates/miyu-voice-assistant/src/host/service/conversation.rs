@@ -222,6 +222,8 @@ impl Service {
         // 切成了（[`Service::switched`]）：引擎换会话（打断、丢掉排着的、关掉「对它说」，施工 LV-11），普通的文字要等多久跟
         // 着一起换（关场景、没给的回到默认，施工 LV-17），一轮最多说多久也一起换（关场景、没给的没有闸，施工 LV-23）；禁词
         // 换成这一份，关场景的作废（施工 LV-14）。
+        // 场景里一条回答只念头一段（施工 LV-81）：在换会话以前交，换了以后开的轮都照它。
+        self.handle()?.brief(on);
         self.switched(Control::Switch {
             plain_after: Some(pace.unwrap_or_else(plain_after_default)),
             speak_max: cap,

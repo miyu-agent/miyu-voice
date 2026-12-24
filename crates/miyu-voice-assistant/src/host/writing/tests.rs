@@ -2,6 +2,7 @@
 //! 小的；分派、只有主线（施工 LV-60）、主人说的轮打断让出场的、让出场、到头、让它停、外来的轮各在 `tests/` 下一个文件。
 
 mod ask;
+mod brief;
 mod claim;
 mod crowd;
 mod dispatch;

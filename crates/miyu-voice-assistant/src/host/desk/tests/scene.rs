@@ -303,3 +303,33 @@ fn a_scene_keeps_only_the_banned_count_and_a_lost_scene_voids_it() {
     assert!(shared.scene.lock().unwrap().is_none());
     assert_eq!(voided.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
+
+/// 施工 LV-81：场景里在写的回答知道一条只念头一段（写完一条告诉引擎从头看）；关掉、场景里的会话没了以后不再这样。
+#[test]
+fn the_writing_side_follows_the_scene_too() {
+    let next = |close: Option<bool>| {
+        let (_core, client) = live_rig();
+        let (mut desk, shared, thoughts) = desk(&client);
+        desk.handle(Work::Open);
+        scene(&mut desk, request(true, "live-1", "fake-live")).unwrap();
+        match close {
+            Some(true) => scene(&mut desk, request(false, "", "fake-live")).unwrap(),
+            Some(false) => desk.lost_scene(),
+            None => {}
+        }
+        let session = shared.session.lock().unwrap().clone().unwrap();
+        desk.handle(Work::Start(start(1, Reason::Silence, &[])));
+        for event in [
+            json!({"kind": "turn.started", "seq": 99, "turn": 99, "body": {"trigger": 98}}),
+            json!({"kind": "message.assistant", "turn": 99, "body": {"seen": 0, "blocks": []}}),
+        ] {
+            super::push(&mut desk, &shared, &session, event);
+        }
+        let got = thoughts.lock().unwrap().clone();
+        assert!(got.contains(&Thought::Started { round: 1 }), "{got:?}");
+        got.contains(&Thought::Next { round: 1 })
+    };
+    assert!(next(None));
+    assert!(!next(Some(true)));
+    assert!(!next(Some(false)));
+}

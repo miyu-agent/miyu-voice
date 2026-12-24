@@ -18,6 +18,7 @@ use crate::host::desk::{Scene, Work};
 use crate::host::service::Service;
 use crate::host::settings::Settings;
 
+mod brief;
 mod busy;
 mod look;
 mod plain_after;

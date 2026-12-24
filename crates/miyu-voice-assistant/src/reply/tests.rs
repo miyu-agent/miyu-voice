@@ -30,8 +30,8 @@ fn english_needs_a_space_after_the_stop() {
     assert_eq!(splitter.finish(), ["Try it now"]);
 }
 
-/// 引擎和原来不同的一处：合上的代码块自己交成一句，后面的字另起一句（原来连着后面那句一起交）。施工 LV-72：头一行以后的每一行
-/// 等整行来了才切（来源行要整行才认得），所以最后一段前面多了一个换行。
+/// 引擎和原来不同的一处：代码块不交出去（施工 LV-81；LV-72 以前合上了自己交成一句）。施工 LV-72：头一行以后的每一行等整行来了才
+/// 切（来源行要整行才认得），所以最后一段前面多了一个换行。
 #[test]
 fn code_blocks_are_not_cut_in_half() {
     let (_, out) = feed(&[
@@ -42,7 +42,7 @@ fn code_blocks_are_not_cut_in_half() {
     ]);
     assert_eq!(out[0], ["改成这样："], "{out:?}");
     assert!(out[1].is_empty(), "inside the fence");
-    assert_eq!(out[2], ["```\nlet a = 1;\na.max(2);\n```"], "{out:?}");
+    assert!(out[2].is_empty(), "{out:?}");
     assert_eq!(out[3], ["就好了。"]);
 }
 
@@ -66,14 +66,8 @@ fn longer_fences_and_tildes_are_not_cut() {
     ]);
     assert_eq!(
         out,
-        [
-            "看这段：",
-            "````md\n```\na.\nb.\n```\n````",
-            "好了。",
-            "~~~\nx。\n~~~",
-            "完。"
-        ],
-        "fences come out whole"
+        ["看这段：", "好了。", "完。"],
+        "nothing inside a fence is read"
     );
 }
 

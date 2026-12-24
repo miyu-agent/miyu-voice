@@ -68,7 +68,7 @@ impl Desk {
                 return Ok(());
             };
             *lock(&self.shared.scene) = None;
-            lock(&self.shared.writing).set_look(false);
+            self.in_scene(false, false);
             let opened = self.open();
             self.unsubscribe(&current.session);
             self.journal.note("scene", json!({"off": current.venue}));
@@ -98,7 +98,7 @@ impl Desk {
         };
         self.switch(place, &request.session);
         // 没给名字的没处要。
-        lock(&self.shared.writing).set_look(request.look && request.notify.is_some());
+        self.in_scene(true, request.look && request.notify.is_some());
         *lock(&self.shared.scene) = Some(Scene {
             venue: request.venue.clone(),
             session: request.session.clone(),
@@ -119,11 +119,18 @@ impl Desk {
         Ok(())
     }
 
+    /// 告诉在写的回答在不在场景里（一条回答只念头一段，施工 LV-81）、场景给不给得了画面（施工 LV-79）。
+    fn in_scene(&self, on: bool, look: bool) {
+        let mut writing = lock(&self.shared.writing);
+        writing.set_brief(on);
+        writing.set_look(look);
+    }
+
     /// 场景里的会话没了：回到自己的会话。
     pub(super) fn lost_scene(&mut self) {
         let lost = lock(&self.shared.scene).take();
-        lock(&self.shared.writing).set_look(false);
-        // 场景没了，禁词跟着作废（施工 LV-14）。
+        self.in_scene(false, false);
+        // 场景没了，禁词跟着作废（施工 LV-14），一条回答又整条念（施工 LV-81）。
         if let Some(unban) = self.shared.unban.get() {
             unban();
         }

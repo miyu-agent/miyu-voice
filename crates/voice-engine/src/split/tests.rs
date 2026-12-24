@@ -1,6 +1,8 @@
 use super::Splitter;
 use crate::SPLIT_MAX;
 
+mod brief;
+
 /// 整段一次交，再结束。
 fn whole(text: &str) -> Vec<String> {
     let mut splitter = Splitter::default();
@@ -61,22 +63,21 @@ fn a_run_of_marks_and_closing_quotes_is_one_cut() {
 }
 
 #[test]
-fn a_code_block_is_not_cut_until_it_closes() {
+fn a_code_block_is_left_out() {
     same(
         "看代码：\n```rust\nlet a = 1。\nlet b = 2. 好\n```\n好了。",
-        &[
-            "看代码：",
-            "```rust\nlet a = 1。\nlet b = 2. 好\n```",
-            "好了。",
-        ],
+        &["看代码：", "好了。"],
     );
     // 四个反引号开的，三个反引号合不上。
+    same("````\n一。\n```\n二。\n````\n完。", &["完。"]);
+    // 一轮结束时没合上的也不要。
+    same("```\n一。二。", &[]);
+    // 行内的代码、反引号后面还有反引号的不是代码块。
     same(
-        "````\n一。\n```\n二。\n````\n完。",
-        &["````\n一。\n```\n二。\n````", "完。"],
+        "用 `ls` 看。```a``` 也行。",
+        &["用 `ls` 看。", "```a``` 也行。"],
     );
-    // 一轮结束时没合上的整段交出去。
-    same("```\n一。二。", &["```\n一。二。"]);
+    same("好。\n```a``` 也行。", &["好。", "```a``` 也行。"]);
 }
 
 #[test]
@@ -131,16 +132,16 @@ fn ten_thousand_characters_without_a_full_stop_stay_under_the_cap() {
 }
 
 #[test]
-fn an_unclosed_code_block_over_the_cap_keeps_its_fence() {
+fn a_very_long_code_block_is_dropped_without_being_kept() {
     let mut splitter = Splitter::default();
     let mut out = splitter.push("```\n");
     out.extend(splitter.push(&"码。".repeat(SPLIT_MAX)));
     assert!(splitter.held() <= SPLIT_MAX);
-    // 合上以后的句子照常切；围栏里的「。」没有切。
+    // 合上以后的句子照常切。
     out.extend(splitter.push("\n```\n完。"));
     out.extend(splitter.finish());
-    assert_eq!(out.last().map(String::as_str), Some("完。"));
-    assert!(out.iter().all(|s| s != "码。"));
+    assert_eq!(out, ["完。"]);
+    assert_eq!(splitter.skipped(), [3 + 2 * SPLIT_MAX + 3]);
 }
 
 /// 施工 LV-72：来源行不交出去，紧挨着的小标题跟着不交；标题里带「?」「!」「.」的整行认，不会先切出半个标题。
@@ -217,15 +218,6 @@ fn lines_that_only_look_like_sources_are_still_cut() {
     );
     same("好。\n看着办 ( http", &["好。", "看着办 ( http"]);
     same("Really? ( ht", &["Really?", "( ht"]);
-    // 围栏里的来源行是代码，不动。
-    same(
-        "看：\n```\nTitle ( https://example.com/a )\n```\n好了。",
-        &[
-            "看：",
-            "```\nTitle ( https://example.com/a )\n```",
-            "好了。",
-        ],
-    );
 }
 
 /// 每次来几个字由一串随机数定：切出来的、不交出去的和整段来的相同。

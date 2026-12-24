@@ -1,6 +1,5 @@
 //! 把头脑一边出的字切成句子。规则和语音助手的 `reply.rs` 相同（那一份只参考、不依赖）：句末是「。！？…」和换行；半角的
-//! `.!?` 后面跟着空白才算；围栏代码块（`CommonMark` 的围栏）没合上时不切；以 `|` 开头的表格行不切。一轮结束时把剩下的半句
-//! 交出去。
+//! `.!?` 后面跟着空白才算；以 `|` 开头的表格行不切。一轮结束时把剩下的半句交出去。
 //!
 //! 和 `reply.rs` 不同的两处，都是为了「一个字一个字来的，和整段一次来的，切出来的句子相同」：
 //!
@@ -14,285 +13,428 @@
 //!   面紧跟着括号的，看是不是括着网址再切（「标题? ( 网址 )」不切开），所以半角标点加空白的后面要多等一个字。
 //! - 后面的每一行等整行来了（来了换行，或者一轮结束）再认、再切；小标题等到下一个不空的行也来全。
 //!
-//! 不交出去的有几个字经 [`Splitter::skipped`] 拿（记录用）。
+//! 切句以前先过一层，不该念的不往下放（施工 LV-81，会话里的字不动）：
 //!
-//! 攒着的字有上限（[`crate::SPLIT_MAX`]）：到了还切不出一句（例如没合上的代码块），整段按这个长度一截截交出去。
+//! - 场景里（[`Splitter::new`] 的 `brief`）一条回答只念头一段：头一个有话要念的段以后，空行一到，后面整段整段都不要；
+//! - 围栏代码块（`CommonMark` 的围栏，没合上的到结束为止）；
+//! - 整行是一对方括号、一对尖括号标记括着的（`[…]`、`<another-line>…</another-line>`），单独一个标记的行也算。行首带连字符
+//!   的一对标记（程序自己的标记，照抄出来的）后面还有字的，去掉标记，字照念；
+//! - 带 `</think>` 的一行：头一个有话要念的行去掉到它为止的（已经切出去的收不回来），后面的照念；别的行整行不要。`<think>`
+//!   打头的一直不要到 `</think>`。
+//!
+//! 行首是 `[`、`<`、围栏记号的，看到分得清为止才放下去；别的字来一个放一个，所以平常的第一句不晚。
+//!
+//! 不交出去的有几个字经 [`Splitter::skipped`] 拿（记录用；空行以后的一段记一次）。
+//!
+//! 攒着的字有上限（[`crate::SPLIT_MAX`]）：到了还切不出一句，整段按这个长度一截截交出去。
 
-use voice_common::speakable::{closes_with_url, is_source_label, only_links};
+mod cut;
 
 use crate::SPLIT_MAX;
+use cut::Cutter;
+
+/// 内心话到这里为止。
+const THINK_END: &str = "</think>";
+/// 丢掉的一行里最多留着多少个字节看它是不是合上围栏。
+const LINE_MAX: usize = 256;
 
 /// 切句的。
 #[derive(Debug, Clone, Default)]
 pub struct Splitter {
-    /// 还没交出去的字。
-    pending: String,
-    /// `pending` 的字数。
-    chars: usize,
-    /// `pending` 是从一行的中间开始的（上一次切在了行中间）：这一行不当成表格行、围栏。
-    mid_line: bool,
-    /// `pending` 开头时开着的围栏（只有按上限整段交出去时才会有）。
-    carry: Option<(char, usize)>,
-    /// 头一个有话要念的行到哪了（施工 LV-72）。
-    first: First,
-    /// 没交出去的来源行各有几个字，还没拿走的。
+    /// 一条回答只念头一段（场景里）。
+    brief: bool,
+    at: At,
+    /// 还没分清要不要放下去的字；丢着的时候是眼下这一行（或者末尾几个字）。
+    hold: String,
+    /// 这一行前面有字丢掉了：剩下的是空的也不算空行。
+    torn: bool,
+    /// 正在丢的一段有几个字。
+    lost: usize,
     skipped: Vec<usize>,
+    cut: Cutter,
 }
 
-/// 头一个有话要念的行（`pending` 的开头在它的什么地方）。
+/// 眼下的字怎么对待。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum First {
-    /// 还没到。
+enum At {
+    /// 在行首，还没分清。
     #[default]
-    Before,
-    /// 已经交出去过一截，还在这一行里。
+    Start,
+    /// 在一行里，照常放下去。
     Inside,
-    /// 过了。
-    After,
+    /// 这一行剩下的不要。
+    Rest,
+    /// 围栏里：哪种字符、几个。
+    Fence(char, usize),
+    /// `<think>` 里。
+    Think,
+    /// 头一段说完了，后面的都不要。
+    Over,
 }
 
-/// 一处：在这里切，或者这一截不交出去。
+/// 行首的几个字看出来了什么。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mark {
-    Cut(usize),
-    Skip(usize, usize),
+enum Sign {
+    /// 还不清楚。
+    Wait,
+    /// 平常的字。
+    Plain,
+    /// 一对程序自己的标记，不要。
+    Marker,
+    /// `<think>` 打头。
+    Think,
+    /// `</think>`。
+    ThinkEnd,
 }
 
 impl Splitter {
+    /// `brief`：一条回答只念头一段。
+    #[must_use]
+    pub fn new(brief: bool) -> Splitter {
+        Splitter {
+            brief,
+            ..Splitter::default()
+        }
+    }
+
+    /// 是不是一条回答只念头一段。
+    #[must_use]
+    pub fn is_brief(&self) -> bool {
+        self.brief
+    }
+
     /// 接上一段字，交回凑够了的整句（照先后，可能没有）。
     pub fn push(&mut self, text: &str) -> Vec<String> {
-        self.pending.push_str(text);
-        self.chars += text.chars().count();
-        let (marks, _) = self.scan(false);
-        let mut out = self.take(&marks);
-        if self.chars > SPLIT_MAX {
-            let (_, fence) = self.scan(false);
-            let all = self.pending.len();
-            out.extend(self.take(&[Mark::Cut(all)]));
-            self.carry = fence;
+        let mut out = Vec::new();
+        // 攒一截平常的字再一起放下去。
+        let mut down = String::new();
+        for c in text.chars() {
+            self.step(c, &mut down, &mut out);
         }
+        self.down(&mut down, &mut out);
         out
     }
 
-    /// 一轮结束了（或者开始用工具）：剩下的全交出去，从头开始。
+    /// 一条回答写完了（一轮结束、开始用工具）：剩下的全交出去，从头开始。
     pub fn finish(&mut self) -> Vec<String> {
-        let (mut marks, _) = self.scan(true);
-        marks.push(Mark::Cut(self.pending.len()));
-        let out = self.take(&marks);
+        let mut out = Vec::new();
+        let mut down = String::new();
+        if matches!(self.at, At::Start) && !self.hold.trim().is_empty() {
+            self.line(&mut down);
+        }
+        if self.at == At::Inside || self.at == At::Start {
+            down.push_str(&self.hold);
+        }
+        self.down(&mut down, &mut out);
+        out.extend(self.cut.finish());
+        self.gone();
         *self = Splitter {
-            skipped: std::mem::take(&mut self.skipped),
+            brief: self.brief,
+            skipped: self.skipped(),
             ..Splitter::default()
         };
         out
     }
 
-    /// 上一次拿走以后，没交出去的来源行（只有链接的行、「标题 ( 网址 )」、它们的小标题）各有几个字（施工 LV-72）。
+    /// 上一次拿走以后，没交出去的各有几个字（来源行、内心话、标记、代码块；空行以后的一段一次）。
     pub fn skipped(&mut self) -> Vec<usize> {
-        std::mem::take(&mut self.skipped)
+        let mut skipped = std::mem::take(&mut self.skipped);
+        skipped.extend(self.cut.skipped());
+        skipped
     }
 
     /// 攒着多少个字。
     #[must_use]
     pub fn held(&self) -> usize {
-        self.chars
+        self.cut.held() + self.hold.chars().count()
     }
 
-    /// 按 `marks`（升序）切出句子，去掉两头的空白，空的不要；不交出去的只记下几个字；切掉的从 `pending` 里拿走。
-    fn take(&mut self, marks: &[Mark]) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut from = 0;
-        let mut first = self.first;
-        for mark in marks {
-            let (cut, to) = match *mark {
-                Mark::Cut(at) => (at, at),
-                Mark::Skip(start, end) => (start, end),
+    /// 放下去切句。
+    fn down(&mut self, down: &mut String, out: &mut Vec<String>) {
+        if !down.is_empty() {
+            out.extend(self.cut.push(down));
+            // 上面丢掉的和下面丢掉的照先后记。
+            self.skipped.extend(self.cut.skipped());
+            down.clear();
+        }
+    }
+
+    /// 正在丢的一段到头了，记一笔。
+    fn gone(&mut self) {
+        let lost = std::mem::take(&mut self.lost);
+        if lost > 0 {
+            self.skipped.push(lost);
+        }
+    }
+
+    fn step(&mut self, c: char, down: &mut String, out: &mut Vec<String>) {
+        match self.at {
+            At::Start => {
+                self.hold.push(c);
+                if c == '\n' {
+                    if self.hold.trim().is_empty() && !self.torn {
+                        self.blank(down, out);
+                    } else {
+                        self.line(down);
+                    }
+                    // 一行放完就切：两层各自不要的，才照先后记。
+                    self.down(down, out);
+                    self.torn = false;
+                    return;
+                }
+                if self.hold.trim_start().len() == c.len_utf8() && !c.is_whitespace() {
+                    // 这一行不管要不要，上面一行已经说完了：第一句不等它。
+                    out.extend(self.cut.next_line());
+                    self.skipped.extend(self.cut.skipped());
+                }
+                match sign(&self.hold) {
+                    Sign::Wait if self.hold.len() < SPLIT_MAX => {}
+                    Sign::Wait | Sign::Plain => {
+                        self.at = At::Inside;
+                        // `<` 可能在这几个字的末尾，重新看一遍。
+                        for c in std::mem::take(&mut self.hold).chars() {
+                            self.inside(c, down, out);
+                        }
+                    }
+                    Sign::Marker => {
+                        self.lost += self.hold.trim().chars().count();
+                        self.gone();
+                        self.hold.clear();
+                        self.torn = true;
+                    }
+                    Sign::Think => {
+                        self.lost += self.hold.trim().chars().count();
+                        self.hold.clear();
+                        self.at = At::Think;
+                    }
+                    Sign::ThinkEnd => self.think_end(down, out),
+                }
+            }
+            At::Inside => self.inside(c, down, out),
+            At::Rest => {
+                if c == '\n' {
+                    self.gone();
+                    self.at = At::Start;
+                } else {
+                    self.lost += 1;
+                }
+            }
+            At::Think => {
+                self.lost += 1;
+                self.hold.push(c);
+                if self.hold.ends_with(THINK_END) {
+                    self.gone();
+                    self.hold.clear();
+                    (self.at, self.torn) = (At::Start, true);
+                } else if self.hold.len() > LINE_MAX {
+                    // 只要末尾几个字，看它合上没有。
+                    let tail: String = self.hold.chars().rev().take(THINK_END.len()).collect();
+                    self.hold = tail.chars().rev().collect();
+                }
+            }
+            At::Fence(mark, count) => {
+                self.keep(c);
+                if c == '\n' {
+                    let line = std::mem::take(&mut self.hold);
+                    let closed = fence_marker(&line).is_some_and(|(of, n, rest)| {
+                        of == mark && n >= count && rest.trim().is_empty()
+                    });
+                    if closed {
+                        self.gone();
+                        self.at = At::Start;
+                    }
+                }
+            }
+            At::Over => {
+                self.keep(c);
+                if c == '\n' && std::mem::take(&mut self.hold).trim().is_empty() {
+                    self.gone();
+                }
+            }
+        }
+    }
+
+    /// 丢着的一行里的一个字：数上，留着看这一行是什么。
+    fn keep(&mut self, c: char) {
+        if !c.is_whitespace() {
+            self.lost += 1;
+        }
+        if self.hold.len() < LINE_MAX || (c == '\n' && !self.hold.trim().is_empty()) {
+            self.hold.push(c);
+        }
+    }
+
+    /// 平常的一行里的一个字：可能是 `</think>` 的先攒着，别的放下去。
+    fn inside(&mut self, c: char, down: &mut String, out: &mut Vec<String>) {
+        self.hold.push(c);
+        if self.hold == THINK_END {
+            self.think_end(down, out);
+            return;
+        }
+        while !THINK_END.starts_with(self.hold.as_str()) {
+            down.push(self.hold.remove(0));
+        }
+        if c == '\n' {
+            // 换行不会在 `</think>` 里，上面已经全放下去了。
+            self.down(down, out);
+            self.at = At::Start;
+        }
+    }
+
+    /// 到了 `</think>`：头一个有话要念的行去掉到这里为止的，后面的接着看；别的行整行不要。
+    fn think_end(&mut self, down: &mut String, out: &mut Vec<String>) {
+        self.down(down, out);
+        self.hold.clear();
+        let streaming = self.cut.streaming();
+        self.lost += self.cut.drop_line() + THINK_END.len();
+        if streaming {
+            self.gone();
+            (self.at, self.torn) = (At::Start, true);
+        } else {
+            self.at = At::Rest;
+        }
+    }
+
+    /// 行首攒着的是整整一行（一条回答的最后一行可以没有换行）：不念的丢掉，别的放下去。
+    fn line(&mut self, down: &mut String) {
+        let line = std::mem::take(&mut self.hold);
+        let chars = line.trim().chars().count();
+        if let Some((mark, count, info)) = fence_marker(&line).filter(|_| !self.torn)
+            // 反引号的围栏，后面的说明里不能再有反引号（那是行内代码）。
+            && (mark != '`' || !info.contains('`'))
+        {
+            self.lost += chars;
+            self.at = At::Fence(mark, count);
+        } else if enclosed(line.trim()) {
+            self.skipped.push(chars);
+        } else {
+            down.push_str(&line);
+        }
+    }
+
+    /// 空行：场景里头一段说完了，后面的都不要。
+    fn blank(&mut self, down: &mut String, out: &mut Vec<String>) {
+        self.down(down, out);
+        if self.brief && self.cut.begun() {
+            out.extend(self.cut.close());
+            self.skipped.extend(self.cut.skipped());
+            self.hold.clear();
+            self.at = At::Over;
+        } else {
+            down.push_str(&std::mem::take(&mut self.hold));
+        }
+    }
+}
+
+/// 行首的几个字（还没有换行）是什么。
+fn sign(hold: &str) -> Sign {
+    let text = hold.trim_start();
+    let Some(head) = text.chars().next() else {
+        return Sign::Wait;
+    };
+    match head {
+        '`' | '~' => {
+            let marks = text.chars().take_while(|c| *c == head).count();
+            if marks >= 3 || marks == text.chars().count() {
+                Sign::Wait
+            } else {
+                Sign::Plain
+            }
+        }
+        '[' => match squares(text) {
+            Some(rest) if !rest.is_empty() => Sign::Plain,
+            _ => Sign::Wait,
+        },
+        '<' => angle(text),
+        _ => Sign::Plain,
+    }
+}
+
+/// `<` 打头的几个字。
+fn angle(text: &str) -> Sign {
+    if text == THINK_END {
+        return Sign::ThinkEnd;
+    }
+    if THINK_END.starts_with(text) {
+        return Sign::Wait;
+    }
+    if let Some(end) = text.strip_prefix("</") {
+        // 单独一个收尾的标记。
+        let after = end.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '-');
+        let wait = after.is_empty() || after.starts_with('>') && after[1..].trim().is_empty();
+        return if wait { Sign::Wait } else { Sign::Plain };
+    }
+    let Some((name, rest)) = opened(text) else {
+        // `<`、`<nam`、`<name a="…"`：标记还没写完。
+        let body = &text[1..];
+        let name = body.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '-');
+        let begins = body.is_empty() || body.starts_with(|c: char| c.is_ascii_alphabetic());
+        let open = name.is_empty() || name.starts_with([' ', '/']) && !name.contains('>');
+        return if begins && open {
+            Sign::Wait
+        } else {
+            Sign::Plain
+        };
+    };
+    if name == "think" {
+        return Sign::Think;
+    }
+    match rest.split_once(&format!("</{name}>")) {
+        // 带连字符的不是网页的标记：程序自己写给模型看的，照抄出来了。
+        Some((_, "")) if name.contains('-') => Sign::Marker,
+        Some((_, after)) if !after.trim().is_empty() => Sign::Plain,
+        _ => Sign::Wait,
+    }
+}
+
+/// `<名字 …>` 打头的：名字、它后面的。
+fn opened(text: &str) -> Option<(&str, &str)> {
+    let (tag, rest) = text.strip_prefix('<')?.split_once('>')?;
+    let end = tag
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .unwrap_or(tag.len());
+    let name = &tag[..end];
+    let ok = name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && (end == tag.len() || tag[end..].starts_with([' ', '/']));
+    ok.then_some((name, rest))
+}
+
+/// `[` 打头的：连着的一对对方括号后面的；还没合上是 `None`。
+fn squares(text: &str) -> Option<&str> {
+    let mut depth = 0_usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            let rest = text[at + c.len_utf8()..].trim_start();
+            return if rest.starts_with('[') {
+                squares(rest)
+            } else {
+                Some(rest)
             };
-            if cut > from {
-                first = first.after(&self.pending[from..cut]);
-                let sentence = self.pending[from..cut].trim();
-                // 一行里切出来的一截只有链接的（「你看这个。标题? ( 网址 )」）同样不交出去。
-                if only_links(sentence) {
-                    self.skipped.push(sentence.chars().count());
-                } else {
-                    out.extend(chunks(sentence));
-                }
-            }
-            if to > cut {
-                let line = self.pending[cut..to].trim();
-                self.skipped.push(line.chars().count());
-            }
-            from = from.max(to);
-        }
-        if from == 0 {
-            return out;
-        }
-        let taken: String = self.pending.drain(..from).collect();
-        self.chars -= taken.chars().count();
-        self.mid_line = !taken.ends_with('\n');
-        self.first = first;
-        self.carry = None;
-        out
-    }
-
-    /// 找能切的地方和不交出去的行（升序），并交回扫到最后时开着的围栏。`at_end`：后面不会再来字了，最后一串句末标点也能切。
-    fn scan(&self, at_end: bool) -> (Vec<Mark>, Option<(char, usize)>) {
-        let text = self.pending.as_str();
-        let mut fence = self.carry;
-        let mut marks = Vec::new();
-        let mut start = 0;
-        let mut first = self.first;
-        // 上面是跟着来源行的小标题：下一个不空的行整行来全了、就是来源行（`sources_follow` 看过）。
-        let mut labelled = false;
-        for (index, line) in text.split_inclusive('\n').enumerate() {
-            let at = start;
-            start += line.len();
-            // 上一次切在行中间时，头一行是半行：不当成表格行、围栏。
-            let whole = index > 0 || !self.mid_line;
-            if whole {
-                match (fence, fence_marker(line)) {
-                    (None, Some((mark, count, info))) => {
-                        // 反引号的围栏，后面的说明里不能再有反引号（那是行内代码）。
-                        if mark != '`' || !info.contains('`') {
-                            fence = Some((mark, count));
-                        }
-                        continue;
-                    }
-                    (Some((open, opened)), Some((mark, count, info)))
-                        if mark == open && count >= opened && info.trim().is_empty() =>
-                    {
-                        fence = None;
-                    }
-                    _ => {}
-                }
-            }
-            let before = first;
-            let streaming = before != First::After;
-            first = before.after(line);
-            if fence.is_some() || (whole && line.trim_start().starts_with('|')) {
-                continue;
-            }
-            let complete = at_end || line.ends_with('\n');
-            if !complete && !streaming {
-                // 后面的行等整行来了再认（这已经是最后一行）。
-                break;
-            }
-            if whole && complete {
-                if is_source_label(line) {
-                    match sources_follow(&text[start..], at_end) {
-                        Some(true) => {
-                            marks.push(Mark::Skip(at, start));
-                            first = before;
-                            labelled = true;
-                            continue;
-                        }
-                        Some(false) => {}
-                        // 下一行还没来全：小标题和它后面的都先等着。
-                        None => break,
-                    }
-                } else if only_links(line) && (labelled || !streaming || !cut_inside(line)) {
-                    marks.push(Mark::Skip(at, start));
-                    labelled = false;
-                    first = before;
-                    continue;
-                }
-            }
-            line_cuts(text, at, line, (at_end, complete), &mut marks);
-        }
-        (marks, fence)
-    }
-}
-
-impl First {
-    /// 又过了 `text` 这么多字以后。
-    fn after(self, text: &str) -> First {
-        let mut state = self;
-        for line in text.split_inclusive('\n') {
-            if state == First::Before && line.trim().is_empty() {
-                continue;
-            }
-            if state != First::After {
-                state = if line.ends_with('\n') {
-                    First::After
-                } else {
-                    First::Inside
-                };
-            }
-        }
-        state
-    }
-}
-
-/// 头一行边来边切时，这一行有没有在中间切过（来源行的标题里不止一个「?」「!」）：切过的前半截已经交出去了，不能再说整行不交。
-fn cut_inside(line: &str) -> bool {
-    let mut marks = Vec::new();
-    line_cuts(line, 0, line, (true, true), &mut marks);
-    marks
-        .iter()
-        .any(|mark| matches!(mark, Mark::Cut(at) if !line[*at..].trim().is_empty()))
-}
-
-/// 小标题下面的 `text`：头一个不空的行是不是来源行。那一行还没来全、还没有的交回 `None`（一轮结束了就当没有）。
-fn sources_follow(text: &str, at_end: bool) -> Option<bool> {
-    let next = text
-        .split_inclusive('\n')
-        .find(|line| !line.trim().is_empty());
-    match next {
-        Some(line) if at_end || line.ends_with('\n') => Some(only_links(line)),
-        None if at_end => Some(false),
-        _ => None,
-    }
-}
-
-/// 一行里能切的地方：一串句末标点（加上跟在后面的收尾引号、括号）的后面，并且后面已经来了字（或者 `at_end`）。后面到行尾只有
-/// 括着的网址的（这一行还没 `complete` 时，到这里为止还像的）不切：那是来源行的标题（施工 LV-72）。
-fn line_cuts(
-    text: &str,
-    at: usize,
-    line: &str,
-    (at_end, complete): (bool, bool),
-    marks: &mut Vec<Mark>,
-) {
-    let line_end = at + line.len();
-    let after = |offset: usize, c: char| text[at + offset + c.len_utf8()..].chars().next();
-    let mut chars = line.char_indices().peekable();
-    while let Some((offset, c)) = chars.next() {
-        if !ends(c, after(offset, c)) {
-            continue;
-        }
-        let mut end = at + offset + c.len_utf8();
-        // 后面那个半角的 `.!?` 是最后一个字时，还不知道它算不算这一串：等下一个字来了再说。
-        let mut undecided = false;
-        while let Some(&(next_offset, next)) = chars.peek() {
-            let following = after(next_offset, next);
-            if !(ends(next, following) || closes(next)) {
-                undecided = following.is_none() && !at_end && matches!(next, '.' | '!' | '?');
-                break;
-            }
-            end = at + next_offset + next.len_utf8();
-            chars.next();
-        }
-        let titled = end < line_end && closes_with_url(&text[end..line_end], complete);
-        if !undecided && !titled && (end < text.len() || at_end) {
-            marks.push(Mark::Cut(end));
         }
     }
+    None
 }
 
-/// `c` 是不是句末：「。！？…」和换行；半角的 `.!?` 后面跟着空白才算（`next` 是后面那个字，还没来的是 `None`）。
-fn ends(c: char, next: Option<char>) -> bool {
-    match c {
-        '。' | '！' | '？' | '…' | '\n' => true,
-        '.' | '!' | '?' => next.is_some_and(char::is_whitespace),
-        _ => false,
+/// 整行（去掉两头的空白）是一对方括号、一对尖括号标记括着的，或者只有一个标记。
+fn enclosed(line: &str) -> bool {
+    if line.starts_with('[') {
+        return squares(line) == Some("");
     }
-}
-
-/// 收尾的引号、括号：跟在句末标点后面的算进这一句。
-fn closes(c: char) -> bool {
-    matches!(
-        c,
-        '”' | '’' | '」' | '』' | '）' | '】' | '》' | ')' | ']' | '"' | '\''
-    )
+    if line.starts_with("</") {
+        return line.ends_with('>')
+            && opened(&line.replacen('/', "", 1)).is_some_and(|(_, rest)| rest.is_empty());
+    }
+    opened(line).is_some_and(|(name, rest)| {
+        rest.is_empty()
+            || rest
+                .split_once(&format!("</{name}>"))
+                .is_some_and(|(_, after)| after.is_empty())
+    })
 }
 
 /// 一行是不是围栏（`CommonMark`）：前面最多 3 个空格，接着 3 个以上连着的反引号或 `~`。交回（哪种字符、几个、后面剩下的）。
@@ -305,27 +447,6 @@ fn fence_marker(line: &str) -> Option<(char, usize, &str)> {
     let mark = rest.chars().next().filter(|c| matches!(c, '`' | '~'))?;
     let count = rest.len() - rest.trim_start_matches(mark).len();
     (count >= 3).then(|| (mark, count, &rest[count..]))
-}
-
-/// 一句太长的按 [`SPLIT_MAX`] 个字一截截交；空的不要。
-fn chunks(sentence: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut piece = String::new();
-    let mut count = 0;
-    for c in sentence.chars() {
-        piece.push(c);
-        count += 1;
-        if count == SPLIT_MAX {
-            out.push(std::mem::take(&mut piece));
-            count = 0;
-        }
-    }
-    let piece = piece.trim();
-    if !piece.is_empty() {
-        out.push(piece.to_string());
-    }
-    out.retain(|s| !s.trim().is_empty());
-    out
 }
 
 #[cfg(test)]

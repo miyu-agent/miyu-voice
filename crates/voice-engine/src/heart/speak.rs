@@ -81,7 +81,7 @@ impl Heart {
         };
         self.speeches.push(Speech {
             round: start.round,
-            splitter: Splitter::default(),
+            splitter: Splitter::new(self.brief),
             items: VecDeque::new(),
             failures: 0,
             muted: false,
@@ -125,6 +125,10 @@ impl Heart {
             Thought::Text { text, .. } => {
                 let sentences = speech.splitter.push(&text);
                 self.sentences(round, sentences);
+            }
+            Thought::Next { .. } => {
+                let rest = speech.splitter.finish();
+                self.sentences(round, rest);
             }
             Thought::ToolStarted { .. } => {
                 // 开始用工具以前的半句先交出去，用工具的时候不让它悬着。

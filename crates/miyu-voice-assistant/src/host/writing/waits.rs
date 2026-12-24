@@ -111,7 +111,7 @@ impl Writing {
             return;
         }
         let id = self.take_id();
-        self.jobs.push(Job::invited(id, now, unit, texts));
+        self.add(Job::invited(id, now, unit, texts));
     }
 
     /// 场控收回请了的一个单位：在写的打断它自己那一轮，写好没播的扔掉（在主线上写的记「没说出来」），这几条回来等下一次请。

@@ -7,9 +7,12 @@ use super::{Class, Do, Text, Why};
 
 mod bind;
 mod close;
+mod segment;
 mod stop;
 
 use close::{report, speaks};
+use segment::{Born, Segment};
+pub(super) use segment::{Item, Play};
 
 /// 一件活是从哪来的。
 #[derive(Debug, Clone, PartialEq)]
@@ -51,68 +54,6 @@ pub(super) enum Place {
     Main,
 }
 
-/// 一段播到哪了。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Play {
-    /// 还没有完整的一句。
-    Held,
-    /// 报好了，等场控开轮。
-    Reported,
-    /// 场控开了轮（场控的轮）。
-    Bound(u64),
-    /// 到头了、撤掉了。
-    Done,
-}
-
-/// 存着的、还没交给引擎的。
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum Item {
-    Text(String),
-    Voice(String, Clip),
-}
-
-/// 一段在场控那边是怎么来的。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Born {
-    /// 文字的头一段：交文字时场控就建了，没有一句就收尾时要撤。
-    Written,
-    /// 后续、外来的轮的头一段：场控还没有它，报好以前先建。
-    Fresh,
-    /// 场控开的轮：一开始就绑着。
-    Opened,
-}
-
-/// 一段：场控里的一个单位。
-#[derive(Debug, Clone)]
-pub(super) struct Segment {
-    pub(super) id: String,
-    born: Born,
-    items: Vec<Item>,
-    splitter: Splitter,
-    pub(super) play: Play,
-    /// 场控的轮（绑上过的）。
-    round: Option<u64>,
-    /// 这一段不会再有字了（让出场、轮结束、收住）。
-    closed: bool,
-    /// 交过 `Started` 了。
-    started: bool,
-}
-
-impl Segment {
-    fn new(id: String, born: Born) -> Segment {
-        Segment {
-            id,
-            born,
-            items: Vec::new(),
-            splitter: Splitter::default(),
-            play: Play::Held,
-            round: None,
-            closed: false,
-            started: false,
-        }
-    }
-}
-
 /// 一件活的工具到哪了。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tools {
@@ -136,6 +77,8 @@ pub(super) struct Job {
     pub(super) place: Place,
     pub(super) write: Write,
     pub(super) segments: Vec<Segment>,
+    /// 新的一段从它切起（场景里一条回答只念头一段，施工 LV-81）。
+    splitter: Splitter,
     /// 建过几个后续。
     follows: u32,
     /// 让出场的时刻。
@@ -198,6 +141,7 @@ impl Job {
             place,
             write,
             segments,
+            splitter: Splitter::default(),
             follows: 0,
             yielded: None,
             steps: 0,
@@ -219,6 +163,15 @@ impl Job {
         job.base = unit.to_string();
         job.segments = vec![Segment::new(unit.to_string(), Born::Written)];
         job
+    }
+
+    /// 场景里的活：一条回答只念头一段。
+    pub(super) fn in_scene(mut self, on: bool) -> Job {
+        self.splitter = Splitter::new(on);
+        for seg in &mut self.segments {
+            seg.splitter = self.splitter.clone();
+        }
+        self
     }
 
     /// 是场控的单位 `unit` 的那一件（收回了的、收住了的不算）。
@@ -349,6 +302,7 @@ impl Job {
                     .iter()
                     .map(|item| match item {
                         Item::Text(text) | Item::Voice(text, _) => text.as_str(),
+                        Item::Next => "",
                     })
                     .collect::<String>()
             })
@@ -369,7 +323,9 @@ impl Job {
                 self.follows += 1;
                 format!("{}+{}", self.base, self.follows)
             };
-            self.segments.push(Segment::new(id, Born::Fresh));
+            let mut seg = Segment::new(id, Born::Fresh);
+            seg.splitter = self.splitter.clone();
+            self.segments.push(seg);
         }
         self.segments.last_mut()
     }
@@ -408,6 +364,29 @@ impl Job {
             _ => seg.items.push(Item::Text(text)),
         }
         if sentences.iter().any(|sentence| speaks(sentence)) {
+            let reported = report(seg, class, out);
+            self.reported |= reported;
+        }
+    }
+
+    /// 一条回答（一次 `message.assistant`）写完了，这一段还开着（调了朗读工具、有话并进来接着写）：下一条从头看，场景里又从它的
+    /// 头一段念起（施工 LV-81）。不在场景里的照旧接着切。
+    pub(super) fn written(&mut self, out: &mut Vec<Do>) {
+        let (brief, cut, class) = (self.splitter.is_brief(), self.cut, self.class);
+        let Some(seg) = self
+            .segments
+            .last_mut()
+            .filter(|seg| brief && !cut && !seg.closed && seg.play != Play::Done)
+        else {
+            return;
+        };
+        if let Play::Bound(round) = seg.play {
+            out.push(Do::Think(Thought::Next { round }));
+            return;
+        }
+        let rest = seg.splitter.finish();
+        seg.items.push(Item::Next);
+        if rest.iter().any(|sentence| speaks(sentence)) {
             let reported = report(seg, class, out);
             self.reported |= reported;
         }

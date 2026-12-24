@@ -14,6 +14,7 @@
 //! 播出来。所以心脏每叫一次停都数一下，播的活带着交出时的次数（[`crate::Job::Play`]）：嘴的线程开始播以前次数变了的不播；
 //! 正好落在那个空当里的，心脏的线程看到「嘴在播一段停下以前排的」就每 10 毫秒再叫一次停，直到嘴的线程回来。
 
+mod gate;
 mod queue;
 #[cfg(test)]
 mod tests;
@@ -31,6 +32,7 @@ use crate::{
     AUDIO_MAX, Brain, Clip, Control, EngineConfig, Heart, INBOX_MAX, Job, Log, Lost, Mouth, Msg,
     PLAY_MAX, Piece, Played, Recognizer, SPEECH_MAX, Speakable, Spoken, Synthesizer, Thought,
 };
+use gate::Gate;
 use queue::{Bounded, Got, one};
 
 /// 一个线程要做的事。
@@ -115,42 +117,6 @@ enum Enroll {
     Forget(String),
 }
 
-/// 心脏叫了几次停、嘴的线程正在播的那一段是第几次停以后排的。锁只在读写这两个数时拿着。
-#[derive(Default)]
-struct Gate {
-    state: Mutex<(u64, Option<u64>)>,
-}
-
-impl Gate {
-    fn with<R>(&self, f: impl FnOnce(&mut (u64, Option<u64>)) -> R) -> R {
-        f(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-
-    /// 心脏叫了一次停。
-    fn stopped(&self) {
-        self.with(|state| state.0 += 1);
-    }
-
-    /// 嘴的线程要开始播一段排的时候停了 `stops` 次的：之后又停过的不播（交回 `false`）。
-    fn arm(&self, stops: u64) -> bool {
-        self.with(|state| {
-            let fresh = state.0 == stops;
-            state.1 = fresh.then_some(stops);
-            fresh
-        })
-    }
-
-    /// 嘴的线程播完了。
-    fn disarm(&self) {
-        self.with(|state| state.1 = None);
-    }
-
-    /// 嘴的线程在播一段停下以前排的。
-    fn stale(&self) -> bool {
-        self.with(|state| state.1.is_some_and(|armed| armed != state.0))
-    }
-}
-
 /// 心脏手里的嘴：停下时先数一次。
 struct Gated(Arc<Shared>);
 
@@ -205,6 +171,11 @@ impl Handle {
     /// 播、压低、打断）。那一轮已经被打断、结束了的不播，记一笔，文字不空的告诉头脑没说出来。
     pub fn voice(&self, round: u64, text: String, clip: Clip) {
         self.shared.inbox.send(Msg::Voice { round, text, clip });
+    }
+
+    /// 一条回答只念头一段（施工 LV-81，场景里）：之后开始的轮照它。
+    pub fn brief(&self, on: bool) {
+        self.shared.inbox.send(Msg::Brief(on));
     }
 
     /// 换一份念之前的禁词（施工 LV-14）：带了词表里的词的句子不念、不上字幕；空的就是不过滤。

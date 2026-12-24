@@ -3,6 +3,7 @@
 mod aside;
 mod banned;
 mod bounds;
+mod brief;
 mod capped;
 mod cut_off;
 mod hush;

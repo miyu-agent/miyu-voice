@@ -46,6 +46,8 @@ pub struct Writing {
     main: Option<String>,
     /// 开轮以前要不要先要一张画面（施工 LV-79）：场景给得了才要。
     look: bool,
+    /// 场景里：一条回答只念头一段（施工 LV-81）。
+    brief: bool,
     /// 主线的认轮。
     turns: Turns,
     /// 交来了、场控还没请写的文字（施工 LV-70）。
@@ -78,6 +80,7 @@ impl Writing {
             limits,
             main: None,
             look: false,
+            brief: false,
             turns: Turns::default(),
             waits: waits::Waits::default(),
             jobs: Vec::new(),
@@ -105,7 +108,7 @@ impl Writing {
         }
         if text.class == Class::Owner {
             let id = self.take_id();
-            self.jobs.push(Job::new(id, now, Origin::Text(vec![text])));
+            self.add(Job::new(id, now, Origin::Text(vec![text])));
         } else {
             self.waits.push(now, text);
         }
@@ -141,7 +144,7 @@ impl Writing {
                         direct,
                         round,
                     };
-                    self.jobs.push(Job::new(id, now, origin));
+                    self.add(Job::new(id, now, origin));
                 }
             }
             In::Merge {
@@ -197,6 +200,15 @@ impl Writing {
             })
             .count();
         units + self.waits.named_or_paid()
+    }
+
+    /// 在不在场景里：一条回答只念头一段（施工 LV-81），之后建的活照它。
+    pub fn set_brief(&mut self, on: bool) {
+        self.brief = on;
+    }
+
+    fn add(&mut self, job: Job) {
+        self.jobs.push(job.in_scene(self.brief));
     }
 
     fn take_id(&mut self) -> u64 {
