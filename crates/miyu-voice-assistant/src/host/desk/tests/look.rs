@@ -270,6 +270,6 @@ fn a_round_from_facts_alone_answers_the_picture_with_its_facts() {
     assert_eq!(
         rig.responds()[0],
         json!({"session": "live-1", "to": [50], "facts": [{"kind": "voice", "text":
-            "Nobody has spoken for 45 seconds. Calling stay_silent keeps you silent this turn."}]})
+            "<turn-note>Nobody has spoken for 45 seconds. Calling stay_silent keeps you silent this turn.</turn-note>"}]})
     );
 }

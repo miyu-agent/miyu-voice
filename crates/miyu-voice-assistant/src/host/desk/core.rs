@@ -1,8 +1,8 @@
 //! 照在写的回答交回的事调核心（施工 LV-43），做完把结果再交回去。
 //!
-//! - 开轮（`session.respond`）：文字的带「只回这几条」（kind `another-line`，有平台编号才带）和 `tail` 文字来了那一句；主人说的
-//!   带 `tail` 那一句、`direct` 照旧；补谢、安静太久、不确定，还有几条都是收回来重新写的文字（施工 LV-70），只带事实（当前情况
-//!   那一句，kind `voice`）；并进的只带 `to`。结果交回
+//! - 开轮（`session.respond`）：文字的带「只回这几条」（kind `another-line`，有平台编号才带），普通的交来以后有人说过话的另
+//!   带 `tail`；主人说的带 `tail` 那一句、`direct` 照旧；补谢、安静太久、不确定，还有几条都是收回来重新写的文字（施工
+//!   LV-70），只带事实（当前情况那一句，kind `voice`）；并进的只带 `to`。结果交回
 //!   `In::Responded`（带回应的 `events`：认只带事实的那一轮用）。主线的会话没了的照旧重开或者回到自己的会话。
 //! - 开轮以前要画面（`look.rs`，施工 LV-79）：要回来的放进 `to` 的最前面。
 //! - 打断（`session.interrupt`）：只调、不交回。
@@ -147,14 +147,14 @@ impl Desk {
         }
     }
 
-    /// 这一轮的「当前情况」：文字的是文字来了那一句（普通的、回的最早那一条 `first` 交来以后有人说过话的另有一句，施工
+    /// 这一轮的「当前情况」：文字的平常没有（施工 LV-82），普通的、回的最早那一条 `first` 交来以后有人说过话的有一句（施工
     /// LV-70）；场控开的照它开轮时记下的当前情况（`words::tail` 原样；主人私聊里对它说的不写）。
     fn tail(&self, ask: Ask, round: Option<u64>, first: Option<u64>) -> Option<String> {
         match ask {
             Ask::Text(class) => {
                 let spoken =
                     class == Class::Plain && first.is_some_and(|seq| self.spoken_since(seq));
-                Some(words::text_arrived(spoken).to_string())
+                spoken.then(words::spoken_since)
             }
             Ask::Floor(_) => {
                 let begun = round.and_then(|round| self.begun(round))?;

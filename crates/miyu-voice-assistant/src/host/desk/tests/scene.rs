@@ -107,7 +107,7 @@ fn a_refused_subscription_does_not_switch_and_a_scene_takes_its_own_identities()
         params(&core, "session.respond"),
         // 施工 LV-12：主人（阿青）确定地对它说的那一行，带 `direct`。
         [
-            json!({"session": "live-1", "to": [10], "tail": "阿青 just spoke to you.", "direct": true})
+            json!({"session": "live-1", "to": [10], "tail": "<turn-note>阿青 just spoke to you.</turn-note>", "direct": true})
         ]
     );
 }
@@ -187,11 +187,11 @@ fn text_lines_map_to_their_numbers_and_thanks_go_in_as_a_fact() {
     assert_eq!(
         params(&core, "session.respond"),
         [
-            json!({"session": "live-1", "to": [40], "tail": "Text messages arrived.",
+            json!({"session": "live-1", "to": [40],
                    "facts": [{"kind": "another-line", "text":
                    "<another-line>You are replying to msg=m40 only. Other messages are handled separately.</another-line>"}]}),
             json!({"session": "live-1", "facts": [{"kind": "voice",
-                   "text": "Your last reply did not say the name of the sender of a gift or paid message: 样本观众."}]}),
+                   "text": "<turn-note>Your last reply did not say the name of the sender of a gift or paid message: 样本观众.</turn-note>"}]}),
         ]
     );
 }

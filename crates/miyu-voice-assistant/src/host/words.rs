@@ -1,5 +1,8 @@
 //! 给模型看的字（施工 LV-5 第二节丙）：只有这几句，一个词都不改、不加；每一处记在 `docs/prompt-ledger.md`。
 //!
+//! 每一轮的「当前情况」外面都包着 `<turn-note>`（施工 LV-82）：核心把它接在最后一条消息后面，不带标记的看起来就像又来了一条
+//! 消息；编下一轮的时候照抄了它，核心也认得出来。回文字的一轮不带：回哪几条由「只回这几条」写明。
+//!
 //! AI 的名字不在这里：「当前情况」里的 `<name>` 是说话人的写法（登记的名字、`#编号`、认不出的 `?`），不是 AI。
 
 use voice_engine::Heard;
@@ -12,10 +15,8 @@ pub const INTRO: &str = "Replies in this session are spoken aloud through text-t
 
 /// 当前情况：有人对它说话。`{name}` 是说话人。
 const ADDRESSED: &str = "{name} just spoke to you.";
-/// 当前情况：文字参与者的消息。
-const TEXT: &str = "Text messages arrived.";
-/// 当前情况：普通的文字，从最早那一条交来以后有人说过话（施工 LV-70）。
-const TEXT_AFTER_SPEECH: &str = "Text messages arrived, and people have spoken since. Calling stay_silent keeps you silent this turn.";
+/// 当前情况：普通的文字，从最早那一条交来以后有人说过话（施工 LV-70，LV-82 换了一句）。
+const SPOKEN_SINCE: &str = "People have spoken since these messages were sent. Calling stay_silent keeps you silent this turn.";
 /// 当前情况：不确定是对谁说的。
 const UNSURE: &str = "It is unclear whether the last speech was meant for you. Calling stay_silent keeps you silent this turn.";
 /// 当前情况：说到一半被人打断，那个人说了话，不是对它说的（施工 LV-76）。
@@ -54,18 +55,22 @@ pub const STAY_SILENT: &str = "Stay silent this turn.";
 #[must_use]
 pub fn tail(start: &Start, speaker: Option<&str>, words: &[String]) -> Option<String> {
     match start.reason {
-        Reason::Addressed => Some(ADDRESSED.replace("{name}", speaker.unwrap_or("?"))),
-        Reason::Paid | Reason::Named | Reason::Plain => Some(TEXT.to_string()),
-        Reason::Unsure => Some(UNSURE.to_string()),
-        Reason::CutOff => Some(CUT_OFF.to_string()),
+        Reason::Addressed => {
+            let name = plain(speaker.unwrap_or("?"));
+            Some(note(&ADDRESSED.replace("{name}", &name)))
+        }
+        Reason::Unsure => Some(note(UNSURE)),
+        Reason::CutOff => Some(note(CUT_OFF)),
         Reason::Silence => {
             // 安静的时长由场控给（施工 LV-11）：离人声、AI 的声音、文字、起来或者换会话里最晚的那个；不足一秒的舍掉。
             let quiet = start.situation.quiet;
-            Some(SILENCE.replace("{n}", &(quiet / 1000).to_string()))
+            Some(note(&SILENCE.replace("{n}", &(quiet / 1000).to_string())))
         }
-        Reason::Thanks => (!words.is_empty()).then(|| THANKS.replace("{words}", &words.join(", "))),
-        // 主人的单位（施工 LV-43）播的是写好了的话，不开轮，没有当前情况那一句。
-        Reason::Owner => None,
+        Reason::Thanks => {
+            (!words.is_empty()).then(|| note(&THANKS.replace("{words}", &plain(&words.join(", ")))))
+        }
+        // 文字的、主人的单位（施工 LV-43）播的是写好了的话，不开轮；写的时候那一句见 [`spoken_since`]。
+        Reason::Paid | Reason::Named | Reason::Plain | Reason::Owner => None,
     }
 }
 
@@ -80,11 +85,20 @@ pub fn another_line(msgs: &[String]) -> Option<String> {
     (!ids.is_empty()).then(|| ANOTHER_LINE.replace("{msgs}", &ids.join(", ")))
 }
 
-/// 文字引起的一轮的「当前情况」（`tail`）：同 [`tail`] 给文字的那一句（施工 LV-43：写的时候还没有场控的一轮）；`spoken`：普通的
-/// 文字，从最早那一条交来以后有人说过话（施工 LV-70）。
+/// 回文字的一轮的「当前情况」：平常没有；普通的，从最早那一条交来以后有人说过话的（施工 LV-70）是这一句。
 #[must_use]
-pub fn text_arrived(spoken: bool) -> &'static str {
-    if spoken { TEXT_AFTER_SPEECH } else { TEXT }
+pub fn spoken_since() -> String {
+    note(SPOKEN_SINCE)
+}
+
+/// 包上「当前情况」的标记（施工 LV-82）。
+fn note(text: &str) -> String {
+    format!("<turn-note>{text}</turn-note>")
+}
+
+/// 外面来的字（名字、致谢的词）放进标记以前：尖括号换成全角的，免得里头写了一个收尾的标记。
+fn plain(text: &str) -> String {
+    text.replace('<', "＜").replace('>', "＞")
 }
 
 /// 打断以后记的那一句：听到的最后一截是完整播完的最后一句，后面接上被停的那一句播到的地方；什么都没听到的写 `nothing.`

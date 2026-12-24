@@ -13,7 +13,7 @@ use crate::host::desk::{Desk, Shared, TalkBrain, Work};
 use crate::host::journal::Journal;
 use crate::host::writing::Class;
 
-const CUT_OFF: &str = "You were cut off before you finished, and people have spoken since. Calling stay_silent keeps you silent this turn.";
+const CUT_OFF: &str = "<turn-note>You were cut off before you finished, and people have spoken since. Calling stay_silent keeps you silent this turn.</turn-note>";
 
 struct Rig {
     core: miyu_ext::FakeCore,

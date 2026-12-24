@@ -13,7 +13,7 @@ use crate::host::desk::{Shared, TalkBrain, Work};
 use crate::host::journal::Journal;
 use crate::host::writing::{Class, Text};
 
-const AFTER_SPEECH: &str = "Text messages arrived, and people have spoken since. Calling stay_silent keeps you silent this turn.";
+const AFTER_SPEECH: &str = "<turn-note>People have spoken since these messages were sent. Calling stay_silent keeps you silent this turn.</turn-note>";
 
 fn responds(core: &miyu_ext::FakeCore) -> Vec<Value> {
     calls(core)
@@ -48,11 +48,9 @@ fn texts_asked_for_together_are_answered_in_one_respond() {
     desk.handle(invite(&["T40", "T41", "T42"]));
     assert_eq!(
         responds(&core),
-        [
-            json!({"session": "s1", "to": [40, 41, 42], "tail": "Text messages arrived.",
+        [json!({"session": "s1", "to": [40, 41, 42],
                 "facts": [{"kind": "another-line", "text":
-                "<another-line>You are replying to msg=m40, msg=m41, msg=m42 only. Other messages are handled separately.</another-line>"}]})
-        ]
+                "<another-line>You are replying to msg=m40, msg=m41, msg=m42 only. Other messages are handled separately.</another-line>"}]})]
     );
 }
 
@@ -75,14 +73,10 @@ fn a_plain_reply_is_told_when_people_have_spoken_since() {
         }
         responds(&core)[0]["tail"].clone()
     };
-    assert_eq!(
-        tail(Class::Plain, true),
-        "Text messages arrived.",
-        "话是在它以前说的"
-    );
+    assert_eq!(tail(Class::Plain, true), Value::Null, "话是在它以前说的");
     assert_eq!(tail(Class::Plain, false), AFTER_SPEECH);
     for class in [Class::Named, Class::Paid, Class::Owner] {
-        assert_eq!(tail(class, false), "Text messages arrived.", "{class:?}");
+        assert_eq!(tail(class, false), Value::Null, "{class:?}");
     }
 
     // 几条合在一起：照最早的那一条算；中间只来过别的文字的不算有人说过话。
@@ -99,7 +93,7 @@ fn a_plain_reply_is_told_when_people_have_spoken_since() {
     arrive(&mut desk, &shared, 40, Class::Plain);
     desk.handle(invite(&["T5", "T6", "T40"]));
     let got = responds(&core);
-    assert_eq!(got[0]["tail"], "Text messages arrived.");
+    assert_eq!(got[0]["tail"], Value::Null);
     assert_eq!(got[1]["tail"], AFTER_SPEECH);
     // 收回以前写过的在核心里当过触发，不能再放进 `to`；「只回这几条」照旧列全。
     assert_eq!(got[1]["to"], json!([6, 40]));

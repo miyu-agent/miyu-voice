@@ -259,7 +259,7 @@ fn lines_are_recorded_before_the_round_that_answers_them() {
     assert_ne!(owner["venue"]["msg"], got[6].1["venue"]["msg"]);
     assert_eq!(
         got[7].1,
-        json!({"session": "s1", "to": [10, 11], "tail": "#2 just spoke to you."})
+        json!({"session": "s1", "to": [10, 11], "tail": "<turn-note>#2 just spoke to you.</turn-note>"})
     );
     assert_eq!(shared.persona.lock().unwrap().as_deref(), Some("teacher"));
 }
@@ -288,7 +288,7 @@ fn a_round_without_lines_starts_from_a_fact_and_a_merge_has_no_tail() {
         responds,
         [
             json!({"session": "s1", "facts": [{"kind": "voice", "text":
-                "Nobody has spoken for 45 seconds. Calling stay_silent keeps you silent this turn."}]}),
+                "<turn-note>Nobody has spoken for 45 seconds. Calling stay_silent keeps you silent this turn.</turn-note>"}]}),
             json!({"session": "s1", "to": [10]}),
         ]
     );
@@ -409,5 +409,8 @@ fn a_likely_speaker_is_written_with_a_question_mark_but_keeps_the_identity() {
         .iter()
         .find(|(method, _)| method == "session.respond")
         .map(|(_, params)| params["tail"].clone());
-    assert_eq!(respond, Some(json!("阿青? just spoke to you.")));
+    assert_eq!(
+        respond,
+        Some(json!("<turn-note>阿青? just spoke to you.</turn-note>"))
+    );
 }
