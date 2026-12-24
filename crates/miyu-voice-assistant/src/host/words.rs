@@ -15,6 +15,8 @@ pub const INTRO: &str = "Replies in this session are spoken aloud through text-t
 
 /// 当前情况：有人对它说话。`{name}` 是说话人。
 const ADDRESSED: &str = "{name} just spoke to you.";
+/// 当前情况：场景里，AI 刚说完有人接着说了话，没有叫它的名字、也没有按键（施工 LV-84）。`{name}` 是说话人。
+const RIGHT_AFTER: &str = "{name} spoke right after you did, perhaps to the viewers and not to you. Calling stay_silent keeps you silent this turn.";
 /// 当前情况：普通的文字，从最早那一条交来以后有人说过话（施工 LV-70，LV-82 换了一句）。
 const SPOKEN_SINCE: &str = "People have spoken since these messages were sent. Calling stay_silent keeps you silent this turn.";
 /// 当前情况：不确定是对谁说的。
@@ -55,10 +57,7 @@ pub const STAY_SILENT: &str = "Stay silent this turn.";
 #[must_use]
 pub fn tail(start: &Start, speaker: Option<&str>, words: &[String]) -> Option<String> {
     match start.reason {
-        Reason::Addressed => {
-            let name = plain(speaker.unwrap_or("?"));
-            Some(note(&ADDRESSED.replace("{name}", &name)))
-        }
+        Reason::Addressed => Some(named(ADDRESSED, speaker)),
         Reason::Unsure => Some(note(UNSURE)),
         Reason::CutOff => Some(note(CUT_OFF)),
         Reason::Silence => {
@@ -72,6 +71,12 @@ pub fn tail(start: &Start, speaker: Option<&str>, words: &[String]) -> Option<St
         // 文字的、主人的单位（施工 LV-43）播的是写好了的话，不开轮；写的时候那一句见 [`spoken_since`]。
         Reason::Paid | Reason::Named | Reason::Plain | Reason::Owner => None,
     }
+}
+
+/// 场景里，这一轮回的话都只是接着 AI 说的（施工 LV-84）：代替「有人对它说话」那一句，`speaker` 照 [`tail`]。
+#[must_use]
+pub fn right_after(speaker: Option<&str>) -> String {
+    named(RIGHT_AFTER, speaker)
 }
 
 /// 「只回这几条」那一块：`msgs` 是这一轮回的几条的平台编号（照先后）；一条都没有交回 `None`（不带这块事实）。
@@ -89,6 +94,11 @@ pub fn another_line(msgs: &[String]) -> Option<String> {
 #[must_use]
 pub fn spoken_since() -> String {
     note(SPOKEN_SINCE)
+}
+
+/// 带说话人的一句；不知道是谁的写 `?`。
+fn named(text: &str, speaker: Option<&str>) -> String {
+    note(&text.replace("{name}", &plain(speaker.unwrap_or("?"))))
 }
 
 /// 包上「当前情况」的标记（施工 LV-82）。

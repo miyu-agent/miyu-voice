@@ -24,6 +24,7 @@ mod lines;
 mod look;
 mod model;
 mod people;
+mod right_after;
 mod rounds;
 mod scene;
 
@@ -185,6 +186,7 @@ fn line(speaker: &str, text: &str) -> Line {
         end: 1000,
         text: text.to_string(),
         to: To::Ai,
+        reply: false,
         confidence: Confidence::Sure,
     }
 }

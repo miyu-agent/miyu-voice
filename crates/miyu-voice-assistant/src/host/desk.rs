@@ -37,7 +37,7 @@ use voice_floor::Start;
 use crate::host::journal::Journal;
 use crate::host::writing::{Do, In};
 
-use book::Booked;
+use book::{Booked, Toward};
 pub use brain::TalkBrain;
 pub use scene::{Scene, SceneRequest};
 pub(crate) use shared::lock;
@@ -331,6 +331,7 @@ impl Desk {
                 seq,
                 name: from,
                 words,
+                toward: Toward::No,
                 direct: false,
                 owner,
             }),

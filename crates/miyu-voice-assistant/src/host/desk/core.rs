@@ -156,7 +156,8 @@ impl Desk {
     }
 
     /// 这一轮的「当前情况」：文字的平常没有（施工 LV-82），普通的、回的最早那一条 `first` 交来以后有人说过话的有一句（施工
-    /// LV-70）；场控开的照它开轮时记下的当前情况（`words::tail` 原样；主人私聊里对它说的不写）。
+    /// LV-70）；场控开的照它开轮时记下的当前情况（`words::tail` 原样；主人私聊里对它说的不写；场景里只是接着 AI 说的另有
+    /// 一句，施工 LV-84）。
     fn tail(&self, ask: Ask, round: Option<u64>, first: Option<u64>) -> Option<String> {
         match ask {
             Ask::Text(class) => {
@@ -170,8 +171,16 @@ impl Desk {
                 // 语音助手也不写）。
                 let private =
                     self.shared.home.private && self.place.venue == self.shared.home.venue;
-                if private && begun.start.reason == voice_floor::Reason::Addressed {
+                let addressed = begun.start.reason == voice_floor::Reason::Addressed;
+                if private && addressed {
                     return None;
+                }
+                // 场景里，AI 刚说完接着说的一句可能是对观众说的（施工 LV-84）。
+                if addressed
+                    && lock(&self.shared.scene).is_some()
+                    && self.only_replies(&begun.start.lines)
+                {
+                    return Some(words::right_after(begun.speaker.as_deref()));
                 }
                 words::tail(&begun.start, begun.speaker.as_deref(), &begun.words)
             }

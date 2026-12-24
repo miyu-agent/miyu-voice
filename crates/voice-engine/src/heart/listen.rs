@@ -1,6 +1,6 @@
 //! 听这一头：片段排队认字；认完的照片段的先后（不照认完的先后）交给「对谁说」、头脑、场控；人的控制。
 
-use voice_floor::{Event, Input, Judged, Post, Source, To, Utterance, Verdict, Written};
+use voice_floor::{Basis, Event, Input, Judged, Post, Source, To, Utterance, Verdict, Written};
 use voice_hear::Confidence;
 
 use super::{Heart, Job, push_capped};
@@ -112,7 +112,7 @@ impl Heart {
             }))
             .unwrap_or(Verdict {
                 to: To::Unsure,
-                basis: voice_floor::Basis::Nothing,
+                basis: Basis::Nothing,
             });
         let said = text.clone();
         let hush = self.hush_heard(&text, &waiting.speaker, waiting.confidence);
@@ -122,6 +122,7 @@ impl Heart {
             end: waiting.end,
             text,
             to: verdict.to.clone(),
+            reply: matches!(verdict.basis, Basis::Reply { .. }),
             confidence: waiting.confidence,
         });
         push_capped(

@@ -80,6 +80,8 @@ pub struct Line {
     pub text: String,
     /// 对谁说的。
     pub to: To,
+    /// 判成对 AI 说的，只因为 AI 刚说完他就说了话（[`voice_floor::Basis::Reply`]，施工 LV-84）：没有叫名字，也没有按键。
+    pub reply: bool,
     /// 认人的把握程度（施工 LV-6）：「可能」的，头脑写说话人时可以标出来。
     pub confidence: Confidence,
 }

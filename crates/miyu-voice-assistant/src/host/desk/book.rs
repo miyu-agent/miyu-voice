@@ -15,10 +15,23 @@ pub(super) struct Booked {
     pub(super) seq: u64,
     pub(super) name: String,
     pub(super) words: Vec<String>,
+    /// 算不算对 AI 说的、因为什么（施工 LV-84）。
+    pub(super) toward: Toward,
     /// 声音认出来的主人、把握「确定」、判断是「对 AI 说」（施工 LV-12：回它的轮可以担保 `direct`）。
     pub(super) direct: bool,
     /// 主人说的：声音认出来的主人、把握「确定」，或者主人自己打的字（施工 LV-79：回的全是它的轮，要画面时才担保）。
     pub(super) owner: bool,
+}
+
+/// 一行算不算对 AI 说的、因为什么（施工 LV-84）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Toward {
+    /// 不算（文字参与者的也是这一种）。
+    No,
+    /// 只因为 AI 刚说完他就说了话。
+    After,
+    /// 叫了它的名字，或者按着「对它说」。
+    Called,
 }
 
 impl Desk {
@@ -79,6 +92,11 @@ impl Desk {
             seq,
             name,
             words: Vec::new(),
+            toward: match line.to {
+                To::Ai if line.reply => Toward::After,
+                To::Ai => Toward::Called,
+                _ => Toward::No,
+            },
             direct: owner && line.to == To::Ai,
             owner,
         });
@@ -90,6 +108,16 @@ impl Desk {
         while self.lines.len() > LINES_MAX {
             self.lines.pop_front();
         }
+    }
+
+    /// 这几行只是接着 AI 说的（施工 LV-84）：有接它的话的，没有一行叫了它。
+    pub(super) fn only_replies(&self, ids: &[String]) -> bool {
+        let any = |toward| {
+            self.lines
+                .iter()
+                .any(|line| line.toward == toward && ids.contains(&line.id))
+        };
+        any(Toward::After) && !any(Toward::Called)
     }
 
     /// 行号换成序号（没记上的跳过），连同最后一行的说话人、这几行付费的词。

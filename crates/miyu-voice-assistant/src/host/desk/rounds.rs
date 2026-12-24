@@ -2,7 +2,7 @@
 //! 打断哪个会话、记什么事实都由在写的回答决定（[`crate::host::writing`]），这里只把行号换成序号、记下这一轮的当前情况（开轮时写
 //! `tail`）。
 
-use voice_engine::{Heard, Thought};
+use voice_engine::{Heard, LINES_MAX, Thought};
 use voice_floor::{Reason, Start};
 
 use super::{Begun, Desk, STARTS_MAX};
@@ -78,6 +78,12 @@ impl Desk {
                 crate::host::writing::Do::Think(Thought::Revised { round, keep: true }),
             ]);
             return;
+        }
+        // 还没去写的，写的时候一起回：那时的当前情况照全部几句算（施工 LV-84）。
+        if let Some((_, begun)) = self.begun.iter_mut().rev().find(|(of, _)| *of == round)
+            && begun.start.lines.len() < LINES_MAX
+        {
+            begun.start.lines.extend_from_slice(ids);
         }
         let direct = self.direct(ids);
         self.feed(In::Merge {

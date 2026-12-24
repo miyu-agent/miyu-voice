@@ -42,7 +42,8 @@ def current_lines(messages):
     users = [text_of(m) for m in messages if m.get("role") == "user"]
     last = users[-1] if users else ""
     if "<another-line>" in last:
-        block = last.split("<another-line>", 1)[1].split("</another-line>", 1)[0]
+        # 打断了、重新开的一轮，上一轮的那一块还在同一条里：照最后那一块。
+        block = last.rsplit("<another-line>", 1)[1].split("</another-line>", 1)[0]
         ids = re.findall(r"msg=([^,\s]+)", block)
         rows = [row for u in users for row in u.splitlines() if any(f"[msg={i}]" in row for i in ids)]
         if rows:

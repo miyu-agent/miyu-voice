@@ -47,6 +47,7 @@ fn one_full_exchange_calls_everything_in_order() {
             end: 1_500,
             text: "小满，今天天气怎么样？".to_string(),
             to: To::Ai,
+            reply: false,
             confidence: Confidence::Sure,
         }),
         Call::Start {
@@ -211,6 +212,39 @@ fn speakers_are_written_by_name_number_or_the_unknown_mark() {
     };
     assert_eq!(reply_to_followup(Confidence::Sure), Some(To::Ai));
     assert_eq!(reply_to_followup(Confidence::Likely), Some(To::Unsure));
+}
+
+/// 施工 LV-84：只因为接 AI 的话判成对它说的，记一行时写明；接话的时候叫了名字、按着「对它说」的不算。
+#[test]
+fn a_line_that_only_follows_the_ai_is_marked() {
+    let followed = |text: &str, address: bool, confidence: Confidence| {
+        let mut stage = Stage::new(named_config());
+        stage.say(0, "小满，讲个笑话");
+        let round = stage.round();
+        let said = "从前有座山。".to_string();
+        stage.think(1_200, Thought::Text { round, text: said });
+        stage.think(1_300, Thought::Ended { round });
+        stage.synth(1_400, Ok(1_000));
+        stage.advance(3_000);
+        assert_eq!(stage.plays().len(), 1);
+        if address {
+            stage.at(3_500, Msg::Control(Control::Address(true)));
+        }
+        stage.at(4_000, Msg::Onset { at: 4_000 });
+        stage.at(5_000, Msg::Quiet { at: 5_000 });
+        let piece = stage.piece(5_000, (4_000, 5_000), Some(ajing()), confidence);
+        stage.heard(5_100, piece, text, true);
+        stage.calls().into_iter().rev().find_map(|call| match call {
+            Call::Record(line) => Some((line.to, line.reply)),
+            _ => None,
+        })
+    };
+    let sure = Confidence::Sure;
+    assert_eq!(followed("然后呢", false, sure), Some((To::Ai, true)));
+    assert_eq!(followed("小满，然后呢", false, sure), Some((To::Ai, false)));
+    assert_eq!(followed("然后呢", true, sure), Some((To::Ai, false)));
+    let likely = followed("然后呢", false, Confidence::Likely);
+    assert_eq!(likely, Some((To::Unsure, false)));
 }
 
 /// 第四节第 2 条：「对它说」打开时 AI 正在说：停下、打断这一轮；在人说话中途关掉：让听的那一头就地结束这一句。
