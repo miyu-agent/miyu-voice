@@ -185,3 +185,18 @@ fn a_link_inside_a_sentence_is_still_read() {
     assert_eq!(captions.len(), 1);
     assert!(captions[0].contains("某某官网"), "{captions:?}");
 }
+
+/// 施工 LV-72：来源写成「标题 ( 网址 )」的，和链接一样不念；整轮只有来源的一句都没有。
+#[test]
+fn titled_source_lines_are_not_spoken_either() {
+    let (synthesized, plays, entries) = answer(
+        "能玩，装补丁就行。\n\nAre We There Yet? ( https://example.com/?a=b )\nSome OS 18.2 Has Landed ( https://example.org/c )",
+    );
+    assert_eq!(synthesized, ["能玩，装补丁就行。"]);
+    assert_eq!(plays, 1);
+    assert_eq!(captions(&entries), ["能玩，装补丁就行。"]);
+    assert_eq!(ended_as(&entries), [RoundState::Ended]);
+    let (synthesized, _, entries) = answer("参考链接\n\nSome Title（https://example.com/a）");
+    assert!(synthesized.is_empty(), "{synthesized:?}");
+    assert_eq!(ended_as(&entries), [RoundState::Silent]);
+}

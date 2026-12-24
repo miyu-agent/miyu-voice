@@ -205,3 +205,64 @@ fn only_links_tells_link_lines_from_sentences() {
         assert!(!only_links(text), "{text:?}");
     }
 }
+
+/// 施工 LV-72：「标题 ( 网址 )」的来源行。前两条是 2026-12 直播里真实的写法。
+#[test]
+fn a_title_followed_by_a_bracketed_url_is_a_source_line() {
+    for text in [
+        "Zorin OS 18.2 Has Landed ( https://blog.zorin.com/2026/12/09/zorin-os-18.2-has-landed )",
+        "Are We Anti-Cheat Yet? ( https://areweanticheatyet.com/?search=anybrain )",
+        "某某发行版 18.2 发布（https://example.com/news/1）",
+        "某某发行版发布（ https://example.com/news/1 ）。",
+        "- Some Title (https://example.com/a)",
+        "* 某某：新版本的说明 ( https://example.com/a )",
+        "2. Some Title ( https://example.com/a )",
+        "**Some Title** ( https://example.com/a )",
+        "**Some Title ( https://example.com/a )**",
+        "> Some Title! ( http://example.com/a )",
+        "Some Title (2026) ( https://example.com/a_(b) )",
+        "甲站 ( https://example.com/a )、乙站 ( https://example.org/b )",
+        "One ( https://example.com/a ) | Two ( https://example.org/b )",
+        "One ( https://example.com/a ) Two ( https://example.org/b )",
+        "Some Title ( https://example.com/a )\nOther Title ( https://example.com/b )",
+        "[某某官网](https://example.com)\nSome Title ( https://example.com/a )",
+    ] {
+        assert!(only_links(text), "{text}");
+    }
+    let long = format!("{} ( https://example.com/a )", "字".repeat(121));
+    for text in [
+        "去 https://example.com/a 看看",
+        "公告在这（https://example.com/a），记得看",
+        "看完了，写在这里 ( https://example.com/a )",
+        "先看公告。细节在这 ( https://example.com/a )",
+        "公告 ( https://example.com/a ) 写得很清楚",
+        "公告 ( https://example.com/a 写得很清楚 )",
+        "公告（见下面）",
+        "公告 ( example.com )",
+        "一句话。\nSome Title ( https://example.com/a )",
+        long.as_str(),
+    ] {
+        assert!(!only_links(text), "{text}");
+    }
+    let most = format!("{} ( https://example.com/a )", "字".repeat(120));
+    assert!(only_links(&most));
+}
+
+/// 整段交来的（`say` 工具、网页朗读）用同一个判断：末尾的来源行连同小标题不念，整段都是来源的照念。
+#[test]
+fn trailing_title_and_url_lines_are_not_read() {
+    let body = "这个系统可以玩。";
+    for tail in [
+        "Are We Anti-Cheat Yet? ( https://example.com/?search=a )",
+        "Some Title ( https://example.com/a )\nOther Title（https://example.com/b）",
+        "来源：\n- Some Title ( https://example.com/a )",
+        "参考链接\n\nSome Title ( https://example.com/a )",
+    ] {
+        assert_eq!(to_speech(&format!("{body}\n\n{tail}")), body, "{tail}");
+    }
+    assert!(to_speech("Some Title ( https://example.com/a )").contains("Some Title"));
+    assert_eq!(
+        to_speech("公告在这（https://example.com/a），记得看"),
+        "公告在这（example.com），记得看。"
+    );
+}

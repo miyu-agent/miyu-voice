@@ -8,6 +8,7 @@ mod hush;
 mod listen;
 mod real;
 mod silent;
+mod sources;
 mod speak;
 pub(crate) mod stage;
 mod stopped;

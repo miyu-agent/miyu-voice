@@ -1,6 +1,8 @@
 //! 末尾的参考链接那一段不念（todolist 第 14 条，规则同网页 `web-demo/packages/voice/readable.js` 的 `withoutSources`，W-1205）：
 //! 从末尾往上只有链接的几行（列表、裸网址、`[1]: 网址` 这种），连同它上面那一行「参考链接」「来源」「Sources」这类小标题；
 //! 有小标题的，带说明的链接行也一起不念。整段回答都是链接的照念（问的就是链接）。按行看原文，在交给 Markdown 解析以前。
+//!
+//! 「标题 ( 网址 )」的一行也算只有链接（施工 LV-72）：模型写来源常这样写，不是 Markdown 链接。
 
 /// 去掉末尾的参考链接那一段；没有的原样交回。
 pub(super) fn without(text: &str) -> String {
@@ -25,7 +27,7 @@ pub(super) fn without(text: &str) -> String {
             cut = Some(j - 1);
             break;
         }
-        if all_pure && is_pure(line) {
+        if all_pure && is_links(line) {
             pure = j - 1;
         } else {
             all_pure = false;
@@ -146,7 +148,16 @@ fn residual(line: &str) -> String {
         return String::new();
     }
     let (rest, _) = strip_links(line);
-    let mut rest = rest.trim_start();
+    unmarked(&rest)
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// 去掉一行开头的空白、引用记号、列表记号或者编号。
+fn unmarked(line: &str) -> &str {
+    let mut rest = line.trim_start();
     while let Some(after) = rest.strip_prefix('>') {
         rest = after.trim_start();
     }
@@ -161,10 +172,7 @@ fn residual(line: &str) -> String {
     if marker > 0 && rest[marker..].starts_with(char::is_whitespace) {
         rest = &rest[marker..];
     }
-    rest.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+    rest
 }
 
 /// 只有链接的一行（列表的一项、一个裸网址、一行几个链接）：拿掉链接以后不剩字，编号不算。
@@ -172,14 +180,135 @@ fn is_pure(line: &str) -> bool {
     residual(line).chars().all(|c| c.is_ascii_digit())
 }
 
-/// 每一个不空的行都只有链接（施工 LV-63）：带链接、网址或者链接定义，并且 [`is_pure`]；空行、分隔线跳过，一行都没有的不算。
+/// 只有链接的一行：带链接、网址或者链接定义，并且 [`is_pure`]（施工 LV-63）；或者「标题 ( 网址 )」（[`is_titled`]，施工
+/// LV-72）。
+fn is_links(line: &str) -> bool {
+    has_link(line) && is_pure(line) || is_titled(line)
+}
+
+/// 标题最多多少个字：再长的是一句话带着网址。
+const TITLE_MAX: usize = 120;
+
+/// 强调的记号。
+const MARKS: [char; 3] = ['*', '_', '~'];
+
+/// 「标题 ( 网址 )」的一行（施工 LV-72）：去掉引用、列表、编号、强调的记号以后，是一段标题、半角或者全角括号括着的一个网
+/// 址，后面除了空白、强调记号、句号没有别的；几个连着的用顿号、逗号、竖线、斜线、空格隔开也算。标题里有「，。；」的是一句话
+/// 带着网址，不算；没有标题的（括号里光一个网址）也不算，那是 [`is_pure`] 的事。
+fn is_titled(line: &str) -> bool {
+    let mut rest = unmarked(line);
+    let mut any = false;
+    loop {
+        let Some((title, after)) = titled_item(rest) else {
+            return any && is_tail(rest);
+        };
+        // 头一个以后的标题前面是隔开几个的记号。
+        let title = if any {
+            title.trim_start_matches(|c: char| c.is_whitespace() || is_separator(c))
+        } else {
+            title
+        };
+        if !title.chars().any(char::is_alphanumeric)
+            || title.contains(['，', '。', '；'])
+            || title.trim().chars().count() > TITLE_MAX
+        {
+            return false;
+        }
+        any = true;
+        rest = after;
+    }
+}
+
+/// `text` 里头一个括号括着的网址：交回它前面的字和它后面的。紧跟在 `]` 后面的是 Markdown 链接，不算。
+fn titled_item(text: &str) -> Option<(&str, &str)> {
+    text.char_indices()
+        .filter(|(at, c)| matches!(c, '(' | '（') && !text[..*at].ends_with(']'))
+        .find_map(|(at, _)| match bracketed_url(&text[at..]) {
+            Bracketed::Url(after) => Some((&text[..at], after)),
+            Bracketed::Open | Bracketed::No => None,
+        })
+}
+
+/// 括号打头的一截字是不是括着一个网址。
+enum Bracketed<'a> {
+    /// 是，交回收括号后面的。
+    Url(&'a str),
+    /// 到这里为止还像，后面还没来全。
+    Open,
+    /// 不是。
+    No,
+}
+
+/// `text` 以括号打头的，看它是不是括着一个网址（两头可以有空白，网址里可以有成对的半角括号）。
+fn bracketed_url(text: &str) -> Bracketed<'_> {
+    let Some(inner) = text.strip_prefix(['(', '（']) else {
+        return Bracketed::No;
+    };
+    let inner = inner.trim_start();
+    let schemes = ["https://", "http://"];
+    let Some(body) = schemes.iter().find_map(|scheme| inner.strip_prefix(scheme)) else {
+        let open = schemes.iter().any(|scheme| scheme.starts_with(inner));
+        return if open { Bracketed::Open } else { Bracketed::No };
+    };
+    let mut depth = 0_usize;
+    for (at, c) in body.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            ')' | '）' if at > 0 => return Bracketed::Url(&body[at + c.len_utf8()..]),
+            c if c.is_whitespace() && at > 0 => {
+                let after = body[at..].trim_start();
+                return match after.chars().next() {
+                    None => Bracketed::Open,
+                    Some(close @ (')' | '）')) => Bracketed::Url(&after[close.len_utf8()..]),
+                    Some(_) => Bracketed::No,
+                };
+            }
+            c if c.is_ascii_graphic() => {}
+            _ => return Bracketed::No,
+        }
+    }
+    Bracketed::Open
+}
+
+/// 网址后面只剩空白、强调记号、句号。
+fn is_tail(text: &str) -> bool {
+    text.chars()
+        .all(|c| c.is_whitespace() || MARKS.contains(&c) || matches!(c, '。' | '.'))
+}
+
+/// 一行里隔开几个来源的记号。
+fn is_separator(c: char) -> bool {
+    matches!(c, '、' | '，' | ',' | '|' | '｜' | '/' | ';' | '；')
+}
+
+/// `rest`（一行里某个句末标点后面的字）是不是标题后面括着的网址，一直到行尾都没有别的（施工 LV-72：标题里带「?」「!」的，切
+/// 句不能在这里切开）。`complete`：这一行后面不会再来字了；没来全、到这里为止还像的也算。`rest` 里还只有空白的，没来全时算。
+pub(super) fn closes_with_url(rest: &str, complete: bool) -> bool {
+    let text = rest.trim_start();
+    if text.is_empty() {
+        return !complete;
+    }
+    match bracketed_url(text) {
+        Bracketed::Url(after) => is_tail(after),
+        Bracketed::Open => !complete,
+        Bracketed::No => false,
+    }
+}
+
+/// 不带链接的小标题（「来源：」「参考链接」）：下一行是来源的，它跟着不念。
+pub(super) fn is_bare_label(line: &str) -> bool {
+    !is_fence(line) && !has_link(line) && is_label(line)
+}
+
+/// 每一个不空的行都只有链接（施工 LV-63，[`is_links`]）；空行、分隔线跳过，一行都没有的不算。
 pub(super) fn only_links(text: &str) -> bool {
     let mut any = false;
     for line in text.split('\n') {
         if line.trim().is_empty() || is_rule(line) {
             continue;
         }
-        if is_fence(line) || !has_link(line) || !is_pure(line) {
+        if is_fence(line) || !is_links(line) {
             return false;
         }
         any = true;

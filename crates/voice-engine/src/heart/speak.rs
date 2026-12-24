@@ -153,6 +153,14 @@ impl Heart {
     /// 切出来的句子：去括号里的旁白（施工 LV-21），过「念得出来」，没有可念的不合成；这一轮不合成了的告诉头脑没说出来；
     /// 其余的排上、交给合成。
     fn sentences(&mut self, round: u64, sentences: Vec<String>) {
+        // 切句时认出来、没交出来的来源行（施工 LV-72）。
+        let skipped = self
+            .speech_mut(round)
+            .map(|speech| speech.splitter.skipped())
+            .unwrap_or_default();
+        for chars in skipped {
+            self.log.record(&Entry::Unspeakable { round, chars });
+        }
         let mut unsaid = Vec::new();
         for text in sentences {
             // 原文就念不出来的（只有链接的一句，施工 LV-63）先认出来：不然链接的「(网址)」会被当成括号旁白去掉，剩下链接的字。

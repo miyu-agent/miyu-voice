@@ -91,3 +91,35 @@ fn a_sentence_with_or_after_links_is_still_reported() {
         }]
     );
 }
+
+/// 施工 LV-72：整轮只有「标题 ( 网址 )」的来源行（标题里带「?」，前面有小标题），逐字来：和只有链接的一样，一句都不报好，撤
+/// 掉、推 `dropped`（`silent`）。
+#[test]
+fn a_reply_of_only_titled_sources_is_withdrawn_like_saying_nothing() {
+    let mut writing = running();
+    let reply = "来源：\nAre We There Yet? ( https://example.com/?a=b )\n某某发布 18.2（https://example.org/c）";
+    for c in reply.chars() {
+        let out = say(&mut writing, 3, MAIN, 20, &c.to_string());
+        assert!(out.is_empty(), "{c}: {out:?}");
+    }
+    let out = event(&mut writing, 5, MAIN, ended(20));
+    assert_eq!(
+        out,
+        [
+            Do::Withdraw {
+                id: "T10".to_string()
+            },
+            Do::Dropped {
+                seq: 10,
+                why: Why::Silent
+            }
+        ]
+    );
+    // 有一句正文的照常报好，不等后面的来源。
+    let mut writing = running();
+    let ready = Do::Ready {
+        id: "T10".to_string(),
+    };
+    assert_eq!(say(&mut writing, 3, MAIN, 20, "能玩。\n"), []);
+    assert_eq!(say(&mut writing, 4, MAIN, 20, "\nAre We"), [ready]);
+}

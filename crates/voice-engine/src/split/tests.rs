@@ -142,3 +142,157 @@ fn an_unclosed_code_block_over_the_cap_keeps_its_fence() {
     assert_eq!(out.last().map(String::as_str), Some("完。"));
     assert!(out.iter().all(|s| s != "码。"));
 }
+
+/// 施工 LV-72：来源行不交出去，紧挨着的小标题跟着不交；标题里带「?」「!」「.」的整行认，不会先切出半个标题。
+#[test]
+fn source_lines_and_their_label_are_left_out() {
+    let sources = [
+        "Some OS 18.2 Has Landed ( https://example.com/2026/some-os-18.2 )",
+        "Are We There Yet? ( https://example.com/?search=a )",
+        "It Works! Really. Try It ( https://example.org/x.html )",
+        "- 某某发行版发布（https://example.com/a）",
+        "**[某某官网](https://example.com/zh)**",
+        "https://example.com/bare",
+        "One ( https://example.com/a )、Two? ( https://example.org/b )",
+    ];
+    for source in sources {
+        same(
+            &format!("可以玩。先装这个。\n\n{source}"),
+            &["可以玩。", "先装这个。"],
+        );
+        same(&format!("可以玩。\n\n{source}\n{source}\n"), &["可以玩。"]);
+        // 没有空行隔开、直接另起一行的也认。
+        same(&format!("可以玩。\n{source}"), &["可以玩。"]);
+        // 小标题跟着不念，中间隔着空行也算。
+        same(&format!("可以玩。\n来源：\n{source}"), &["可以玩。"]);
+        same(
+            &format!("Fine. Go.\n\n## Sources\n\n{source}\n"),
+            &["Fine.", "Go."],
+        );
+        // 后面还有正文的照常交。
+        same(
+            &format!("可以玩。\n\n{source}\n\n还有一点。\n"),
+            &["可以玩。", "还有一点。"],
+        );
+        // 小标题打头、整段都是来源：什么都不交。
+        same(&format!("参考链接：\n{source}"), &[]);
+        if !source.starts_with("It Works!") {
+            same(&format!("{source}\n{source}"), &[]);
+        }
+    }
+    // 认不全的一种：整段都是来源、头一行的标题里不止一个「!」「?」：头一行边来边切，前半截已经交出去了。
+    same(
+        "It Works! Really. Try It ( https://example.org/x.html )",
+        &["It Works!", "Really."],
+    );
+    // 接在正文同一行后面的：正文照念，这一截只有链接，不交。
+    same(
+        "可以玩。Are We There Yet? ( https://example.com/a )",
+        &["可以玩。"],
+    );
+}
+
+#[test]
+fn lines_that_only_look_like_sources_are_still_cut() {
+    same(
+        "好。\n公告在这（https://example.com/a），记得看。下一句",
+        &[
+            "好。",
+            "公告在这（https://example.com/a），记得看。",
+            "下一句",
+        ],
+    );
+    same(
+        "真的? (我查过) 是的。\n真的! (https://example.com/a) 你看",
+        &[
+            "真的?",
+            "(我查过) 是的。",
+            "真的!",
+            "(https://example.com/a) 你看",
+        ],
+    );
+    same(
+        "好。\n来源：\n我也不知道。\n来源：",
+        &["好。", "来源：", "我也不知道。", "来源："],
+    );
+    same("好。\n看着办 ( http", &["好。", "看着办 ( http"]);
+    same("Really? ( ht", &["Really?", "( ht"]);
+    // 围栏里的来源行是代码，不动。
+    same(
+        "看：\n```\nTitle ( https://example.com/a )\n```\n好了。",
+        &[
+            "看：",
+            "```\nTitle ( https://example.com/a )\n```",
+            "好了。",
+        ],
+    );
+}
+
+/// 每次来几个字由一串随机数定：切出来的、不交出去的和整段来的相同。
+#[test]
+fn random_pieces_give_the_same_sentences_and_skips() {
+    let text = "可以玩，不过要装补丁。Try it! OK? 3.14。\n第二行也有话。真的？！\n\n来源：\n\n\
+                - Are We There Yet? ( https://example.com/?a=b )\n\
+                It Works! ( https://example.org/x_(y) )。\n\n| 甲 | 乙 |\n\
+                [某某](https://example.com)、[别的](https://example.org)\n\
+                最后一句（完）。Title? (https://example.com/z)";
+    let run = |sizes: &mut dyn FnMut() -> usize| {
+        let chars: Vec<char> = text.chars().collect();
+        let mut splitter = Splitter::default();
+        let (mut out, mut skipped, mut from) = (Vec::new(), Vec::new(), 0);
+        while from < chars.len() {
+            let to = (from + sizes()).min(chars.len());
+            out.extend(splitter.push(&chars[from..to].iter().collect::<String>()));
+            skipped.extend(splitter.skipped());
+            from = to;
+        }
+        out.extend(splitter.finish());
+        skipped.extend(splitter.skipped());
+        (out, skipped)
+    };
+    let whole = run(&mut || usize::MAX / 2);
+    assert_eq!(
+        whole.0,
+        [
+            "可以玩，不过要装补丁。",
+            "Try it!",
+            "OK?",
+            "3.14。",
+            "第二行也有话。",
+            "真的？！",
+            "| 甲 | 乙 |",
+            "最后一句（完）。",
+        ]
+    );
+    assert_eq!(
+        whole.1.len(),
+        5,
+        "小标题、两条来源、链接的一行、同一行后面的"
+    );
+    let mut state = 7_u64;
+    for _ in 0..500 {
+        let got = run(&mut || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(state >> 60).unwrap() + 1
+        });
+        assert_eq!(got, whole);
+    }
+}
+
+/// 头一行不等：句末标点后面又来了字就切；后面的行等整行。半角标点加空白的多等一个字（可能是括着的网址）。
+#[test]
+fn the_first_line_is_cut_as_it_comes_and_later_lines_when_they_end() {
+    let mut splitter = Splitter::default();
+    assert!(splitter.push("好的。").is_empty());
+    assert_eq!(splitter.push("我"), ["好的。"]);
+    assert!(splitter.push("来说! ").is_empty());
+    assert_eq!(splitter.push("嗯"), ["我来说!"]);
+    assert_eq!(splitter.push("。\n第二"), ["嗯。"]);
+    assert!(splitter.push("行。还有。").is_empty());
+    assert_eq!(splitter.push("\n尾"), ["第二行。", "还有。"]);
+    assert_eq!(splitter.finish(), ["尾"]);
+    // 开始用工具、一轮结束以后从头算：又是头一行。
+    assert_eq!(splitter.push("查到了。在"), ["查到了。"]);
+}
