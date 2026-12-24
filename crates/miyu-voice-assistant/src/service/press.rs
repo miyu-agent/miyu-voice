@@ -27,7 +27,7 @@ pub struct Press {
     held: Mutex<Option<(Instant, u64)>>,
     /// 开了口、还没说完的是哪一轮；被人声停下的不算。
     open: Mutex<Option<u64>>,
-    /// 最后一次交给引擎的「对它说」是开还是关。引擎 15 秒没人说话会自己关掉，这里不知道：多交一次关，不碍事。
+    /// 最后一次交给引擎的「对它说」是开还是关。引擎那一头按一次只算到紧接着的那一句，多交一次关不碍事。
     address: AtomicBool,
 }
 
@@ -70,7 +70,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Service {
     /// 交引擎「对它说」开或者关，记下交的是哪一个。引擎还没起来的不管。
     pub(crate) fn address(&self, on: bool) {
-        if self.host.control(Control::Address(on)).is_ok() {
+        if self.host.control(Control::Talk(on)).is_ok() {
             self.press.address.store(on, Ordering::SeqCst);
         }
     }

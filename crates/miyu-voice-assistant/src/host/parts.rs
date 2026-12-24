@@ -5,7 +5,7 @@
 //! |---|---|
 //! | 认字 | 声音写成 16 kHz 单声道 wav，存成 blob，调 `stt.transcribe` |
 //! | 合成 | 调 `tts.synthesize`（要 wav，带上会话的人格），取回 blob |
-//! | 嘴 | `voice_common::speaker`，用 LV-4 加的调音量、报播到哪里 |
+//! | 嘴 | `voice_common::speaker`，用 LV-4 加的报播到哪里 |
 
 use std::sync::Arc;
 
@@ -126,10 +126,6 @@ impl Mouth for SpeakerMouth {
             Ok(false) => Played::Stopped,
             Err(PlayError::BadAudio(why) | PlayError::NoSpeaker(why)) => Played::Failed(why),
         }
-    }
-
-    fn set_volume(&self, volume: f32) {
-        self.0.set_volume(volume);
     }
 
     fn stop(&self) {

@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use miyu_ext::{Core, Extension, Method, MethodError, Reply, Tool};
@@ -23,7 +23,7 @@ use voice_hear::sherpa::{Silero, Speaker as Voiceprint};
 use voice_hear::{Embedder, Hearer, Roster, Vad};
 
 use crate::host::capture::{self, Tap};
-use crate::host::desk::{Desk, QUEUE_MAX, Shared, TalkBrain, Work};
+use crate::host::desk::{Desk, Shared, TalkBrain, Work};
 use crate::host::journal::{EngineLog, Journal};
 use crate::host::known::{Ear, Known, Tools};
 use crate::host::mic::MicStatus;
@@ -34,8 +34,6 @@ use crate::host::parts::{self, SpeakerMouth, Stt, Tts};
 use crate::host::people::People;
 use crate::host::settings::Settings;
 use crate::host::words;
-
-use crate::host::writing::{Do, In};
 pub use api::Options;
 
 /// 静多久算一句说完（Silero 的 `min_silence_duration`，秒）：同 LV-1 回放工具的默认。
@@ -60,7 +58,7 @@ pub struct Service {
     engine: Mutex<Option<Engine>>,
     handle: OnceLock<Handle>,
     /// 往调核心的那一头排事（施工 LV-9：场景、文字的行）。
-    work: OnceLock<SyncSender<Work>>,
+    work: OnceLock<Sender<Work>>,
     /// 给场景的调用方推字幕用的事件。
     notifier: Arc<Notifier>,
     /// 麦克风的状态（施工 LV-47 丁）。
@@ -147,75 +145,30 @@ impl Service {
             },
         );
         let service = Arc::clone(self);
-        ext.on("event", move |params, core| {
+        ext.on("event", move |params, _| {
             let session = params["session"].as_str().unwrap_or_default().to_string();
             if let Some(hook) = service.events.get() {
                 hook(&session, &params["event"]);
             }
-            let input = In::Event {
-                session,
-                event: params["event"].clone(),
-            };
-            let core_todos = service.shared.input(crate::host::desk::now_ms(), input);
-            service.carry(core, core_todos);
+            // 只排上，不等（`desk.rs`）。
+            if let Some(work) = service.work.get() {
+                let event = params["event"].clone();
+                let _ = work.send(Work::Pushed { session, event });
+            }
             Value::Null
         });
     }
 
-    /// 推送的线程上交回的调核心的事：朗读工具的语音（施工 LV-12）就在这里取回、解好再交回去（所以排在这一轮后面的事件
-    /// 前头）；别的排给调核心的那一头。
-    fn carry(&self, core: &Core, todos: Vec<Do>) {
-        let mut rest = Vec::new();
-        let mut todos: std::collections::VecDeque<Do> = todos.into();
-        while let Some(todo) = todos.pop_front() {
-            let Do::Fetch {
-                job,
-                session,
-                blob,
-                text,
-            } = todo
-            else {
-                rest.push(todo);
-                continue;
-            };
-            match parts::fetch_voice(core, &session, &blob) {
-                Ok(clip) => {
-                    self.journal.note(
-                        "voice",
-                        json!({"job": job, "ms": clip.duration, "chars": text.chars().count()}),
-                    );
-                    let more = self
-                        .shared
-                        .input(crate::host::desk::now_ms(), In::Voice { job, text, clip });
-                    todos.extend(more);
-                }
-                Err((reason, detail)) => {
-                    self.journal
-                        .note("voice", json!({"job": job, "code": reason, "why": detail}));
-                }
-            }
-        }
-        self.shared.queue(rest);
-    }
-
-    /// 「让它停」：先在在写的回答里全部收掉（之后推来的都对不上、不会再报好），再交引擎（场控清队、打断正在播的）。两样拿着
-    /// 在写的回答的锁做：中间交来的文字不会夹在当中（场控清掉了、宿主还等着它来请，施工 LV-70）。
+    /// 「让它停」：交给引擎。
     ///
     /// # Errors
     ///
     /// 引擎还没起来：`not_ready`。
     pub fn hush(&self) -> Result<(), MethodError> {
         self.handle()?;
+        // 引擎收到了也记一次（说出来的、在界面里按的只有它知道）；这里先记，紧接着再按一下的看得到。
         self.shared.hushes.fetch_add(1, Ordering::SeqCst);
-        let core_todos = {
-            let mut writing = lock(&self.shared.writing);
-            let todos = writing.handle(crate::host::desk::now_ms(), In::Hush);
-            let core_todos = self.shared.apply(todos);
-            self.control(Control::Hush)?;
-            core_todos
-        };
-        self.shared.queue(core_todos);
-        Ok(())
+        self.control(Control::Stop)
     }
 
     /// 让它停过几次（按键、命令、说出来的）。
@@ -267,8 +220,8 @@ impl Service {
         let models = Models::in_cache(&self.cache);
         models.ensure()?;
         let people = self.known.people();
-        let (work, queue) = sync_channel(QUEUE_MAX);
-        let _ = work.try_send(Work::Open);
+        let (work, queue) = channel();
+        let _ = work.send(Work::Open);
         let _ = self.work.set(work.clone());
         let _ = self.shared.work.set(work.clone());
         let desk = Desk::new(
@@ -290,11 +243,7 @@ impl Service {
         let parts = Parts {
             hearer: Hearer::new(vad, embedder, voice_hear::Config::default(), roster),
             recognizer: Box::new(Stt(core.clone(), Arc::clone(&self.shared))),
-            brain: Box::new(TalkBrain::new(
-                work.clone(),
-                Arc::clone(&self.journal),
-                Arc::clone(&self.shared),
-            )),
+            brain: Box::new(TalkBrain::new(work, Arc::clone(&self.shared))),
             synthesizer: Box::new(Tts {
                 core: core.clone(),
                 shared: Arc::clone(&self.shared),
@@ -303,10 +252,13 @@ impl Service {
             log: Box::new(EngineLog::new(
                 Arc::clone(&self.journal),
                 Arc::clone(&self.notifier),
-                Some(work),
+                Arc::clone(&self.shared),
             )),
             speakable: Box::new(parts::speakable),
-            config: engine_config(settings),
+            config: EngineConfig {
+                names: settings.names.clone(),
+                ..EngineConfig::default()
+            },
         };
         let engine = Engine::start(parts).map_err(|error| error.to_string())?;
         let handle = engine.handle();
@@ -320,6 +272,7 @@ impl Service {
         let _ = self.shared.unban.set(Box::new(move || {
             unban.banned(Vec::new());
             unban.brief(false);
+            unban.control(Control::Scene);
         }));
         self.known.attach(Arc::new(handle.clone()) as Arc<dyn Ear>);
         let _ = self.handle.set(handle);
@@ -345,7 +298,7 @@ impl Service {
             .ok_or_else(|| MethodError::new("not_ready", "The voice engine is not running."))
     }
 
-    /// 交引擎一个人的控制（「对它说」、「让它停」、换会话、自己开口的两种轮），记一笔。
+    /// 交引擎一个人的控制（「对它说」、「让它停」、换会话），记一笔。
     ///
     /// # Errors
     ///
@@ -371,7 +324,7 @@ impl Service {
                 ));
             }
         };
-        self.control(Control::Address(on))?;
+        self.control(Control::Talk(on))?;
         self.address.store(on, Ordering::SeqCst);
         Ok(json!({"on": on}))
     }
@@ -403,16 +356,6 @@ impl Service {
             "recent": self.journal.recent(),
         })
     }
-}
-
-/// 引擎的配置：AI 的叫法照设置；普通的文字离 AI 上次说完不等（施工 LV-43：宿主的 `plain_after` 默认 0）。
-fn engine_config(settings: &Settings) -> EngineConfig {
-    let mut config = EngineConfig {
-        names: settings.names.clone(),
-        ..EngineConfig::default()
-    };
-    config.floor.plain_after = conversation::plain_after_default();
-    config
 }
 
 /// 登记声纹用的人声检测、声纹提取：同引擎用的模型（Silero、wespeaker），每次登记另载一份。

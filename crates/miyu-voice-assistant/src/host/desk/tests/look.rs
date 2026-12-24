@@ -2,23 +2,21 @@
 //! 的几种照常开轮，记的是哪一种。
 
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::mpsc::{Receiver, channel, sync_channel};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use voice_engine::{Brain, Line};
-use voice_floor::{Reason, To};
+use voice_engine::Line;
 use voice_hear::Confidence;
 
-use super::{arrive, calls, line, rig, start};
-use crate::host::desk::{Desk, SceneRequest, Shared, TalkBrain, Work};
+use super::{begin, calls, ended, hear, line, rig, started, text};
+use crate::host::desk::{Desk, SPOKEN, SceneRequest, Shared, Work};
 use crate::host::journal::Journal;
-use crate::host::writing::Class;
+use crate::host::words::since::Kind;
 
 struct Rig {
     core: miyu_ext::FakeCore,
     desk: Desk,
-    shared: Arc<Shared>,
     journal: Arc<Journal>,
     queue: Receiver<Work>,
 }
@@ -37,7 +35,7 @@ fn scene(look: bool, answer: impl Fn() -> Result<Value, Value> + Send + Sync + '
         String::new(),
         String::new(),
     );
-    let (work, queue) = sync_channel(16);
+    let (work, queue) = channel();
     let _ = shared.work.set(work);
     let (reply, opened) = sync_channel(1);
     desk.handle(Work::Scene {
@@ -57,7 +55,6 @@ fn scene(look: bool, answer: impl Fn() -> Result<Value, Value> + Send + Sync + '
     Rig {
         core,
         desk,
-        shared,
         journal,
         queue,
     }
@@ -97,28 +94,18 @@ impl Rig {
             .collect()
     }
 
-    /// 听到一句（序号从 10 起）。
-    fn heard(&mut self, id: &str, speaker: &str, to: To, confidence: Confidence) {
-        self.desk.handle(Work::Record {
-            id: id.to_string(),
-            line: Line {
-                to,
-                confidence,
-                ..line(speaker, "看看这个。")
-            },
-        });
+    /// 开第 `round` 轮，回主人打的一条 `seq`。
+    fn typed(&mut self, round: u64, seq: u64) {
+        text(&mut self.desk, seq, Kind::Typed, true);
+        begin(&mut self.desk, round, &[seq]);
     }
 }
 
 #[test]
 fn the_picture_goes_first_and_belongs_to_nobody() {
     let mut rig = scene(true, || Ok(json!({"seq": 50})));
-    arrive(&mut rig.desk, &rig.shared, 5, Class::Named);
-    let ids = ["T5".to_string()];
-    let (work, _keep) = sync_channel(4);
-    let mut brain = TalkBrain::new(work, Arc::clone(&rig.journal), Arc::clone(&rig.shared));
-    brain.invite(&ids);
-    rig.desk.handle(Work::Invite { ids: ids.to_vec() });
+    text(&mut rig.desk, 5, Kind::Chat, false);
+    begin(&mut rig.desk, 1, &[5]);
     assert!(rig.responds().is_empty(), "画面还没来");
     rig.carry();
     assert_eq!(
@@ -126,80 +113,69 @@ fn the_picture_goes_first_and_belongs_to_nobody() {
         [json!({"name": "stage", "method": "look",
             "params": {"session": "live-1", "venue": "live:test"}})]
     );
-    let respond = &rig.responds()[0];
-    assert_eq!(respond["to"], json!([50, 5]));
-    assert_eq!(
-        respond["facts"],
-        json!([{"kind": "another-line", "text":
-            "<another-line>You are replying to msg=m5 only. Other messages are handled separately.</another-line>"}])
-    );
-    brain.start(&start(
-        1,
-        Reason::Named,
-        &ids.each_ref().map(String::as_str),
-    ));
-    assert_eq!(rig.shared.seqs_of(1), [5]);
+    assert_eq!(rig.responds()[0]["to"], json!([50, 5]));
     assert_eq!(rig.got(), [json!({"seq": 50})]);
+}
+
+/// 等画面的时候被打断：画面回来也不开了。
+#[test]
+fn a_round_interrupted_while_it_waits_for_the_picture_is_not_started() {
+    let mut rig = scene(true, || Ok(json!({"seq": 50})));
+    rig.typed(1, 5);
+    rig.desk.handle(Work::Interrupt { round: 1 });
+    rig.carry();
+    assert!(rig.responds().is_empty());
+    assert!(rig.params("session.interrupt").is_empty());
 }
 
 /// 没说给得了画面的场景、关了场景以后：不要。
 #[test]
 fn a_scene_without_pictures_is_not_asked() {
     let mut rig = scene(false, || Ok(json!({"seq": 50})));
-    arrive(&mut rig.desk, &rig.shared, 5, Class::Owner);
+    rig.typed(1, 5);
     assert_eq!(rig.responds()[0]["to"], json!([5]));
     assert!(rig.asked().is_empty());
 
     let mut rig = scene(true, || Ok(json!({"seq": 50})));
     rig.desk.lost_scene();
-    arrive(&mut rig.desk, &rig.shared, 5, Class::Owner);
+    rig.desk.carry_out();
+    rig.typed(1, 5);
     assert_eq!(rig.responds()[0]["to"], json!([5]));
     assert!(rig.asked().is_empty());
 }
 
-/// 说明是主人的：回的全是主人说的才说。认得不确定的、别人的、混了一条别人的、一条都不回的（只带事实开），都不说。
+/// 说明是主人的：回的全是主人说的才说。认得不确定的、别人的、混了一条别人的都不说。
 #[test]
 fn only_a_round_that_answers_the_owner_alone_says_so() {
-    let owner = |rig: &Rig| rig.asked().last().unwrap()["params"]["owner"].clone();
-    let sure = |rig: &mut Rig, id: &str| rig.heard(id, "阿青", To::Ai, Confidence::Sure);
-    let opened = |hear: &dyn Fn(&mut Rig), reason: Reason, lines: &[&str]| {
-        let mut rig = scene(true, || Ok(json!({})));
-        hear(&mut rig);
-        rig.desk.handle(Work::Start(start(1, reason, lines)));
-        rig.carry();
-        owner(&rig)
+    let sure = |speaker| line(speaker, "看看这个。");
+    let likely = Line {
+        confidence: Confidence::Likely,
+        ..sure("阿青")
     };
-    let one = opened(&|rig| sure(rig, "L1"), Reason::Addressed, &["L1"]);
-    assert_eq!(one, true);
-    let unsure = opened(
-        &|rig| rig.heard("L1", "阿青", To::Unsure, Confidence::Sure),
-        Reason::CutOff,
-        &["L1"],
-    );
-    assert_eq!(unsure, true, "主播的声音，不管是不是对 AI 说的");
-    let mixed = opened(
-        &|rig| {
-            sure(rig, "L1");
-            rig.heard("L2", "#2", To::Unsure, Confidence::Sure);
-        },
-        Reason::CutOff,
-        &["L1", "L2"],
-    );
-    assert_eq!(mixed, Value::Null, "混了一条别人的");
-    let likely = opened(
-        &|rig| rig.heard("L1", "阿青", To::Ai, Confidence::Likely),
-        Reason::Addressed,
-        &["L1"],
-    );
-    assert_eq!(likely, Value::Null, "认得不确定");
-    let facts = opened(&|rig| sure(rig, "L1"), Reason::Silence, &[]);
-    assert_eq!(facts, Value::Null, "只带事实开的");
-
-    for (class, says) in [(Class::Owner, json!(true)), (Class::Paid, Value::Null)] {
+    for (lines, says) in [
+        (vec![sure("阿青")], json!(true)),
+        (vec![sure("阿青"), sure("#2")], Value::Null),
+        (vec![likely], Value::Null),
+    ] {
         let mut rig = scene(true, || Ok(json!({})));
-        super::post(&mut rig.desk, &rig.shared, 5, class);
+        let many = u64::try_from(lines.len()).unwrap();
+        for (n, line) in (1..).zip(lines) {
+            hear(&mut rig.desk, n, line);
+        }
+        let ids: Vec<u64> = (1..=many).map(|n| SPOKEN + n).collect();
+        begin(&mut rig.desk, 1, &ids);
         rig.carry();
-        assert_eq!(owner(&rig), says, "{class:?}");
+        assert_eq!(rig.asked()[0]["params"]["owner"], says);
+    }
+    for (kind, owner, says) in [
+        (Kind::Typed, true, json!(true)),
+        (Kind::Paid, false, Value::Null),
+    ] {
+        let mut rig = scene(true, || Ok(json!({})));
+        text(&mut rig.desk, 5, kind, owner);
+        begin(&mut rig.desk, 1, &[5]);
+        rig.carry();
+        assert_eq!(rig.asked()[0]["params"]["owner"], says, "{kind:?}");
     }
 }
 
@@ -208,7 +184,7 @@ fn only_a_round_that_answers_the_owner_alone_says_so() {
 fn a_round_without_a_picture_starts_as_usual() {
     let run = |answer: Result<Value, Value>| {
         let mut rig = scene(true, move || answer.clone());
-        arrive(&mut rig.desk, &rig.shared, 5, Class::Owner);
+        rig.typed(1, 5);
         rig.carry();
         assert_eq!(rig.responds()[0]["to"], json!([5]));
         rig.got()[0].clone()
@@ -233,7 +209,7 @@ fn a_late_picture_is_not_waited_for_and_does_not_reach_the_next_round() {
         Ok(json!({"seq": 51}))
     });
     let began = std::time::Instant::now();
-    arrive(&mut rig.desk, &rig.shared, 5, Class::Owner);
+    rig.typed(1, 5);
     let next = rig.queue.recv_timeout(Duration::from_secs(10)).unwrap();
     let waited = began.elapsed();
     assert!(
@@ -243,33 +219,26 @@ fn a_late_picture_is_not_waited_for_and_does_not_reach_the_next_round() {
     rig.desk.handle(next);
     assert_eq!(rig.responds()[0]["to"], json!([5]));
     assert!(rig.got()[0]["message"].is_string(), "{:?}", rig.got());
-
-    super::push(
-        &mut rig.desk,
-        &rig.shared,
-        "live-1",
-        json!({"kind": "turn.started", "seq": 60, "turn": 60, "body": {"trigger": 5, "triggers": [5]}}),
-    );
-    super::push(
-        &mut rig.desk,
-        &rig.shared,
-        "live-1",
-        json!({"kind": "turn.ended", "seq": 61, "turn": 60, "body": {"reason": "completed"}}),
-    );
-    arrive(&mut rig.desk, &rig.shared, 6, Class::Owner);
+    super::push(&mut rig.desk, "live-1", started(99, &[5]));
+    super::push(&mut rig.desk, "live-1", ended(99, "completed"));
+    rig.typed(2, 6);
     rig.carry();
     assert_eq!(rig.responds()[1]["to"], json!([51, 6]));
 }
 
-/// 收回以后只带事实重写的：`to` 就是那一张，事实照带。
+/// 要回的都当过触发了：`to` 就是那一张，事实照带。
 #[test]
 fn a_round_from_facts_alone_answers_the_picture_with_its_facts() {
     let mut rig = scene(true, || Ok(json!({"seq": 50})));
-    rig.desk.handle(Work::Start(start(1, Reason::Silence, &[])));
+    rig.typed(1, 5);
     rig.carry();
-    assert_eq!(
-        rig.responds()[0],
-        json!({"session": "live-1", "to": [50], "facts": [{"kind": "voice", "text":
-            "<turn-note>Nobody has spoken for 45 seconds. Calling stay_silent keeps you silent this turn.</turn-note>"}]})
-    );
+    super::push(&mut rig.desk, "live-1", started(99, &[50, 5]));
+    super::push(&mut rig.desk, "live-1", ended(99, "error"));
+    begin(&mut rig.desk, 2, &[5]);
+    rig.carry();
+    let respond = &rig.responds()[1];
+    assert_eq!(respond["to"], json!([50]));
+    let fact = respond["facts"][0]["text"].as_str().unwrap();
+    assert!(fact.contains("1 typed message (msg=m5)"), "{fact}");
+    assert!(respond.get("tail").is_none());
 }

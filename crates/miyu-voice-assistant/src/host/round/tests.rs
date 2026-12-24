@@ -1,7 +1,7 @@
 //! 五条保证（`promises`）、开轮带什么和怎么结束（`rounds`）、随机的一整场（`random`）。
 
 mod promises;
-mod random;
+pub(crate) mod random;
 mod rounds;
 
 use serde_json::{Value, json};

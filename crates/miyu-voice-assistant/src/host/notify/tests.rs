@@ -8,21 +8,19 @@ use std::time::Duration;
 use miyu_ext::{Core, Extension, FakeCore};
 use serde_json::{Map, Value, json};
 use voice_engine::{Entry, RoundState};
-use voice_floor::{Basis, To, Verdict};
+use voice_turn::Event;
 
 use super::{BATCH_MAX, Notifier, QUEUE_MAX, event};
-use crate::host::desk::{Scene, Shared};
+use crate::host::desk::{Scene, Shared, Unanswered};
 use crate::host::journal::Journal;
 
-fn judged(to: To) -> Entry {
+fn judged(named: bool, pressed: bool) -> Entry {
     Entry::Judged {
-        line: "L1".to_string(),
+        line: 1,
         speaker: "阿青".to_string(),
         text: "三点开会。".to_string(),
-        verdict: Verdict {
-            to,
-            basis: Basis::Nothing,
-        },
+        named,
+        pressed,
     }
 }
 
@@ -46,21 +44,16 @@ fn round(n: u64) -> Entry {
 
 #[test]
 fn the_four_kinds_take_the_agreed_shape() {
-    let post = To::Post {
-        id: "T4".to_string(),
-        from: "样本观众".to_string(),
-    };
+    // 施工 LV-91：不判断对谁说的，叫了名字、按了键的是 `ai`。
     assert_eq!(
-        event(&judged(post), 7),
+        event(&judged(false, false), 7),
         Some(
-            json!({"kind": "heard", "speaker": "阿青", "text": "三点开会。", "to": "post", "at": 7})
+            json!({"kind": "heard", "speaker": "阿青", "text": "三点开会。", "to": "unsure", "at": 7})
         )
     );
-    let tos: Vec<Value> = [To::Ai, To::Other, To::Unsure]
-        .into_iter()
-        .map(|to| event(&judged(to), 0).unwrap()["to"].clone())
-        .collect();
-    assert_eq!(tos, [json!("ai"), json!("other"), json!("unsure")]);
+    for (named, pressed) in [(true, false), (false, true)] {
+        assert_eq!(event(&judged(named, pressed), 0).unwrap()["to"], "ai");
+    }
     let saying = Entry::Saying {
         round: 2,
         id: 5,
@@ -217,11 +210,11 @@ fn the_engine_log_feeds_the_notifier() {
     use voice_engine::Log;
     let shared = Arc::new(Shared::default());
     *shared.scene.lock().unwrap() = Some(scene(Some("fake-stage")));
-    let notifier = Arc::new(Notifier::new(shared));
+    let notifier = Arc::new(Notifier::new(Arc::clone(&shared)));
     let mut log = crate::host::journal::EngineLog::new(
         Arc::new(Journal::new(None)),
         Arc::clone(&notifier),
-        None,
+        Arc::clone(&shared),
     );
     log.record(&Entry::Unclear { piece: 1 });
     log.record(&round(4));
@@ -229,6 +222,43 @@ fn the_engine_log_feeds_the_notifier() {
     assert_eq!(target, "fake-stage");
     assert_eq!(batch.len(), 1);
     assert_eq!(batch[0]["round"], 4);
+    // 引擎接着要丢掉的是因为什么、让它停过几次（说出来的、在界面里按的都算），从这里认。
+    let heard = |stop| Event::Heard {
+        voice: 0,
+        id: 1,
+        owner: true,
+        named: false,
+        stop,
+    };
+    let mut turn = |event| {
+        let actions = Vec::new();
+        log.record(&Entry::Turn { event, actions });
+        let hushes = shared.hushes.load(std::sync::atomic::Ordering::SeqCst);
+        (*shared.dropping.lock().unwrap(), hushes)
+    };
+    assert_eq!(turn(Event::Stop), (Unanswered::Stopped, 1));
+    assert_eq!(turn(heard(true)), (Unanswered::Stopped, 2));
+    assert_eq!(turn(heard(false)), (Unanswered::Late, 2));
+    assert_eq!(turn(Event::Scene), (Unanswered::Switched, 2));
+}
+
+/// 唤醒词对话里听到的都是对它说的：`to` 照旧是 `ai`（通知照它弹「认成了什么」）。
+#[test]
+fn everything_heard_in_a_conversation_is_for_the_ai() {
+    let told = |private| {
+        let mut shared = Shared::default();
+        shared.home.private = private;
+        shared.home.plugins.clear();
+        let (sender, got) = mpsc::channel();
+        let sender = Mutex::new(sender);
+        let _ = shared.listener.set(Box::new(move |event| {
+            sender.lock().unwrap().send(event["to"].clone()).unwrap();
+        }));
+        Notifier::new(Arc::new(shared)).entry(&judged(false, false), 0);
+        got.recv().unwrap()
+    };
+    assert_eq!(told(true), "ai");
+    assert_eq!(told(false), "unsure");
 }
 
 /// 施工 LV-14：带了禁词没念的一句推 `withheld`，不带字。
@@ -248,30 +278,13 @@ fn a_withheld_sentence_is_pushed_without_its_text() {
     assert_eq!(event(&Entry::Banned { words: 2 }, 9), None);
 }
 
-/// 施工 LV-23：说到了一轮最多说多久，收住的一轮推 `capped`，带说了多少毫秒、没念的有几句。
-#[test]
-fn a_capped_round_is_pushed_with_what_was_spoken_and_dropped() {
-    let capped = Entry::Capped {
-        round: 2,
-        spoken: 6_000,
-        dropped: 2,
-    };
-    assert_eq!(
-        event(&capped, 9),
-        Some(json!({"kind": "capped", "round": 2, "spoken_ms": 6000, "dropped": 2, "at": 9}))
-    );
-}
-
-/// 施工 LV-43：`round` 事件带这一轮回的是哪几条文字（`seqs`，头脑开轮时记下的，后续 `T<序号>+<n>` 也认）；没回成的一条推
+/// 施工 LV-43：`round` 事件带这一轮交给它的是哪几条文字（`seqs`，头脑开轮时记下的）；没回成的一条推
 /// `dropped`（带 `at`）；没有场景的不推。
 #[test]
 fn rounds_carry_their_seqs_and_dropped_texts_are_pushed() {
     let shared = Arc::new(Shared::default());
     *shared.scene.lock().unwrap() = Some(scene(Some("fake-stage")));
-    shared.round_seqs.lock().unwrap().push_back((
-        4,
-        crate::host::desk::brain::text_seqs(&["T40+1".to_string(), "L3".to_string()]),
-    ));
+    shared.round_seqs.lock().unwrap().push_back((4, vec![40]));
     let notifier = Arc::new(Notifier::new(Arc::clone(&shared)));
     notifier.entry(&round(4), 9);
     notifier.push(json!({"kind": "dropped", "seq": 41, "why": "silent"}));
@@ -287,7 +300,6 @@ fn rounds_carry_their_seqs_and_dropped_texts_are_pushed() {
         (json!(41), json!("silent"))
     );
     assert!(batch[1]["at"].as_u64().is_some());
-    assert_eq!(super::why(crate::host::writing::Why::Runaway), "runaway");
     let quiet = Notifier::new(Arc::new(Shared::default()));
     quiet.push(json!({"kind": "dropped", "seq": 1, "why": "silent"}));
     assert!(quiet.queue.lock().unwrap().items.is_empty());

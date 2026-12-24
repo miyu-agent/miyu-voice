@@ -8,7 +8,8 @@
 //! | 嘴 | 一次播一段（[`crate::Mouth::play`] 阻塞到播完，所以单有一个线程，心脏不等它） |
 //! | 心脏 | 收所有消息，到点自己醒 |
 //!
-//! 线程之间只用有上限的队列，满了丢最旧的，丢了几件由心脏的线程取走记一笔。没有一个线程拿着锁去调别的 trait。
+//! 线程之间只用有上限的队列，满了丢最旧的声音、字，丢了几件由心脏的线程取走记一笔；别的一件都不丢：少一件「结束了」，
+//! 心脏就一直等。没有一个线程拿着锁去调别的 trait。
 //!
 //! 「停下」和嘴的线程之间有一个小空当：嘴的线程刚决定播这一段、还没真的开始，心脏就叫了停，停的是上一段，这一段接着照常
 //! 播出来。所以心脏每叫一次停都数一下，播的活带着交出时的次数（[`crate::Job::Play`]）：嘴的线程开始播以前次数变了的不播；
@@ -19,18 +20,16 @@ mod queue;
 #[cfg(test)]
 mod tests;
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use voice_floor::{Kind, Written};
 use voice_hear::{Embedder, Hearer, Vad};
 
 use crate::types::samples_to_ms;
 use crate::{
     AUDIO_MAX, Brain, Clip, Control, EngineConfig, Heart, INBOX_MAX, Job, Log, Lost, Mouth, Msg,
-    PLAY_MAX, Piece, Played, Recognizer, SPEECH_MAX, Speakable, Spoken, Synthesizer, Thought,
+    PLAY_MAX, Piece, Played, Recognizer, Speakable, Spoken, Synthesizer, Thought, Written,
 };
 use gate::Gate;
 use queue::{Bounded, Got, one};
@@ -69,8 +68,6 @@ struct Shared {
     recognize: Bounded<(u64, Vec<f32>)>,
     synth: Bounded<(u64, u64, String)>,
     play: Bounded<(u64, Clip, u64)>,
-    /// 让耳朵就地结束这一句。
-    end_utterance: AtomicBool,
     /// 花名册要改的（登记、改名、忘掉），耳朵下一次醒来时照先后改（施工 LV-5、LV-33）。
     enrolls: Mutex<Vec<Enroll>>,
     gate: Gate,
@@ -82,11 +79,13 @@ impl Shared {
         Shared {
             start: Instant::now(),
             audio: Bounded::new(AUDIO_MAX, Vec::len),
-            inbox: Bounded::new(INBOX_MAX, one),
+            inbox: Bounded::new(INBOX_MAX, |msg| {
+                usize::from(matches!(msg, Msg::Brain(Thought::Text { .. })))
+            }),
             recognize: Bounded::new(pieces_max, one),
-            synth: Bounded::new(SPEECH_MAX, one),
+            // 上限在心脏里：一轮最多排着 [`crate::SPEECH_MAX`] 句。这里丢了的，心脏会一直等。
+            synth: Bounded::new(1, |_| 0),
             play: Bounded::new(PLAY_MAX, one),
-            end_utterance: AtomicBool::new(false),
             enrolls: Mutex::new(Vec::new()),
             gate: Gate::default(),
             mouth,
@@ -123,10 +122,6 @@ struct Gated(Arc<Shared>);
 impl Mouth for Gated {
     fn play(&self, clip: &Clip) -> Played {
         self.0.mouth.play(clip)
-    }
-
-    fn set_volume(&self, volume: f32) {
-        self.0.mouth.set_volume(volume);
     }
 
     fn stop(&self) {
@@ -167,8 +162,8 @@ impl Handle {
         self.shared.inbox.send(Msg::Control(control));
     }
 
-    /// 声音已经有了的一句（施工 LV-12）：不再合成，排在这一轮已经交来的文字句子后面，其余和合成好的句子一样（场控决定什么时候
-    /// 播、压低、打断）。那一轮已经被打断、结束了的不播，记一笔，文字不空的告诉头脑没说出来。
+    /// 声音已经有了的一句（施工 LV-12）：不再合成，排在这一轮已经交来的文字句子后面，其余和合成好的句子一样。那
+    /// 一轮已经作废、结束了的不播，记一笔，文字不空的告诉头脑没念。
     pub fn voice(&self, round: u64, text: String, clip: Clip) {
         self.shared.inbox.send(Msg::Voice { round, text, clip });
     }
@@ -183,29 +178,9 @@ impl Handle {
         self.shared.inbox.send(Msg::Banned(words));
     }
 
-    /// 文字参与者来了一条（施工 LV-9）：心脏把它记进行号的本子（说话人是 `from`）、交给「对谁说」和场控。`id` 由调用者定，
-    /// 不能和头脑 [`crate::Brain::record`] 交回的行号撞。场上空了引擎才请头脑写它（[`crate::Brain::invite`]，施工 LV-70）；
-    /// 主人的（`Kind::Owner`）不请，宿主一到就写。
+    /// 文字参与者来了一条（施工 LV-9）。
     pub fn write(&self, written: Written) {
         self.shared.inbox.send(Msg::Written(written));
-    }
-
-    /// 宿主报这个单位有话可播了（施工 LV-37）：场控把它算作「好了」，轮到它就开轮。
-    pub fn ready(&self, id: &str) {
-        self.shared.inbox.send(Msg::Ready { id: id.to_string() });
-    }
-
-    /// 宿主撤掉一个还没开轮的单位（施工 LV-37）：场控从队里拿掉，排在它后面的不再等它。
-    pub fn withdraw(&self, id: &str) {
-        self.shared.inbox.send(Msg::Withdraw { id: id.to_string() });
-    }
-
-    /// 宿主建一个不对应新文字的单位（后续，施工 LV-37）：排在它那一类的队尾，之后照样报好、撤掉。
-    pub fn follow(&self, id: &str, kind: Kind) {
-        self.shared.inbox.send(Msg::Follow {
-            id: id.to_string(),
-            kind,
-        });
     }
 
     /// 往耳朵的花名册里登记一个人（施工 LV-5：试用包的 `miyu talk enroll`）：`voice` 是声纹向量，同名的换成新的
@@ -369,19 +344,14 @@ fn ear<V: Vad, E: Embedder>(shared: &Shared, mut hearer: Hearer<V, E>) {
                 Enroll::Forget(name) => roster.forget(&name),
             };
         }
-        let mut events = Vec::new();
-        if shared.end_utterance.swap(false, Ordering::SeqCst) {
-            events.extend(hearer.finish());
+        if block.is_empty() {
+            continue;
         }
-        if !block.is_empty() {
-            origin.get_or_insert_with(|| {
-                let length = u64::try_from(block.len()).unwrap_or(u64::MAX);
-                shared.now().saturating_sub(samples_to_ms(length))
-            });
-            events.extend(hearer.feed(&block));
-        }
-        let origin = origin.unwrap_or(0);
-        for event in events {
+        let origin = *origin.get_or_insert_with(|| {
+            let length = u64::try_from(block.len()).unwrap_or(u64::MAX);
+            shared.now().saturating_sub(samples_to_ms(length))
+        });
+        for event in hearer.feed(&block) {
             shared.inbox.send(heard(event, origin));
         }
     }
@@ -459,10 +429,6 @@ fn dispatch(shared: &Shared, job: Job) {
         Job::Forget { round } => shared.synth.retain(|(of, _, _)| *of != round),
         Job::Play { id, clip, stops } => {
             shared.play.send((id, clip, stops));
-        }
-        Job::EndUtterance => {
-            shared.end_utterance.store(true, Ordering::SeqCst);
-            shared.audio.send(Vec::new());
         }
     }
 }

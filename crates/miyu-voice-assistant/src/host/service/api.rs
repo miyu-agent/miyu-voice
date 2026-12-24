@@ -81,7 +81,7 @@ impl Service {
     /// 换建会话用的人格、预设，`fresh` 的另开一个新会话换上（施工 LV-55，语音助手的设置当场生效）。
     pub fn choose(&self, persona: String, preset: String, fresh: bool) {
         if let Some(work) = self.work.get() {
-            let _ = work.try_send(crate::host::desk::Work::Choose {
+            let _ = work.send(crate::host::desk::Work::Choose {
                 persona,
                 preset,
                 fresh,
@@ -92,7 +92,7 @@ impl Service {
     /// 设置里的对话模型改了（施工 LV-65）：排给调核心的那一头当场设上，这里不等。会话还没开的不用管，开的时候照设置。
     pub fn model_changed(&self) {
         if let Some(work) = self.work.get() {
-            let _ = work.try_send(crate::host::desk::Work::Model);
+            let _ = work.send(crate::host::desk::Work::Model);
         }
     }
 

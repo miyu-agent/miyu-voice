@@ -120,5 +120,15 @@ fn the_status_says_when_the_chosen_model_is_not_available() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// 等到 `done`，最多 3 秒；交回等到了没有。
+fn wait(done: &dyn Fn() -> bool) -> bool {
+    for _ in 0..150 {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
 mod conversation;
-mod defaults;

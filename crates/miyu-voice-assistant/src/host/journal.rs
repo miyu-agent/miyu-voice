@@ -5,13 +5,14 @@
 use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::SyncSender;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Value, json};
-use voice_engine::{Entry, Log, RoundState};
+use voice_engine::{Entry, Log};
+use voice_turn::Event;
 
-use crate::host::desk::Work;
+use crate::host::desk::{Shared, Unanswered, lock, now_ms};
 use crate::host::notify::Notifier;
 
 /// 一个记录文件最大多少字节：1 MiB。
@@ -110,37 +111,34 @@ impl Journal {
     }
 }
 
-/// 交给引擎的记录：记进记录，字幕用的那几种另交给推事件的队列（施工 LV-9）。施工 LV-43 起一轮到头（`Round` 的结束、它选择
-/// 不说、被打断）时另告诉调核心的那一头（[`Work::Over`]），和头脑的事进同一条队、先后不乱。
+/// 交给引擎的记录：记进记录，字幕用的那几种另交给推事件的队列（施工 LV-9）。引擎紧接着要丢掉的内容是因为什么，也从这里认。
 pub struct EngineLog {
     journal: Arc<Journal>,
     notifier: Arc<Notifier>,
-    work: Option<SyncSender<Work>>,
+    shared: Arc<Shared>,
 }
 
 impl EngineLog {
-    /// 记进 `journal`、交给 `notifier`；`work` 是调核心的那一头（没有的不报一轮到头）。
+    /// 记进 `journal`、交给 `notifier`。
     #[must_use]
-    pub fn new(
-        journal: Arc<Journal>,
-        notifier: Arc<Notifier>,
-        work: Option<SyncSender<Work>>,
-    ) -> EngineLog {
+    pub fn new(journal: Arc<Journal>, notifier: Arc<Notifier>, shared: Arc<Shared>) -> EngineLog {
         EngineLog {
             journal,
             notifier,
-            work,
+            shared,
         }
     }
 
-    /// 一轮到头：告诉调核心的那一头。
-    fn over(&self, round: u64, cut: bool) {
-        if let Some(work) = &self.work
-            && work.try_send(Work::Over { round, cut }).is_err()
-        {
-            self.journal
-                .note("desk", json!({"dropped": "over", "round": round}));
-        }
+    fn turn(&self, event: &Event) {
+        let dropping = match event {
+            Event::Stop | Event::Heard { stop: true, .. } => {
+                self.shared.hushes.fetch_add(1, Ordering::SeqCst);
+                Unanswered::Stopped
+            }
+            Event::Scene => Unanswered::Switched,
+            _ => Unanswered::Late,
+        };
+        *lock(&self.shared.dropping) = dropping;
     }
 }
 
@@ -148,16 +146,10 @@ impl Log for EngineLog {
     fn record(&mut self, entry: &Entry) {
         self.journal
             .note("engine", json!({"entry": format!("{entry:?}")}));
-        let at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis());
-        self.notifier
-            .entry(entry, u64::try_from(at).unwrap_or(u64::MAX));
-        if let Entry::Round { round, state } = entry
-            && *state != RoundState::Started
-        {
-            self.over(*round, *state == RoundState::Interrupted);
+        if let Entry::Turn { event, .. } = entry {
+            self.turn(event);
         }
+        self.notifier.entry(entry, now_ms());
     }
 }
 

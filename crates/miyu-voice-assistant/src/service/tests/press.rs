@@ -10,8 +10,8 @@ use voice_engine::{
     Brain, Clip, Engine, EngineConfig, Entry, Heard, Line, Log, Mouth, Parts, Played, Recognizer,
     Synthesizer, Transcript,
 };
-use voice_floor::Start;
 use voice_hear::{Config, Embedder, Hearer, Roster, Vad};
+use voice_turn::Outcome;
 
 use super::super::Service;
 use super::super::press::stopped_text;
@@ -43,21 +43,27 @@ impl Mouth for Nothing {
     fn play(&self, _clip: &Clip) -> Played {
         Played::Finished
     }
-    fn set_volume(&self, _volume: f32) {}
     fn stop(&self) {}
     fn position(&self) -> Option<u64> {
         None
     }
 }
 impl Brain for Nothing {
-    fn record(&mut self, _line: &Line) -> String {
-        "L1".to_string()
+    fn record(&mut self, _line: &Line) -> u64 {
+        1
     }
-    fn start(&mut self, _start: &Start) {}
-    fn merge(&mut self, _round: u64, _lines: &[String], _quiet: bool) {}
-    fn interrupt(&mut self, _round: u64, _heard: &Heard) {}
-    fn cancel(&mut self, _round: u64) {}
-    fn unsaid(&mut self, _round: u64, _texts: &[String]) {}
+    fn open(&mut self, _round: u64, _items: &[u64], _owner: bool, _names: &[String]) -> bool {
+        true
+    }
+    fn interrupt(&mut self, _round: u64) {}
+    fn join(&mut self, _round: u64, _id: u64) -> bool {
+        false
+    }
+    fn settle(&mut self, _id: u64, _outcome: Outcome) {}
+    fn cut(&mut self, _round: u64, _heard: Option<&Heard>, _unsaid: &[String]) {}
+    fn owners(&self) -> Option<Vec<String>> {
+        None
+    }
 }
 impl Log for Nothing {
     fn record(&mut self, _entry: &Entry) {}
@@ -145,13 +151,13 @@ fn a_press_while_the_ai_is_speaking_makes_it_stop() {
     let rig = in_scene();
     rig.saying();
     assert_eq!(rig.toggle(), stopped());
-    assert_eq!(rig.controls(), ["Hush"], "没有打开「对它说」");
+    assert_eq!(rig.controls(), ["Stop"], "没有打开「对它说」");
 
     // 没写 `to` 的一样。
     let rig = in_scene();
     rig.saying();
     assert_eq!(rig.listen(&json!({})), stopped());
-    assert_eq!(rig.controls(), ["Hush"]);
+    assert_eq!(rig.controls(), ["Stop"]);
 }
 
 #[test]
@@ -159,17 +165,17 @@ fn a_press_within_3_seconds_after_a_voice_stopped_the_ai_makes_it_stop() {
     let rig = in_scene();
     rig.held(Duration::from_secs(1));
     assert_eq!(rig.toggle(), stopped());
-    assert_eq!(rig.controls(), ["Hush"]);
+    assert_eq!(rig.controls(), ["Stop"]);
     // 停过了：再按一下是打开「对它说」。
     assert_eq!(rig.toggle(), json!({"listening": true}));
-    assert_eq!(rig.controls(), ["Hush", "Address(true)"]);
+    assert_eq!(rig.controls(), ["Stop", "Talk(true)"]);
 }
 
 #[test]
 fn a_press_at_any_other_time_opens_the_address_switch() {
     let opened = |rig: &Rig, why: &str| {
         assert_eq!(rig.toggle(), json!({"listening": true}), "{why}");
-        assert_eq!(rig.controls(), ["Address(true)"], "{why}");
+        assert_eq!(rig.controls(), ["Talk(true)"], "{why}");
     };
     let rig = in_scene();
     rig.held(Duration::from_secs(4));
@@ -195,7 +201,7 @@ fn a_press_at_any_other_time_opens_the_address_switch() {
     rig.service.host.hush().unwrap();
     super::round(&rig.service, "interrupted");
     assert_eq!(rig.toggle(), json!({"listening": true}));
-    assert_eq!(rig.controls(), ["Hush", "Address(true)"]);
+    assert_eq!(rig.controls(), ["Stop", "Talk(true)"]);
 }
 
 /// 施工 LV-76：一轮开了口、还没说完，正好在两句之间的空隙里（下一句还在合成）按：也是让它停。
@@ -206,7 +212,7 @@ fn a_press_between_two_sentences_makes_it_stop() {
     rig.saying();
     rig.said("finished");
     assert_eq!(rig.toggle(), stopped());
-    assert_eq!(rig.controls(), ["Hush"]);
+    assert_eq!(rig.controls(), ["Stop"]);
     // 停过了：再按一下是打开「对它说」。
     assert_eq!(rig.toggle(), json!({"listening": true}));
 
@@ -227,7 +233,7 @@ fn a_press_right_after_the_old_round_was_dropped_still_makes_it_stop() {
     super::round(&rig.service, "interrupted");
     super::round(&rig.service, "started");
     assert_eq!(rig.toggle(), stopped());
-    assert_eq!(rig.controls(), ["Hush"]);
+    assert_eq!(rig.controls(), ["Stop"]);
 }
 
 #[test]
@@ -236,7 +242,7 @@ fn stopping_also_closes_the_address_switch_when_it_was_open() {
     rig.toggle();
     rig.saying();
     assert_eq!(rig.toggle(), stopped());
-    assert_eq!(rig.controls(), ["Address(true)", "Hush", "Address(false)"]);
+    assert_eq!(rig.controls(), ["Talk(true)", "Stop", "Talk(false)"]);
 }
 
 /// `on` 永远是打开「对它说」，AI 正在说也一样。
@@ -245,7 +251,7 @@ fn on_still_opens_the_address_switch_while_the_ai_is_speaking() {
     let rig = in_scene();
     rig.saying();
     assert_eq!(rig.listen(&json!({"to": "on"})), json!({"listening": true}));
-    assert_eq!(rig.controls(), ["Address(true)"]);
+    assert_eq!(rig.controls(), ["Talk(true)"]);
 }
 
 #[test]

@@ -1,0 +1,188 @@
+//! 轮怎么开、怎么停：内容一起交；付费的名字按读音找；头脑不收、出错；外面开的一轮；换场景；在界面里按停止；停错了轮。
+
+use voice_turn::{Outcome, State};
+
+use super::stage::{Call, Stage};
+use crate::{Control, Msg, RoundState, Thought, Written};
+
+/// 外面开的轮从这里往上编。
+const OUTSIDE: u64 = 1 << 32;
+
+#[test]
+fn everything_new_goes_into_one_round() {
+    let mut stage = Stage::new();
+    stage.voice(0, 3_000, &[("阿青", "大家好")]);
+    let chats = [500, 1_000].map(|at| stage.chat(at));
+    let paid = stage.paid(1_500, &["阿花"]);
+    stage.advance(5_000);
+    let spoken = paid + 1;
+    let all = vec![chats[0], chats[1], paid, spoken];
+    assert_eq!(stage.opened(), [(1, all)]);
+}
+
+/// 念出来的写成了别的字，读音一样就算念到了；没念到的再来，要补的名字是原来的写法。
+#[test]
+fn a_paid_name_is_matched_by_sound_and_asked_for_as_it_was_written() {
+    let mut stage = Stage::new();
+    stage.replies(&["谢谢小林！", "谢谢晓曼！"]);
+    let paid = stage.paid(0, &["小满", "😀"]);
+    stage.advance(20_000);
+    assert_eq!(stage.names(), [vec![], vec!["小满".to_string()]]);
+    assert_eq!(stage.settled(), [(paid, Outcome::Answered)]);
+}
+
+/// 主人自己打的字当人说的话：打断正在想的。
+#[test]
+fn what_the_owner_types_counts_as_speech() {
+    let mut stage = Stage::new();
+    let chat = stage.chat(0);
+    let id = stage.book.id();
+    let text = "先说我这个".to_string();
+    stage.at(1_000, Msg::Written(Written::Owner { id, text }));
+    assert!(stage.calls().contains(&Call::Interrupt(1)));
+    assert_eq!(stage.opened()[1], (2, vec![chat, id]));
+}
+
+/// 头脑收不下的：开轮当出错，过 2 秒再开；并进去的当没并成。都不会等。
+#[test]
+fn a_brain_that_takes_nothing_does_not_leave_it_waiting() {
+    let mut stage = Stage::new();
+    stage.refuse(true);
+    let chat = stage.chat(0);
+    assert_eq!(stage.heart.state(), State::Listen);
+    stage.refuse(false);
+    stage.advance(2_000);
+    assert_eq!(stage.opened()[1..], [(2, vec![chat])]);
+
+    stage.think(2_100, Thought::Working { round: 2 });
+    stage.refuse(true);
+    stage.voice(3_000, 1_000, &[("阿青", "还有这个")]);
+    stage.advance(4_900);
+    stage.refuse(false);
+    assert!(stage.calls().contains(&Call::Join(2, 2)));
+    stage.end(5_000, 2);
+    stage.advance(8_000);
+    assert_eq!(
+        stage.opened().last(),
+        Some(&(4, vec![2])),
+        "第 3 轮也没收下"
+    );
+}
+
+#[test]
+fn a_failed_round_is_tried_once_more() {
+    let mut stage = Stage::new();
+    let chat = stage.chat(0);
+    stage.think(500, Thought::Failed { round: 1 });
+    stage.advance(3_000);
+    assert_eq!(stage.opened(), [(1, vec![chat]), (2, vec![chat])]);
+    stage.think(3_100, Thought::Failed { round: 2 });
+    stage.advance(10_000);
+    assert_eq!(stage.opened().len(), 2);
+    assert_eq!(stage.settled(), [(chat, Outcome::Answered)]);
+}
+
+/// 外面开的一轮：写的照念，开它的那一条有结局；上一轮没念完的先念完。
+#[test]
+fn a_foreign_round_is_read_after_what_was_already_written() {
+    let mut stage = Stage::new();
+    stage.replies(&["好，交给它去查。"]);
+    let first = stage.say(0, "小满，查一下");
+    stage.advance(2_960);
+    let report = stage.foreign(2_970, OUTSIDE, false);
+    stage.text(2_980, OUTSIDE, "查到了。");
+    stage.end(2_990, OUTSIDE);
+    stage.advance(20_000);
+    assert_eq!(stage.plays(), ["好，交给它去查。", "查到了。"]);
+    let outcomes: Vec<u64> = stage.settled().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(outcomes, [first, report]);
+    let states = [RoundState::Started, RoundState::Ended];
+    assert_eq!(stage.states(OUTSIDE), states);
+}
+
+/// 安静期里：子代理的回报打断，过后再说；主人在网页上打的字照念，并且结束安静期。
+#[test]
+fn a_foreign_round_in_the_quiet_time() {
+    for owner in [false, true] {
+        let mut stage = Stage::new();
+        stage.press(0, Control::Stop);
+        let id = stage.foreign(1_000, OUTSIDE, owner);
+        stage.text(1_100, OUTSIDE, "查到了。");
+        if owner {
+            stage.end(1_200, OUTSIDE);
+        }
+        stage.advance(29_000);
+        let interrupted = stage.calls().contains(&Call::Interrupt(OUTSIDE));
+        assert_eq!(interrupted, !owner);
+        assert_eq!(stage.plays().len(), usize::from(owner));
+        stage.advance(30_000);
+        let later: Vec<Vec<u64>> = stage.opened().into_iter().map(|one| one.1).collect();
+        assert_eq!(later, if owner { vec![] } else { vec![vec![id]] });
+    }
+}
+
+/// 外面开的一轮还在等前一轮的句子合成完，这时让它停：两轮一起停、一起有结局。不然停下以后它才开始，又念出来。
+#[test]
+fn a_stop_also_reaches_a_foreign_round_that_is_still_waiting() {
+    let mut stage = Stage::new();
+    stage.auto_synth = false;
+    let first = stage.say(0, "小满，说点什么");
+    stage.text(2_000, 1, "一句。");
+    stage.end(2_010, 1);
+    let typed = stage.foreign(2_020, OUTSIDE, true);
+    stage.text(2_030, OUTSIDE, "我来念。");
+    stage.press(2_100, Control::Stop);
+    let dropped = [(typed, Outcome::Dropped), (first, Outcome::Dropped)];
+    assert_eq!(stage.settled(), dropped);
+    assert!(stage.calls().contains(&Call::Interrupt(OUTSIDE)));
+    stage.auto_synth = true;
+    stage.advance(60_000);
+    assert!(stage.plays().is_empty());
+}
+
+/// 我们的轮刚结束、外面的刚开，停下来的是外面那一轮：照出错算，开它的那一条下一轮照样回。
+#[test]
+fn a_foreign_round_stopped_by_mistake_is_answered_in_the_next_one() {
+    let mut stage = Stage::new();
+    let id = stage.foreign(0, OUTSIDE, true);
+    stage.think(200, Thought::Failed { round: OUTSIDE });
+    stage.replies(&["在的。"]);
+    stage.advance(10_000);
+    assert_eq!(stage.opened(), [(1, vec![id])]);
+    assert_eq!(stage.plays(), ["在的。"]);
+    assert_eq!(stage.settled(), [(id, Outcome::Answered)]);
+}
+
+/// 换场景：当场停，什么都不留，也没有安静期；排着的外面开的一轮也一起有结局。
+#[test]
+fn a_scene_change_drops_everything_and_has_no_quiet_time() {
+    let mut stage = Stage::new();
+    stage.replies(&["一二三四。五六七八。"]);
+    let first = stage.say(0, "小满，说点什么");
+    let chat = stage.chat(3_200);
+    let paid = stage.paid(3_300, &["阿花"]);
+    stage.press(3_500, Control::Scene);
+    assert!(stage.calls().contains(&Call::Stop));
+    let mut dropped: Vec<u64> = stage.settled().into_iter().map(|(id, _)| id).collect();
+    dropped.sort_unstable();
+    assert_eq!(dropped, [first, chat, paid]);
+    let new = stage.chat(3_600);
+    assert_eq!(stage.opened().last(), Some(&(2, vec![new])));
+}
+
+/// 有人在界面里按了停止：当「让它停」，带安静期。作废了的轮晚到的不算。
+#[test]
+fn stopping_it_in_the_interface_is_a_stop() {
+    let mut stage = Stage::new();
+    stage.replies(&["一二三四。五六七八。"]);
+    let id = stage.say(0, "小满，说点什么");
+    stage.think(3_500, Thought::Stopped { round: 1 });
+    assert_eq!(stage.settled(), [(id, Outcome::Dropped)]);
+    stage.chat(4_000);
+    stage.advance(30_000);
+    assert_eq!((stage.plays().len(), stage.opened().len()), (1, 1));
+    stage.advance(33_500);
+    assert_eq!(stage.opened().len(), 2);
+    stage.think(34_000, Thought::Stopped { round: 1 });
+    assert_eq!(stage.heart.state(), State::Think);
+}

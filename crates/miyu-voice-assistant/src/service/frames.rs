@@ -112,8 +112,7 @@ impl Gate {
                 }
                 // 窗口开着时说的一句：窗口再留一会儿（认字、交给她这段不关）。
                 Event::Speech(_) => self.awaiting = Some((Instant::now(), AWAIT)),
-                // 对话里有人开口了：再交一次「对它说」开（引擎 15 秒没人说话就自己关掉）。她正在说的时候不交（交了是当场
-                // 截断），由引擎照人声压低、停下、被打断以后接着说。
+                // 对话里有人开口了：再交一次「对它说」开（按一次只算到紧接着的那一句）。她正在说的时候不交，停不停由引擎照人声定。
                 Event::Onset => {
                     if open && !switches.speaking.load(Ordering::SeqCst) {
                         service.address(true);

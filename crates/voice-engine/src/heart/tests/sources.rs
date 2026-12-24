@@ -1,48 +1,33 @@
 //! 施工 LV-72：真实写法的回答（正文，空一行，几行「标题 ( 网址 )」）整段来、逐字来、三个字三个字来，交去合成的只有正文；正
 //! 文第一句开始合成的时刻不变。
 
-use super::stage::{Call, Stage, named_config};
-use crate::{Entry, RoundState, Thought};
+use super::stage::{Call, Stage};
+use crate::{Entry, RoundState};
 
 /// 回答照每次 `size` 个字、隔 10 毫秒一次写出来，写完就结束。交回交去合成的（时刻、字）和记了几条 `Unspeakable`、这一轮怎么
 /// 收尾的。
 fn answer(reply: &str, size: usize) -> (Vec<(u64, String)>, usize, Vec<RoundState>) {
-    let mut stage = Stage::new(named_config());
+    let mut stage = Stage::new();
     stage.say(0, "小满，这个能玩吗");
     let round = stage.round();
     let mut at = 2_000;
-    stage.think(at, Thought::Started { round });
     let chars: Vec<char> = reply.chars().collect();
     for piece in chars.chunks(size) {
         at += 10;
-        let text = piece.iter().collect();
-        stage.think(at, Thought::Text { round, text });
+        let text: String = piece.iter().collect();
+        stage.text(at, round, &text);
     }
-    stage.think(at + 10, Thought::Ended { round });
+    stage.end(at + 10, round);
+    stage.advance(at + 20_000);
     let spoken = stage
         .timed()
         .into_iter()
         .filter_map(|(at, call)| match call {
-            Call::Synthesize { text, .. } => Some((at, text)),
+            Call::Synthesize(text) => Some((at, text)),
             _ => None,
-        })
-        .collect();
-    stage.synth_all(at + 100, 500);
-    stage.advance(at + 20_000);
-    let ended = stage
-        .entries
-        .lock()
-        .unwrap()
-        .iter()
-        .filter_map(|entry| match entry {
-            Entry::Round { round: of, state } if *of == round && *state != RoundState::Started => {
-                Some(*state)
-            }
-            _ => None,
-        })
-        .collect();
+        });
     let skipped = stage.logged(|entry| matches!(entry, Entry::Unspeakable { .. }));
-    (spoken, skipped, ended)
+    (spoken.collect(), skipped, stage.states(round)[1..].to_vec())
 }
 
 const BODY: &str = "能玩，不过要先装补丁。装好以后重启一次就行。";

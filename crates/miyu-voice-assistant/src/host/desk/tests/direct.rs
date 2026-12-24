@@ -1,234 +1,105 @@
-//! 施工 LV-12 乙：主人直接对它说的轮向核心担保 `direct`。三个条件都满足才带：`to` 里每一行都是声音认出来的主人、把握「确定」；
-//! 每一行都判成「对 AI 说」；没有文字参与者的行。每个条件各有一条「差这一个就不带」。只带事实开始的、补上名字的、安静太久
-//! 的轮不带。并进的照同样的条件。
+//! 施工 LV-12 乙、LV-91 第 3 条：主人直接叫 AI 做的轮向核心担保 `direct`：交给它的全是主人说的（声音认出来、把握「确定」，或者主人自己
+//! 打的字），并且叫了名字或者按了键。差一个就不带。只带事实开始的不带。并进的照同样的条件。
 
 use serde_json::{Value, json};
-use voice_engine::{Line, Thought};
-use voice_floor::{Reason, To};
+use voice_engine::Line;
 use voice_hear::Confidence;
 
-use super::{calls, desk, line, rig, start};
-use crate::host::desk::Work;
+use super::{begin, desk, hear, line, params, rig, started, text};
+use crate::host::desk::{SPOKEN, Work};
+use crate::host::words::since::Kind;
 
-/// 记下这几行（主人是「阿青」），开始一轮回它们，交回 `session.respond` 的参数。
-fn respond(lines: &[Line], texts: &[&str], reason: Reason) -> Value {
-    respond_as(&["阿青"], lines, texts, reason)
-}
-
-/// 同 [`respond`]，标着主人的是 `owners`（施工 LV-33）。
-fn respond_as(owners: &[&str], lines: &[Line], texts: &[&str], reason: Reason) -> Value {
+/// 记下这几行，`owners` 标着主人，开一轮回它们，交回 `session.respond` 的参数。
+fn respond(owners: &[&str], lines: &[Line]) -> Value {
     let (core, client, _) = rig();
     let (mut desk, shared, _) = desk(&client);
     *shared.owners.lock().unwrap() = owners.iter().map(ToString::to_string).collect();
     desk.handle(Work::Open);
     let mut ids = Vec::new();
-    for (n, line) in lines.iter().enumerate() {
-        let id = format!("L{n}");
-        desk.handle(Work::Record {
-            id: id.clone(),
-            line: line.clone(),
-        });
-        ids.push(id);
+    for (n, line) in (1..).zip(lines) {
+        hear(&mut desk, n, line.clone());
+        ids.push(SPOKEN + n);
     }
-    for (n, id) in texts.iter().enumerate() {
-        desk.handle(Work::Text {
-            id: (*id).to_string(),
-            seq: 40 + u64::try_from(n).unwrap(),
-            from: "样本观众".to_string(),
-            words: vec!["样本观众".to_string()],
-            owner: false,
-        });
-        ids.push((*id).to_string());
+    begin(&mut desk, 1, &ids);
+    params(&core, "session.respond").pop().unwrap()
+}
+
+/// 叫了名字的一句。
+fn called(speaker: &str) -> Line {
+    Line {
+        named: true,
+        ..line(speaker, "小满，看一下")
     }
-    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-    desk.handle(Work::Start(start(1, reason, &ids)));
-    calls(&core)
-        .into_iter()
-        .rev()
-        .find(|(method, _)| method == "session.respond")
-        .map_or(Value::Null, |(_, params)| params)
-}
-
-fn owner(text: &str) -> Line {
-    line("阿青", text)
 }
 
 #[test]
-fn the_owner_speaking_to_it_with_certainty_is_direct() {
-    let params = respond(
-        &[owner("小满，在吗"), owner("看一下")],
-        &[],
-        Reason::Addressed,
-    );
-    assert_eq!(params["direct"], true, "{params}");
+fn an_owner_calling_it_is_direct() {
+    let pressed = Line {
+        pressed: true,
+        ..line("阿青", "看一下")
+    };
+    for lines in [
+        vec![called("阿青"), line("阿青", "就这个")],
+        vec![pressed],
+        // 施工 LV-33：几个主人的放在一起也算。
+        vec![called("小林"), line("阿青", "我也问")],
+    ] {
+        let params = respond(&["阿青", "小林"], &lines);
+        assert_eq!(params["direct"], true, "{params}");
+    }
 }
 
-/// 施工 LV-33：标着主人的任何一个人确定认出、对 AI 说的都算；几个主人的行放在一起也算。
+/// 主播对旁边的人说「把那个文件删了」，不能带着权限去做。
 #[test]
-fn every_owner_speaking_to_it_is_direct() {
-    let owners = ["阿青", "小林"];
-    let both = respond_as(
-        &owners,
-        &[owner("小满，在吗"), line("小林", "我也问")],
-        &[],
-        Reason::Addressed,
-    );
-    assert_eq!(both["direct"], true, "{both}");
-    let second = respond_as(&owners, &[line("小林", "看一下")], &[], Reason::Addressed);
-    assert_eq!(second["direct"], true, "{second}");
-}
-
-/// 施工 LV-33：一个主人都没有时谁说的都不算。
-#[test]
-fn nobody_is_direct_without_an_owner() {
-    let params = respond_as(&[], &[owner("小满，在吗")], &[], Reason::Addressed);
-    assert_eq!(params.get("direct"), None, "{params}");
-}
-
-#[test]
-fn someone_else_is_not_direct() {
-    let params = respond(
-        &[owner("小满，在吗"), line("#2", "我也问")],
-        &[],
-        Reason::Addressed,
-    );
-    assert_eq!(params.get("direct"), None, "{params}");
-}
-
-#[test]
-fn a_likely_owner_is_not_direct() {
+fn one_condition_short_is_not_direct() {
     let likely = Line {
         confidence: Confidence::Likely,
-        ..owner("小满，在吗")
+        ..called("阿青")
     };
-    assert_eq!(
-        respond(&[likely], &[], Reason::Addressed).get("direct"),
-        None
-    );
-}
-
-#[test]
-fn a_line_not_said_to_the_ai_is_not_direct() {
-    for to in [To::Unsure, To::Other] {
-        let unsure = Line {
-            to: to.clone(),
-            ..owner("这个怎么弄")
-        };
-        let params = respond(&[owner("小满，在吗"), unsure], &[], Reason::Addressed);
-        assert_eq!(params.get("direct"), None, "{to:?}: {params}");
+    for (owners, lines) in [
+        (vec!["阿青"], vec![line("阿青", "把那个文件删了")]),
+        (vec!["阿青"], vec![called("阿青"), line("#2", "我也问")]),
+        (vec!["阿青"], vec![likely]),
+        (vec![], vec![called("阿青")]),
+    ] {
+        let params = respond(&owners, &lines);
+        assert_eq!(params.get("direct"), None, "{params}");
     }
 }
 
+/// 弹幕放在一起就不担保；当过触发、只带事实开始的也不带。
 #[test]
-fn a_text_line_is_not_direct() {
-    let params = respond(&[owner("小满，在吗")], &["T40"], Reason::Addressed);
-    assert_eq!(params["to"].as_array().map(Vec::len), Some(2), "{params}");
-    assert_eq!(params.get("direct"), None, "{params}");
-}
-
-/// 只带事实开始的（安静太久）、补上名字的轮不带。
-#[test]
-fn rounds_started_from_a_fact_are_not_direct() {
-    let silence = respond(&[], &[], Reason::Silence);
-    assert!(silence.get("facts").is_some(), "{silence}");
-    assert_eq!(silence.get("direct"), None);
-    let thanks = respond(&[], &["T40"], Reason::Thanks);
-    assert!(thanks.get("facts").is_some(), "{thanks}");
-    assert_eq!(thanks.get("direct"), None);
+fn a_chat_or_a_bare_note_is_not_direct() {
+    let (core, client, _) = rig();
+    let (mut desk, _, _) = desk(&client);
+    desk.handle(Work::Open);
+    hear(&mut desk, 1, called("阿青"));
+    text(&mut desk, 40, Kind::Chat, false);
+    begin(&mut desk, 1, &[SPOKEN + 1, 40]);
+    super::push(&mut desk, "s1", started(99, &[10, 40]));
+    super::push(&mut desk, "s1", super::ended(99, "completed"));
+    begin(&mut desk, 2, &[SPOKEN + 1]);
+    let responds = params(&core, "session.respond");
+    assert_eq!(responds[0]["to"], json!([10, 40]));
+    assert_eq!(responds[0].get("direct"), None);
+    assert!(responds[1].get("facts").is_some());
+    assert_eq!(responds[1].get("direct"), None);
 }
 
 /// 并进正在跑的一轮：照同样的条件。
 #[test]
-fn a_merge_follows_the_same_rule() {
+fn a_join_follows_the_same_rule() {
     let (core, client, _) = rig();
     let (mut desk, _, _) = desk(&client);
     desk.handle(Work::Open);
-    for (id, line) in [
-        ("L1", owner("小满，在吗")),
-        ("L2", owner("再看一下")),
-        ("L3", line("#2", "我也问")),
-    ] {
-        desk.handle(Work::Record {
-            id: id.to_string(),
-            line,
-        });
+    for (n, line) in (1..).zip([line("#2", "问一下"), called("阿青"), called("#2")]) {
+        hear(&mut desk, n, line);
     }
-    desk.handle(Work::Start(start(1, Reason::Addressed, &["L1"])));
-    desk.handle(Work::Merge {
-        round: 1,
-        lines: vec!["L2".to_string()],
-        quiet: false,
-    });
-    desk.handle(Work::Merge {
-        round: 1,
-        lines: vec!["L3".to_string()],
-        quiet: false,
-    });
-    let directs: Vec<Option<Value>> = calls(&core)
-        .into_iter()
-        .filter(|(method, _)| method == "session.respond")
-        .map(|(_, params)| params.get("direct").cloned())
-        .collect();
-    assert_eq!(directs, [Some(json!(true)), Some(json!(true)), None]);
-}
-
-/// 施工 LV-19：带 `direct` 的开始、并进先告诉引擎（`Thought::Direct`），引擎就不收住这一轮；不带的不告诉。施工 LV-60：第二轮
-/// 等第一轮在主线上的那一轮结束才开（第一轮还在写字，不打断），开的时候才告诉引擎。
-#[test]
-fn a_direct_respond_tells_the_engine() {
-    let (_core, client, _) = rig();
-    let (mut desk, shared, thoughts) = desk(&client);
-    desk.handle(Work::Open);
-    for (id, line) in [("L1", line("#2", "我问一下")), ("L2", owner("小满，在吗"))] {
-        desk.handle(Work::Record {
-            id: id.to_string(),
-            line,
-        });
+    begin(&mut desk, 1, &[SPOKEN + 1]);
+    for id in [SPOKEN + 2, SPOKEN + 3] {
+        desk.handle(Work::Join { round: 1, id });
     }
-    desk.handle(Work::Start(start(1, Reason::Addressed, &["L1"])));
-    assert!(thoughts.lock().unwrap().is_empty());
-    desk.handle(Work::Merge {
-        round: 1,
-        lines: vec!["L2".to_string()],
-        quiet: false,
-    });
-    desk.handle(Work::Start(start(2, Reason::Addressed, &["L2"])));
-    let how = voice_floor::Took::In;
-    assert_eq!(
-        *thoughts.lock().unwrap(),
-        [
-            Thought::Took { round: 1, how },
-            Thought::Direct { round: 1 }
-        ]
-    );
-    super::push(
-        &mut desk,
-        &shared,
-        "s1",
-        json!({"kind": "turn.started", "seq": 50, "turn": 50, "body": {"triggers": [10]}}),
-    );
-    super::push(
-        &mut desk,
-        &shared,
-        "s1",
-        json!({"kind": "turn.ended", "seq": 60, "turn": 50, "body": {"reason": "completed"}}),
-    );
-    // 正要并进去的 L2 没赶上那一轮：核心为它另开一轮，那一轮也结束了主线才空（施工 LV-83）。
-    for event in [
-        json!({"kind": "turn.started", "seq": 61, "turn": 61, "body": {"triggers": [11]}}),
-        json!({"kind": "turn.ended", "seq": 70, "turn": 61, "body": {"reason": "completed"}}),
-    ] {
-        super::push(&mut desk, &shared, "s1", event);
-    }
-    let directs: Vec<Thought> = thoughts
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|thought| matches!(thought, Thought::Direct { .. }))
-        .cloned()
-        .collect();
-    assert_eq!(
-        directs,
-        [Thought::Direct { round: 1 }, Thought::Direct { round: 2 }]
-    );
+    let directs = params(&core, "session.respond");
+    let directs: Vec<bool> = directs.iter().map(|one| one["direct"] == true).collect();
+    assert_eq!(directs, [false, true, false]);
 }

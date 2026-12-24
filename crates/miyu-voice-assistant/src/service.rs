@@ -26,7 +26,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use miyu_ext::{Core, Method, MethodError};
 use serde_json::{Map, Value, json};
 use voice_common::{audio, blobs, speaker::Speaker};
-use voice_engine::Control;
 
 use crate::capture::Switches;
 use crate::choice::Choice;
@@ -362,7 +361,7 @@ impl Service {
         }
     }
 
-    /// 照现在的听法交引擎「自己开口」的开关、交核心语音场所的插件（变了才交）。
+    /// 照现在的听法交核心语音场所的插件（变了才交）。
     pub(crate) fn apply_listening(&self) {
         let always = self.always();
         let mut applied = self
@@ -372,7 +371,6 @@ impl Service {
         if *applied == Some(always) || !self.host.running() {
             return;
         }
-        let _ = self.host.control(Control::Proactive(always));
         let listening = self.settings().listening;
         if let Some(core) = self.core.get() {
             let _ = core.call(

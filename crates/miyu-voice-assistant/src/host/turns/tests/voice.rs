@@ -2,7 +2,6 @@
 //! 字在 `message.assistant` 的 `tool_call` 块的 `args`（JSON 字符串）里，语音在 `tool.result` 的 `sent` 里。
 
 use serde_json::{Value, json};
-use voice_engine::Thought;
 
 use super::{S, ev, feed, following, started};
 use crate::host::turns::Sent;
@@ -32,11 +31,11 @@ fn voice() -> Value {
     json!([{"blob": BLOB, "duration_ms": 1800, "media_type": "audio/wav", "name": "say-360da68b1627.wav", "voice": true}])
 }
 
-/// 跟着的一轮里，语音连同那次调用的 `text` 记下来；结果照旧交「工具回来了」；取走一次就没有了。
+/// 跟着的一轮里，语音连同那次调用的 `text` 记下来；取走一次就没有了。
 #[test]
 fn a_voice_in_a_followed_round_is_kept_with_its_text() {
     let mut turns = following();
-    turns.expect(1, vec![2], true);
+    turns.adopt(3, 1);
     let thoughts = feed(
         &mut turns,
         &[
@@ -45,13 +44,7 @@ fn a_voice_in_a_followed_round_is_kept_with_its_text() {
             result(3, "c1", &voice()),
         ],
     );
-    assert_eq!(
-        thoughts,
-        [
-            Thought::Started { round: 1 },
-            Thought::ToolReturned { round: 1 }
-        ]
-    );
+    assert!(thoughts.is_empty());
     assert_eq!(
         turns.take_voices(),
         [Sent {
@@ -67,7 +60,7 @@ fn a_voice_in_a_followed_round_is_kept_with_its_text() {
 #[test]
 fn a_voice_without_its_arguments_has_no_text() {
     let mut turns = following();
-    turns.expect(1, vec![2], true);
+    turns.adopt(3, 1);
     feed(
         &mut turns,
         &[
@@ -89,7 +82,7 @@ fn a_voice_without_its_arguments_has_no_text() {
 #[test]
 fn voices_outside_the_followed_round_are_ignored() {
     let mut turns = following();
-    turns.expect(1, vec![2], true);
+    turns.adopt(3, 1);
     feed(
         &mut turns,
         &[started(3, json!({"trigger": 2, "triggers": [2]}))],

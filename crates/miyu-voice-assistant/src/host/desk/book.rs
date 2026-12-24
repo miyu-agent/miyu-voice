@@ -1,45 +1,64 @@
-//! 行号的表（从 `desk.rs` 拆出来，施工 LV-79）：听到的话记进会话、拿到序号，文字参与者的行带着序号来；行号换成序号、说话
-//! 人、词。
+//! 还没有结局的每一条内容（从 `desk.rs` 拆出来，施工 LV-79）：听到的话记进会话、拿到序号，文字参与者的带着序号来；引擎照编号说开
+//! 哪几条、并哪一条，这里换成序号和「当前情况」那一句。
 
 use serde_json::json;
-use voice_engine::{LINES_MAX, Line};
-use voice_floor::To;
+use voice_engine::{Heard, Line};
 use voice_hear::Confidence;
 
-use super::{Desk, Hitch, gone, lock};
+use super::{Desk, Hitch, Unanswered, gone, lock};
+use crate::host::round::{Open, Tell};
+use crate::host::words;
+use crate::host::words::since::{Item, Kind, since};
 
-/// 记进会话的一行：行号、序号、说话人的写法、付费的词。
+/// 文字参与者的一条（`conversation.write`）。
+#[derive(Debug, Clone)]
+pub struct Text {
+    /// 记在哪个会话里。
+    pub session: String,
+    /// 它的序号，也是交给引擎的编号。
+    pub seq: u64,
+    /// 是什么、叫没叫名字。
+    pub item: Item,
+    /// 主人自己打的（`external` 是场景的 `owner`，施工 LV-79）。
+    pub owner: bool,
+}
+
+/// 记进会话的一条。
 #[derive(Debug, Clone)]
 pub(super) struct Booked {
-    pub(super) id: String,
     pub(super) seq: u64,
-    pub(super) name: String,
-    pub(super) words: Vec<String>,
-    /// 算不算对 AI 说的、因为什么（施工 LV-84）。
-    pub(super) toward: Toward,
-    /// 声音认出来的主人、把握「确定」、判断是「对 AI 说」（施工 LV-12：回它的轮可以担保 `direct`）。
-    pub(super) direct: bool,
+    item: Item,
     /// 主人说的：声音认出来的主人、把握「确定」，或者主人自己打的字（施工 LV-79：回的全是它的轮，要画面时才担保）。
     pub(super) owner: bool,
 }
 
-/// 一行算不算对 AI 说的、因为什么（施工 LV-84）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Toward {
-    /// 不算（文字参与者的也是这一种）。
-    No,
-    /// 只因为 AI 刚说完他就说了话。
-    After,
-    /// 叫了它的名字，或者按着「对它说」。
-    Called,
+impl Booked {
+    /// 开了外面那一轮的一条。
+    pub(super) fn outside(seq: u64, kind: Kind) -> Booked {
+        let item = Item {
+            kind,
+            msg: String::new(),
+            named: false,
+            pressed: false,
+        };
+        Booked {
+            seq,
+            item,
+            owner: kind == Kind::Typed,
+        }
+    }
+
+    /// 叫了它的名字，或者按了「对它说」。
+    fn called(&self) -> bool {
+        self.item.named || self.item.pressed
+    }
 }
 
 impl Desk {
     /// 平台上的身份：主人是这个场所里主人的身份，别人是 `<前缀>:<写法>`。
     fn identity(&self, speaker: &str) -> String {
         // 主人私聊（施工 LV-55）：只有主人一个对方，谁说的都照主人记。
-        let private = self.shared.home.private && self.place.venue == self.shared.home.venue;
-        if private || self.is_owner(speaker) {
+        if self.shared.private() || self.is_owner(speaker) {
             self.place.owner.clone()
         } else {
             format!("{}:{speaker}", self.place.prefix)
@@ -47,7 +66,7 @@ impl Desk {
     }
 
     /// 记成旁听；会话没了的重开一次、重发一次（场景里的会话没了：回到自己的会话，这一句不重发）。
-    pub(super) fn record(&mut self, id: String, line: &Line) {
+    pub(super) fn record(&mut self, id: u64, line: &Line) {
         self.sent += 1;
         let external = self.identity(&line.speaker);
         let name = written(line);
@@ -87,52 +106,96 @@ impl Desk {
             return;
         };
         let owner = self.is_owner(&line.speaker) && line.confidence == Confidence::Sure;
-        self.book(Booked {
-            id,
-            seq,
-            name,
-            words: Vec::new(),
-            toward: match line.to {
-                To::Ai if line.reply => Toward::After,
-                To::Ai => Toward::Called,
-                _ => Toward::No,
-            },
-            direct: owner && line.to == To::Ai,
-            owner,
-        });
-    }
-
-    /// 行号和序号对上。
-    pub(super) fn book(&mut self, booked: Booked) {
-        self.lines.push_back(booked);
-        while self.lines.len() > LINES_MAX {
-            self.lines.pop_front();
-        }
-    }
-
-    /// 这几行只是接着 AI 说的（施工 LV-84）：有接它的话的，没有一行叫了它。
-    pub(super) fn only_replies(&self, ids: &[String]) -> bool {
-        let any = |toward| {
-            self.lines
-                .iter()
-                .any(|line| line.toward == toward && ids.contains(&line.id))
+        let item = Item {
+            kind: Kind::Spoken,
+            msg,
+            named: line.named,
+            pressed: line.pressed,
         };
-        any(Toward::After) && !any(Toward::Called)
+        self.lines.insert(id, Booked { seq, item, owner });
     }
 
-    /// 行号换成序号（没记上的跳过），连同最后一行的说话人、这几行付费的词。
-    pub(super) fn seqs(&self, ids: &[String]) -> (Vec<u64>, Option<String>, Vec<String>) {
-        let mut seqs = Vec::new();
-        let mut speaker = None;
-        let mut words = Vec::new();
-        for id in ids {
-            if let Some(booked) = self.lines.iter().find(|booked| booked.id == *id) {
-                seqs.push(booked.seq);
-                speaker = Some(booked.name.clone());
-                words.extend(booked.words.iter().cloned());
-            }
+    /// 文字参与者来了一条；换了会话以后才轮到的不要。
+    pub(super) fn text(&mut self, text: Text) {
+        let Text {
+            session,
+            seq,
+            item,
+            owner,
+        } = text;
+        if lock(&self.shared.session).as_deref() == Some(session.as_str()) {
+            self.lines.insert(seq, Booked { seq, item, owner });
         }
-        (seqs, speaker, words)
+    }
+
+    /// 引擎开了一轮：`items` 一起交给它，`names` 是要补的名字。没记进会话的几条不算；一条都没有的开不了。
+    pub(super) fn begin(&mut self, round: u64, items: &[u64], names: &[String]) {
+        let lines: Vec<&Booked> = items.iter().filter_map(|id| self.lines.get(id)).collect();
+        let items: Vec<Item> = lines.iter().map(|line| line.item.clone()).collect();
+        // 唤醒词对话里没有 `stay_silent`，也不写「当前情况」。
+        let talk = self.shared.talk();
+        let Some(note) = since(&items, if talk { &[] } else { names }, !talk) else {
+            self.journal.note("lines_gone", json!({"round": round}));
+            return self.tell(round, Tell::Failed);
+        };
+        let open = Open {
+            round,
+            note,
+            tail: !talk,
+            direct: self.direct(&lines),
+            lines: lines.iter().map(|line| line.seq).collect(),
+        };
+        self.feed(|rounds| rounds.open(open));
+    }
+
+    /// 把一句话并进一轮。没记进会话的并不了：引擎就当那一轮结束了，所以真的停下它。
+    pub(super) fn join(&mut self, round: u64, id: u64) {
+        if let Some(line) = self.lines.get(&id) {
+            let (seq, direct) = (line.seq, self.direct(&[line]));
+            return self.feed(|rounds| rounds.join(round, id, seq, direct));
+        }
+        self.tell(round, Tell::Joined { id, joined: false });
+        self.feed(|rounds| rounds.interrupt(round));
+    }
+
+    /// 能不能向核心担保这几条是主人直接叫 AI 做的（`session.respond` 的 `direct`，施工 LV-12）：全是主人说的，并且叫了名字或者按了键；
+    /// 唤醒词对话里都是对它说的。
+    fn direct(&self, lines: &[&Booked]) -> bool {
+        lines.iter().all(|line| line.owner)
+            && (self.shared.talk() || lines.iter().any(|line| line.called()))
+    }
+
+    /// 没念完的：攒着，开下一轮以前记（施工 LV-76：由它听过以后自己决定接着说什么）。
+    pub(super) fn cut(&mut self, heard: Option<&Heard>, unsaid: &[String]) {
+        self.facts.extend(heard.map(words::interrupted));
+        if !unsaid.is_empty() {
+            self.facts.push(words::unsaid(unsaid));
+        }
+    }
+
+    /// 一条有结局了：没有回的文字推字幕事件 `dropped`。
+    pub(super) fn settle(&mut self, id: u64, lost: Option<Unanswered>) {
+        let Some(line) = self.lines.remove(&id) else {
+            return;
+        };
+        let paid = line.item.kind == Kind::Paid;
+        if let Some(lost) = lost.filter(|_| id < super::SPOKEN) {
+            let why = match lost {
+                Unanswered::Silent => "silent",
+                Unanswered::Stopped => "stopped",
+                Unanswered::Switched => "switched",
+                Unanswered::Late if paid => "failed",
+                Unanswered::Late => "late",
+            };
+            self.shared
+                .notify(json!({"kind": "dropped", "seq": line.seq, "why": why}));
+        }
+    }
+
+    /// 几条文字还没有结局、有没有一轮在写：`conversation.status` 报。
+    pub(super) fn count(&self) {
+        let texts = self.lines.range(..super::SPOKEN).count();
+        *lock(&self.shared.load) = (texts, usize::from(self.rounds.busy()));
     }
 }
 

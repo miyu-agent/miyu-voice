@@ -1,350 +1,254 @@
-//! 听这一头：一句完整的来回；认字的先后乱了交给场控的先后不乱；认字说不清楚；名字；说话人的写法和把握；开关和让它停。
+//! 听这一头：一次完整的来回；认字的先后乱了交出去的先后不乱；认不清楚；名字、主人、按键；一段人声怎么算完。
 
-use voice_floor::{Mode, Reason, To};
 use voice_hear::{Confidence, Who};
+use voice_turn::State;
 
-use super::stage::{Call, Stage, named_config};
-use crate::{Control, EngineConfig, Entry, Line, Msg, Thought};
+use super::stage::{Call, KNOWN, Stage, named_config, plain};
+use crate::{Control, EngineConfig, Entry, Line, Msg, Piece, Transcript, UNKNOWN};
 
-fn ajing() -> Who {
-    Who::Named("阿青".to_string())
+fn lines(stage: &Stage) -> Vec<Line> {
+    stage.pick(|call| match call {
+        Call::Record(line) => Some(line),
+        _ => None,
+    })
 }
 
-/// 施工单第四节第 2 条第 1 项：片段 → 认字 → 记台本 → 对 AI 说的 → 开始一轮 → 来了两句的字 → 合成 → 按间隔播 → 播完。
+fn last(stage: &Stage) -> Line {
+    lines(stage).pop().expect("记过一行")
+}
+
+/// 交一个片段，认字的结果自己交。
+fn piece(stage: &mut Stage, at: u64, speaker: Option<Who>, confidence: Confidence) -> u64 {
+    let piece = Piece {
+        start: at - 1_000,
+        end: at,
+        audio: vec![0.1; 16],
+        speaker,
+        confidence,
+    };
+    stage.at(at, Msg::Piece(piece));
+    *stage.recognizing.last().expect("交去认了")
+}
+
+fn heard(stage: &mut Stage, at: u64, piece: u64, text: &str, clear: bool) {
+    let text = text.to_string();
+    let result = Ok(Transcript { text, clear });
+    stage.at(at, Msg::Transcribed { piece, result });
+}
+
 #[test]
 fn one_full_exchange_calls_everything_in_order() {
-    let mut stage = Stage::new(named_config());
-    stage.at(0, Msg::Onset { at: 0 });
-    stage.at(1_500, Msg::Quiet { at: 1_500 });
-    let piece = stage.piece(1_510, (0, 1_500), Some(ajing()), Confidence::Sure);
-    stage.heard(1_700, piece, "小满，今天天气怎么样？", true);
-    let round = stage.round();
-    stage.think(1_750, Thought::Started { round });
-    stage.think(
-        1_800,
-        Thought::Text {
-            round,
-            text: "今天晴天。适合".to_string(),
-        },
-    );
-    stage.think(
-        1_850,
-        Thought::Text {
-            round,
-            text: "出门！".to_string(),
-        },
-    );
-    stage.think(1_860, Thought::Ended { round });
-    stage.synth(1_900, Ok(1_000));
-    stage.synth(1_950, Ok(800));
+    let mut stage = Stage::new();
+    stage.replies(&["今天晴天。适合出门！"]);
+    let id = stage.say(0, "小满，今天天气怎么样？");
     stage.advance(10_000);
-
-    let expected = vec![
-        Call::Recognize(1),
-        Call::Record(Line {
-            speaker: "阿青".to_string(),
-            start: 0,
-            end: 1_500,
-            text: "小满，今天天气怎么样？".to_string(),
-            to: To::Ai,
-            reply: false,
-            confidence: Confidence::Sure,
-        }),
-        Call::Start {
-            round: 1,
-            reason: Reason::Addressed,
-            lines: vec!["L1".to_string()],
-            mode: Mode::Active,
-        },
-        Call::Synthesize {
-            round: 1,
-            id: 1,
-            text: "今天晴天。".to_string(),
-        },
-        Call::Synthesize {
-            round: 1,
-            id: 2,
-            text: "适合出门！".to_string(),
-        },
-        Call::Play(1),
-        Call::Play(2),
-    ];
-    assert_eq!(stage.calls(), expected);
-    let timed = stage.timed();
-    assert_eq!(timed[1].0, 1_700, "记台本在认完的那一刻");
-    assert_eq!(timed[2].0, 1_700, "开始一轮紧跟着判断");
-    let plays = stage.plays();
-    // 回应说话的人：人声结束（1500）后 200～600 毫秒；第一句 1900 才合成好，所以不早于 1900。
-    assert!((1_900..=2_100).contains(&plays[0].0), "{plays:?}");
-    // 同一轮句和句之间：0 间隔，第一句播完（1000 毫秒）立刻播第二句。
-    assert_eq!(plays[1].0, plays[0].0 + 1_000);
-    assert_eq!(stage.heart.held().floor.queued, 0);
-    assert_eq!(stage.heart.state(), voice_floor::State::Quiet);
-}
-
-/// 第四节第 2 条：后面的片段先认完，交给头脑（和场控）的先后仍然是片段的先后。
-#[test]
-fn transcripts_that_come_back_out_of_order_reach_the_floor_in_piece_order() {
-    let mut stage = Stage::new(EngineConfig::default());
-    let one = stage.piece(1_000, (0, 1_000), Some(ajing()), Confidence::Sure);
-    let two = stage.piece(2_000, (1_200, 2_000), Some(Who::Auto(2)), Confidence::Sure);
-    let three = stage.piece(3_000, (2_200, 3_000), Some(ajing()), Confidence::Sure);
-    stage.heard(3_100, three, "第三段", true);
-    stage.heard(3_200, two, "第二段", true);
-    let records = |stage: &Stage| {
-        stage
-            .calls()
-            .into_iter()
-            .filter_map(|call| match call {
-                Call::Record(line) => Some(line.text),
-                _ => None,
-            })
-            .collect::<Vec<String>>()
+    let line = Line {
+        speaker: "阿青".to_string(),
+        start: 0,
+        end: 1_000,
+        text: "小满，今天天气怎么样？".to_string(),
+        owner: true,
+        named: true,
+        pressed: false,
+        confidence: Confidence::Sure,
     };
-    assert!(records(&stage).is_empty(), "第一段还没认完，后面的不许先交");
-    stage.heard(3_300, one, "第一段", true);
-    assert_eq!(records(&stage), ["第一段", "第二段", "第三段"]);
-    // 三段都在第一段认完的那一刻交出去，场控也照这个先后收到（判断的记录照先后）。
-    let judged: Vec<String> = stage
-        .entries
-        .lock()
-        .unwrap()
-        .iter()
-        .filter_map(|entry| match entry {
-            Entry::Judged { line, .. } => Some(line.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(judged, ["L1", "L2", "L3"]);
-    // 同一段认完两次：第二次是过期的。
-    stage.heard(3_400, two, "又一次", true);
-    assert_eq!(records(&stage).len(), 3);
+    let expected = [
+        (1_600, Call::Recognize(1)),
+        (1_900, Call::Record(line)),
+        (
+            1_900,
+            Call::Open {
+                round: 1,
+                items: vec![id],
+                owner: true,
+                names: vec![],
+            },
+        ),
+        (2_900, Call::Synthesize("今天晴天。".to_string())),
+        (2_950, Call::Synthesize("适合出门！".to_string())),
+        (3_000, Call::Play("今天晴天。".to_string())),
+        (4_000, Call::Play("适合出门！".to_string())),
+        (5_000, Call::Settle(id, voice_turn::Outcome::Answered)),
+    ];
+    assert_eq!(stage.timed(), expected);
+    assert_eq!(stage.heart.state(), State::Listen);
+    assert_eq!(stage.heart.deadline(), None);
 }
 
-/// 第四节第 2 条：认字说不清楚（或者没有字）：不记台本、不开始一轮，只记一笔。
+#[test]
+fn transcripts_that_come_back_out_of_order_are_told_in_piece_order() {
+    let mut stage = Stage::new();
+    stage.auto_ear = false;
+    let ids =
+        [1_000, 2_000, 3_000].map(|at| piece(&mut stage, at, Some(Who::Auto(1)), Confidence::Sure));
+    heard(&mut stage, 3_100, ids[2], "第三段", true);
+    heard(&mut stage, 3_200, ids[1], "第二段", true);
+    assert!(lines(&stage).is_empty(), "第一段还没认完");
+    heard(&mut stage, 3_300, ids[0], "第一段", true);
+    let texts = |stage: &Stage| -> Vec<String> {
+        let lines = lines(stage).into_iter();
+        lines.map(|line| line.text).collect()
+    };
+    assert_eq!(texts(&stage), ["第一段", "第二段", "第三段"]);
+    heard(&mut stage, 3_400, ids[1], "又一次", true);
+    assert_eq!(texts(&stage).len(), 3, "认过的不再认");
+}
+
+/// 认不清楚、没有字、认不了：不记台本、不开轮，也不会一直等着。
 #[test]
 fn an_unclear_transcript_is_not_recorded_and_starts_nothing() {
-    let mut stage = Stage::new(named_config());
-    let piece = stage.piece(1_000, (0, 1_000), Some(ajing()), Confidence::Sure);
-    stage.heard(1_100, piece, "小满，你好", false);
-    let empty = stage.piece(2_000, (1_200, 2_000), Some(ajing()), Confidence::Sure);
-    stage.heard(2_100, empty, "  ", true);
-    stage.advance(10_000);
-    assert!(
-        stage
-            .calls()
-            .iter()
-            .all(|call| matches!(call, Call::Recognize(_))),
-        "{:?}",
-        stage.calls()
-    );
+    let mut stage = Stage::new();
+    stage.auto_ear = false;
+    stage.voice(0, 1_000, &[("阿青", ""), ("阿青", ""), ("阿青", "")]);
+    stage.advance(1_600);
+    heard(&mut stage, 1_700, 1, "小满，你好", false);
+    heard(&mut stage, 1_710, 2, "  ", true);
+    let result = Err("坏了".to_string());
+    stage.at(1_720, Msg::Transcribed { piece: 3, result });
     assert_eq!(stage.logged(|e| matches!(e, Entry::Unclear { .. })), 2);
+    assert_eq!(stage.logged(|e| matches!(e, Entry::Unheard { .. })), 1);
+    let chat = stage.chat(1_800);
+    assert_eq!(stage.opened(), [(1, vec![chat])], "马上就能开");
+    assert!(lines(&stage).is_empty());
 }
 
-/// 第四节第 2 条：配置里有名字、文字里叫到了，判断是「对 AI」；配置里没有名字，同一句话是「不确定」。
+/// 名字按读音比：识别写成了别的字也认得。
 #[test]
-fn a_name_from_the_config_makes_it_for_the_ai() {
-    let to = |config: EngineConfig| {
-        let mut stage = Stage::new(config);
-        stage.say(0, "小满你说呢");
-        let calls = stage.calls();
-        let to = calls.iter().find_map(|call| match call {
-            Call::Record(line) => Some(line.to.clone()),
-            _ => None,
-        });
-        let started = calls.iter().any(|call| matches!(call, Call::Start { .. }));
-        (to, started)
+fn the_name_is_matched_by_sound() {
+    let named = |names: &[&str], text: &str| {
+        let config = EngineConfig {
+            names: names.iter().map(ToString::to_string).collect(),
+            ..EngineConfig::default()
+        };
+        let mut stage = Stage::with(config, plain());
+        stage.say(0, text);
+        last(&stage).named
     };
-    assert_eq!(to(named_config()), (Some(To::Ai), true));
-    assert_eq!(to(EngineConfig::default()), (Some(To::Unsure), false));
-    // 名字是同音的别的字也算叫到了（按读音比）。
-    let homophone = EngineConfig {
-        names: vec!["晓曼".to_string()],
-        ..EngineConfig::default()
-    };
-    assert_eq!(to(homophone), (Some(To::Ai), true));
+    assert!(named(&["小满"], "小满你说呢"));
+    assert!(named(&["小满"], "晓曼你说呢"));
+    assert!(!named(&["小满"], "你说呢"));
+    assert!(!named(&[], "小满你说呢"));
 }
 
-/// 第四节第 2 条第 4 项：说话人的写法；只有「确定」算把握够（AI 刚对阿青说完，阿青接话：确定的算对 AI，可能的不算）。
 #[test]
 fn speakers_are_written_by_name_number_or_the_unknown_mark() {
-    let mut stage = Stage::new(EngineConfig::default());
-    let a = stage.piece(1_000, (0, 1_000), Some(ajing()), Confidence::Sure);
-    let b = stage.piece(
-        2_000,
-        (1_100, 2_000),
-        Some(Who::Auto(3)),
-        Confidence::Likely,
-    );
-    let c = stage.piece(3_000, (2_100, 3_000), None, Confidence::Unsure);
-    for (piece, at) in [(a, 3_100), (b, 3_200), (c, 3_300)] {
-        stage.heard(at, piece, "随便说说", true);
+    let mut stage = Stage::new();
+    stage.auto_ear = false;
+    let who = [
+        (Some(Who::Named("阿青".to_string())), Confidence::Sure),
+        (Some(Who::Auto(3)), Confidence::Likely),
+        (None, Confidence::Unsure),
+    ];
+    for ((speaker, confidence), at) in who.into_iter().zip([1_000, 3_000, 5_000]) {
+        let id = piece(&mut stage, at, speaker, confidence);
+        heard(&mut stage, at + 100, id, "随便说说", true);
     }
-    let speakers: Vec<String> = stage
-        .calls()
+    let written: Vec<(String, Confidence)> = lines(&stage)
         .into_iter()
-        .filter_map(|call| match call {
-            Call::Record(line) => Some(line.speaker),
-            _ => None,
-        })
+        .map(|line| (line.speaker, line.confidence))
         .collect();
-    assert_eq!(speakers, ["阿青", "#3", crate::UNKNOWN]);
-
-    let reply_to_followup = |confidence: Confidence| {
-        let mut stage = Stage::new(named_config());
-        stage.say(0, "小满，讲个笑话");
-        let round = stage.round();
-        let text = "从前有座山。".to_string();
-        stage.think(1_200, Thought::Text { round, text });
-        stage.think(1_300, Thought::Ended { round });
-        stage.synth(1_400, Ok(1_000));
-        stage.advance(3_000);
-        assert_eq!(stage.plays().len(), 1);
-        // AI 对阿青说完了（约 2600）；阿青 4000 接话，没叫名字。
-        stage.at(4_000, Msg::Onset { at: 4_000 });
-        stage.at(5_000, Msg::Quiet { at: 5_000 });
-        let piece = stage.piece(5_000, (4_000, 5_000), Some(ajing()), confidence);
-        stage.heard(5_100, piece, "然后呢", true);
-        stage.calls().into_iter().rev().find_map(|call| match call {
-            Call::Record(line) => Some(line.to),
-            _ => None,
-        })
-    };
-    assert_eq!(reply_to_followup(Confidence::Sure), Some(To::Ai));
-    assert_eq!(reply_to_followup(Confidence::Likely), Some(To::Unsure));
+    let expected = [
+        ("阿青".to_string(), Confidence::Sure),
+        ("#3".to_string(), Confidence::Likely),
+        (UNKNOWN.to_string(), Confidence::Unsure),
+    ];
+    assert_eq!(written, expected);
 }
 
-/// 施工 LV-84：只因为接 AI 的话判成对它说的，记一行时写明；接话的时候叫了名字、按着「对它说」的不算。
+/// 名单里的人、把握确定才是主人；没有名单的（主人私聊）谁说的都是。
 #[test]
-fn a_line_that_only_follows_the_ai_is_marked() {
-    let followed = |text: &str, address: bool, confidence: Confidence| {
-        let mut stage = Stage::new(named_config());
-        stage.say(0, "小满，讲个笑话");
-        let round = stage.round();
-        let said = "从前有座山。".to_string();
-        stage.think(1_200, Thought::Text { round, text: said });
-        stage.think(1_300, Thought::Ended { round });
-        stage.synth(1_400, Ok(1_000));
-        stage.advance(3_000);
-        assert_eq!(stage.plays().len(), 1);
-        if address {
-            stage.at(3_500, Msg::Control(Control::Address(true)));
-        }
-        stage.at(4_000, Msg::Onset { at: 4_000 });
-        stage.at(5_000, Msg::Quiet { at: 5_000 });
-        let piece = stage.piece(5_000, (4_000, 5_000), Some(ajing()), confidence);
-        stage.heard(5_100, piece, text, true);
-        stage.calls().into_iter().rev().find_map(|call| match call {
-            Call::Record(line) => Some((line.to, line.reply)),
-            _ => None,
-        })
+fn only_a_sure_voice_on_the_list_is_an_owner() {
+    let owner = |owners: Option<&[&str]>, confidence: Confidence| {
+        let mut stage = Stage::new();
+        stage.auto_ear = false;
+        stage.owners(owners);
+        let who = Some(Who::Named("阿青".to_string()));
+        let id = piece(&mut stage, 1_000, who, confidence);
+        heard(&mut stage, 1_100, id, "随便说说", true);
+        last(&stage).owner
     };
-    let sure = Confidence::Sure;
-    assert_eq!(followed("然后呢", false, sure), Some((To::Ai, true)));
-    assert_eq!(followed("小满，然后呢", false, sure), Some((To::Ai, false)));
-    assert_eq!(followed("然后呢", true, sure), Some((To::Ai, false)));
-    let likely = followed("然后呢", false, Confidence::Likely);
-    assert_eq!(likely, Some((To::Unsure, false)));
+    assert!(owner(Some(&["阿青"]), Confidence::Sure));
+    assert!(!owner(Some(&["阿青"]), Confidence::Likely));
+    assert!(!owner(Some(&["主人甲"]), Confidence::Sure));
+    assert!(!owner(Some(&[]), Confidence::Sure));
+    assert!(owner(None, Confidence::Unsure));
 }
 
-/// 第四节第 2 条：「对它说」打开时 AI 正在说：停下、打断这一轮；在人说话中途关掉：让听的那一头就地结束这一句。
+/// 按了「对它说」以后说的第一句记着，第二句不记；按以前就说完了的那一句不算；关掉了也不算。
 #[test]
-fn the_address_switch_reaches_the_floor() {
-    let mut stage = Stage::new(named_config());
-    stage.say(0, "小满，讲个故事");
-    let round = stage.round();
-    let text = "很久很久以前。".to_string();
-    stage.think(1_200, Thought::Text { round, text });
-    stage.think(1_250, Thought::Ended { round });
-    stage.synth(1_300, Ok(5_000));
-    stage.advance(2_000);
-    assert_eq!(stage.plays().len(), 1);
-    stage.at(2_500, Msg::Control(Control::Address(true)));
-    let calls = stage.calls();
-    let tail = &calls[calls.len() - 3..];
-    assert_eq!(tail[0], Call::Position);
-    assert_eq!(tail[1], Call::Stop);
-    assert!(matches!(tail[2], Call::Interrupt { round: r, .. } if r == round));
-    // 人说话中途关掉。
-    stage.at(3_000, Msg::Onset { at: 3_000 });
-    stage.at(3_200, Msg::Control(Control::Address(false)));
-    assert_eq!(stage.calls().last(), Some(&Call::EndUtterance));
+fn only_the_first_line_after_the_talk_key_is_marked() {
+    let mut stage = Stage::new();
+    stage.press(0, Control::Talk(true));
+    stage.say(500, "第一句");
+    assert!(last(&stage).pressed);
+    stage.say(5_000, "第二句");
+    assert!(!last(&stage).pressed);
+
+    stage.voice(10_000, 1_000, &[("阿青", "按以前的")]);
+    stage.press(11_700, Control::Talk(true));
+    stage.advance(10_000 + KNOWN);
+    assert!(!last(&stage).pressed);
+    stage.press(13_000, Control::Talk(false));
+    stage.say(14_000, "关了以后");
+    assert!(!last(&stage).pressed);
 }
 
-/// 第四节第 2 条：「让它停」：立刻停下、打断；之后 30 秒不主动开口（不确定的语音不开始），对它说话照常回。
+/// 一段人声切出几句：都认完了才开轮，一起交给它。
 #[test]
-fn hush_stops_and_keeps_it_quiet_but_still_answers() {
-    let mut stage = Stage::new(named_config());
-    stage.say(0, "小满，讲个故事");
-    let round = stage.round();
-    let text = "很久很久以前。".to_string();
-    stage.think(1_200, Thought::Text { round, text });
-    stage.think(1_250, Thought::Ended { round });
-    stage.synth(1_300, Ok(5_000));
-    stage.advance(2_000);
-    stage.at(2_500, Msg::Control(Control::Hush));
-    let calls = stage.calls();
-    assert_eq!(calls[calls.len() - 3..][..2], [Call::Position, Call::Stop]);
-    assert!(matches!(calls.last(), Some(Call::Interrupt { .. })));
-    // 不确定的语音：没有让它停时 2 秒后会给一次机会；让它停以后 30 秒内不给。
-    stage.say(5_000, "今天好热啊");
-    stage.advance(30_000);
-    let starts = |stage: &Stage| {
-        stage
-            .calls()
-            .iter()
-            .filter(|call| matches!(call, Call::Start { .. }))
-            .count()
-    };
-    assert_eq!(starts(&stage), 1);
-    // 对它说话照常回。
-    stage.say(31_000, "小满，在吗");
-    assert_eq!(starts(&stage), 2);
-    // 停下以后排的播：带着停下过一次，嘴的线程照常播。
-    let round = stage.round();
-    let text = "在的。".to_string();
-    stage.think(32_200, Thought::Text { round, text });
-    stage.think(32_250, Thought::Ended { round });
-    stage.synth(32_300, Ok(500));
-    stage.advance(34_000);
-    assert_eq!(stage.plays().len(), 2);
-    assert_eq!(stage.last_stops, Some(1));
+fn a_voice_cut_into_pieces_is_done_when_the_last_one_is() {
+    let mut stage = Stage::new();
+    stage.auto_ear = false;
+    stage.voice(0, 4_000, &[("阿青", ""), ("小林", "")]);
+    stage.advance(4_600);
+    heard(&mut stage, 4_700, 1, "你先说", true);
+    assert!(stage.opened().is_empty());
+    heard(&mut stage, 4_800, 2, "好，我先说", true);
+    assert_eq!(stage.opened(), [(1, vec![1, 2])]);
 }
 
-/// 主动还是保守由心脏按「最近 5 分钟有没有第二个人声」维护，交给场控：开始一轮时的当前情况里看得到。
+/// 停一下又接着说：不会在当中开轮；静够 0.6 秒的才认，认完才开。
 #[test]
-fn a_second_voice_makes_the_floor_cautious() {
-    let mode = |second: bool| {
-        let mut stage = Stage::new(named_config());
-        if second {
-            let piece = stage.piece(500, (0, 400), Some(Who::Auto(2)), Confidence::Sure);
-            stage.heard(600, piece, "嗯", true);
-        }
-        stage.say(1_000, "小满，你好");
-        stage.calls().into_iter().find_map(|call| match call {
-            Call::Start { mode, .. } => Some(mode),
-            _ => None,
-        })
-    };
-    assert_eq!(mode(false), Some(Mode::Active));
-    assert_eq!(mode(true), Some(Mode::Cautious));
+fn a_short_pause_inside_a_sentence_does_not_open_a_round() {
+    let mut stage = Stage::new();
+    stage.at(300, Msg::Onset { at: 0 });
+    let chat = stage.chat(400);
+    stage.at(1_100, Msg::Pause { at: 1_000 });
+    stage.at(1_500, Msg::Resume { at: 1_450 });
+    stage.at(2_100, Msg::Pause { at: 2_000 });
+    stage.advance(2_600);
+    assert!(stage.opened().is_empty());
+    stage.at(2_600, Msg::Quiet { at: 2_000 });
+    assert_eq!(stage.opened(), [(1, vec![chat])], "一个片段都没有的");
 }
 
-/// 施工 LV-55：自己开口的两种轮关掉以后（语音助手叫唤醒词才听），不确定的语音、安静了很久都不开始一轮；叫了它照常回。
+/// 上一个区间没有报结束又开口：不会一直算有人在说话。
 #[test]
-fn with_proactive_rounds_off_only_addressed_speech_starts_a_round() {
-    let mut stage = Stage::new(named_config());
-    stage.at(0, Msg::Control(Control::Proactive(false)));
-    stage.say(1_000, "今天好热啊");
-    stage.advance(120_000);
-    let starts = |stage: &Stage| {
-        stage
-            .calls()
-            .iter()
-            .filter(|call| matches!(call, Call::Start { .. }))
-            .count()
-    };
-    assert_eq!(starts(&stage), 0);
-    stage.say(121_000, "小满，在吗");
-    assert_eq!(starts(&stage), 1);
+fn a_lost_end_does_not_leave_a_voice_open() {
+    let mut stage = Stage::new();
+    stage.at(300, Msg::Onset { at: 0 });
+    stage.say(5_000, "小满，在吗");
+    assert_eq!(stage.opened().len(), 1);
+}
+
+/// 人声最长连续多久：变长了才记。
+#[test]
+fn the_longest_unbroken_voice_is_logged_when_it_grows() {
+    let mut stage = Stage::new();
+    for (at, ms) in [(0, 2_000), (10_000, 1_000), (20_000, 5_000)] {
+        stage.voice(at, ms, &[("阿青", "")]);
+        stage.advance(at + 9_000);
+    }
+    let longest = stage.entries().into_iter().filter_map(|e| match e {
+        Entry::Longest { ms } => Some(ms),
+        _ => None,
+    });
+    assert_eq!(longest.collect::<Vec<u64>>(), [2_000, 5_000]);
+}
+
+#[test]
+fn a_time_earlier_than_the_last_one_counts_as_the_last_one() {
+    let mut stage = Stage::with(named_config(), plain());
+    stage.chat(5_000);
+    stage.heart.step(1_000, Msg::Tick);
+    assert_eq!(stage.heart.state(), State::Think);
 }

@@ -47,11 +47,8 @@ fn every_owner_speaks_as_the_owner() {
     let (mut desk, shared, _) = desk(&client);
     *shared.owners.lock().unwrap() = vec!["阿青".to_string(), "小林".to_string()];
     desk.handle(Work::Open);
-    for (id, speaker) in [("L1", "阿青"), ("L2", "小林"), ("L3", "老王")] {
-        desk.handle(Work::Record {
-            id: id.to_string(),
-            line: line(speaker, "你好。"),
-        });
+    for (n, speaker) in [(1, "阿青"), (2, "小林"), (3, "老王")] {
+        super::hear(&mut desk, n, line(speaker, "你好。"));
     }
     let senders: Vec<Value> = calls(&core)
         .into_iter()

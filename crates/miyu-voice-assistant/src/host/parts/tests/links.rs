@@ -5,25 +5,31 @@ use std::sync::{Arc, Mutex};
 
 use voice_engine::{
     Brain, Clip, EngineConfig, Entry, Heard, Heart, Job, Line, Log, Mouth, Msg, Played, RoundState,
-    Spoken, Thought,
+    Spoken, Thought, Written,
 };
-use voice_floor::{Kind, Start, Written};
+use voice_turn::Outcome;
 
 use super::speakable;
 
 /// 开过的轮的编号。
 struct Rounds(Arc<Mutex<Vec<u64>>>);
 impl Brain for Rounds {
-    fn record(&mut self, _line: &Line) -> String {
-        "L1".to_string()
+    fn record(&mut self, _line: &Line) -> u64 {
+        1
     }
-    fn start(&mut self, start: &Start) {
-        self.0.lock().unwrap().push(start.round);
+    fn open(&mut self, round: u64, _items: &[u64], _owner: bool, _names: &[String]) -> bool {
+        self.0.lock().unwrap().push(round);
+        true
     }
-    fn merge(&mut self, _round: u64, _lines: &[String], _quiet: bool) {}
-    fn interrupt(&mut self, _round: u64, _heard: &Heard) {}
-    fn cancel(&mut self, _round: u64) {}
-    fn unsaid(&mut self, _round: u64, _texts: &[String]) {}
+    fn interrupt(&mut self, _round: u64) {}
+    fn join(&mut self, _round: u64, _id: u64) -> bool {
+        false
+    }
+    fn settle(&mut self, _id: u64, _outcome: Outcome) {}
+    fn cut(&mut self, _round: u64, _heard: Option<&Heard>, _unsaid: &[String]) {}
+    fn owners(&self) -> Option<Vec<String>> {
+        None
+    }
 }
 
 struct Quiet;
@@ -31,7 +37,6 @@ impl Mouth for Quiet {
     fn play(&self, _clip: &Clip) -> Played {
         Played::Finished
     }
-    fn set_volume(&self, _volume: f32) {}
     fn stop(&self) {}
     fn position(&self) -> Option<u64> {
         None
@@ -49,33 +54,17 @@ impl Log for Entries {
 fn answer(reply: &str) -> (Vec<String>, usize, Vec<Entry>) {
     let rounds = Arc::new(Mutex::new(Vec::new()));
     let entries = Arc::new(Mutex::new(Vec::new()));
-    let mut config = EngineConfig::default();
-    // 来了就请写（施工 LV-70 的 `give_way`，默认 4 秒）：这里只看念不念。
-    config.floor.give_way = 0;
     let mut heart = Heart::new(
-        config,
+        EngineConfig::default(),
         Box::new(Rounds(Arc::clone(&rounds))),
         Arc::new(Quiet),
         Box::new(Entries(Arc::clone(&entries))),
         Box::new(speakable),
     );
     let mut jobs = Vec::new();
-    let written = Written {
-        id: "T1".to_string(),
-        from: "观众".to_string(),
-        text: "有官网吗".to_string(),
-        kind: Kind::Plain,
-    };
-    jobs.extend(heart.step(0, Msg::Written(written)));
-    jobs.extend(heart.step(
-        0,
-        Msg::Ready {
-            id: "T1".to_string(),
-        },
-    ));
+    jobs.extend(heart.step(0, Msg::Written(Written::Chat { id: 1 })));
     let round = *rounds.lock().unwrap().first().expect("a round started");
     for thought in [
-        Thought::Started { round },
         Thought::Text {
             round,
             text: reply.to_string(),
@@ -113,8 +102,7 @@ fn answer(reply: &str) -> (Vec<String>, usize, Vec<Entry>) {
             _ => {}
         }
     }
-    // 到点的事推到 30 秒（再往后是「安静了很久」自己开口的轮，和这里无关）。
-    while let Some(due) = heart.deadline().filter(|due| *due <= 30_000) {
+    while let Some(due) = heart.deadline() {
         jobs.extend(heart.step(due, Msg::Tick));
     }
     assert!(jobs.is_empty(), "{jobs:?}");

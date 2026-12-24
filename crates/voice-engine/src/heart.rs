@@ -1,17 +1,13 @@
-//! 心脏：同步的、不看钟的那一层。收消息，管「对谁说」和场控，把场控的动作变成对头脑、嘴、记录的调用；要花时间的事交回
-//! 成 [`Job`]。
+//! 心脏：同步的、不看钟的那一层。收消息，换成「什么时候说」（`voice_turn::Turn`）的事件，把它要做的几件变成对头脑、嘴、记录的
+//! 调用；要花时间的事交回成 [`Job`]。
 //!
-//! 听这一头在 `listen.rs`：片段排队认字，照片段的先后（不照认完的先后）交给「对谁说」、头脑、场控。说这一头在 `speak.rs`：
-//! 头脑的字切句、过「念得出来」、排队合成，合成好的照先后交给场控；头脑的别的事件（开始用工具、结束）排在同一条流水线上，
-//! 前面的句子合成完以前不越过它们。播的那一头在 `play.rs`：播、停（先问嘴播到哪里再停）、打断时算「听到了哪里」。
-//! 一轮说够了（施工 LV-23，场控交 `Capped`）在 `capped.rs` 收住（施工 LV-19 光调工具的闸施工 LV-43 拿掉了，宿主管）。
-//! 切出来的句子先去掉括号里的旁白（施工 LV-21），
-//! 去完没有要念的字的整句不交出去，一轮全是这样的和交回空回答一样，是「它选择不说」。
+//! 听这一头在 `listen.rs`：人声、片段排队认字，照片段的先后（不照认完的先后）交出去。说这一头在 `speak.rs`：头脑的字切句、去旁白、
+//! 过「念得出来」、排队合成，合成好的照先后报「写好了一句」；这一轮的结束排在它写的句子后面报。播的那一头在 `play.rs`：念、停（先
+//! 问嘴播到哪里再停）、记念到了哪里和没念的几句。
 //!
-//! 晚到的结果（认完的字、合成好的句子、头脑的字、嘴报的播完）都对照现在的状态认一遍：不属于正在说的那一轮、不是正在播的
-//! 那一句的，记一笔丢掉，不会让被打断的那一轮又出声。
+//! 晚到的结果（认完的字、合成好的句子、头脑的字、嘴报的播完）都对照现在的状态认一遍：不是手上那一轮的、不是正在播的那一次的，记
+//! 一笔丢掉，不会让作废了的那一轮又出声。
 
-mod capped;
 mod listen;
 mod play;
 mod speak;
@@ -22,10 +18,10 @@ mod tests;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use voice_floor::{Action, Event, Floor, Held, Mode, What, Whom};
+use voice_turn::{Action, Event, State, Step, Turn};
 
 use crate::{
-    Banned, Brain, Clip, EngineConfig, Entry, Log, Lost, Mouth, Msg, RoundState, Speakable,
+    Banned, Brain, Clip, EngineConfig, Entry, Heard, Log, Lost, Mouth, Msg, RoundState, Speakable,
 };
 
 /// 心脏交回的、要外面的线程去做的事。
@@ -47,14 +43,14 @@ pub enum Job {
         /// 念的文字。
         text: String,
     },
-    /// 这一轮排着还没合成的都不合成了（这一轮被打断了，或者合成连着失败到了上限）。
+    /// 这一轮排着还没合成的都不合成了（作废了，或者合成连着失败到了上限）。
     Forget {
         /// 哪一轮。
         round: u64,
     },
     /// 播这一段（开始播、播完、被停、出错都作为 [`Msg::Mouth`] 交回）。
     Play {
-        /// 哪一句。
+        /// 哪一次播放：同一句再播一遍是另一个编号，前一遍晚到的结果认得出来。
         id: u64,
         /// 声音。
         clip: Clip,
@@ -62,8 +58,6 @@ pub enum Job {
         /// 不播。
         stops: u64,
     },
-    /// 让听的那一头就地结束这一句（「对它说」在人说话中途被关掉）。
-    EndUtterance,
 }
 
 /// 心脏里留着的东西各有多少（量上限用）。
@@ -75,25 +69,22 @@ pub struct HeartHeld {
     pub speech: usize,
     /// 切句时攒着的字。
     pub split: usize,
-    /// 记着的交给场控的句子。
+    /// 记着的合成好了的句子。
     pub given: usize,
     /// 其中还留着声音的。
     pub clips: usize,
-    /// 记着的台本的行。
-    pub lines: usize,
-    /// 最近停下的句子。
-    pub stopped: usize,
-    /// 场控里留着的。
-    pub floor: Held,
-    /// 「对谁说」留着的文字、说过的话。
-    pub whom: (usize, usize),
+}
+
+/// 手上的一轮，和它怎么了：字幕用。
+struct Hand {
+    round: u64,
+    state: RoundState,
 }
 
 /// 心脏。
 pub struct Heart {
     config: EngineConfig,
-    floor: Floor,
-    whom: Whom,
+    turn: Turn,
     brain: Box<dyn Brain + Send>,
     mouth: Arc<dyn Mouth + Send + Sync>,
     log: Box<dyn Log + Send>,
@@ -101,47 +92,46 @@ pub struct Heart {
     /// 见过的最晚的时间。
     now: u64,
     jobs: Vec<Job>,
-    /// 还要交给场控的事件（处理场控的动作时生出来的），照先后。
+    /// 还要交给 `turn` 的事件，照先后。
     later: VecDeque<Event>,
-    /// 正在把 `later` 交给场控：这时生出来的事件排在后面，不嵌套着交。
-    pumping: bool,
-    /// 交给场控的主动还是保守。
-    mode: Mode,
+    hand: Option<Hand>,
     // 听这一头。
+    /// 编过几段人声。
+    voices: u64,
+    talk: Option<listen::Talk>,
+    /// 完了、还没认完的人声区间：最后一个片段、那段人声的编号。
+    ending: VecDeque<(u64, u64)>,
+    /// 人声最长连续了多久。
+    longest: u64,
+    /// 什么时候按了「对它说」，按了以后还没有人说话。
+    pressed: Option<u64>,
     next_piece: u64,
     pieces: VecDeque<listen::Waiting>,
-    /// 台本的行的编号和说话人。
-    lines: VecDeque<(String, String)>,
-    // 说这一头。一轮一条流水线：正在跑的那一轮，加上场控留着的轮（施工 LV-47）各一条。
+    /// 还没有结局的付费的：编号，和它的名字，读音在前。
+    owed: Vec<(u64, Vec<(String, String)>)>,
+    // 说这一头。
+    /// 手上那一轮的流水线；后面可能还有外面开的一轮，等前面写好的合成完。
     speeches: Vec<speak::Speech>,
-    /// 头脑叫停的轮（施工 LV-51 `Thought::Stopped`）、还没播就收回的轮（施工 LV-70）：场控交回打断时告诉头脑「收住」。
-    stopping: VecDeque<u64>,
-    /// 停下但留着的句子（施工 LV-47 `Hold`）：被停的那次播放晚到的「播完了、停了」认出来丢掉，不当成重播的那次。
-    ghosts: VecDeque<u64>,
     next_sentence: u64,
     given: VecDeque<play::Given>,
-    /// 交出了「播这一句」、还没播完的那一句。
-    playing: Option<u64>,
+    /// 还没告诉头脑的：没念的几句（轮、编号、原文），和念到了哪里。
+    unsaid: Vec<(u64, u64, String)>,
+    reached: Option<(u64, Heard)>,
+    playing: Option<play::Playing>,
+    /// 交给嘴播过几次。
+    plays: u64,
     /// 一共叫过几次「停下」。
     stops: u64,
-    /// 最近停下的句子。
-    stopped: VecDeque<u64>,
-    /// 最近一次停下的是哪一句、嘴说它播了多少毫秒（打断时算「听到了哪里」用）。
-    cut_at: Option<(u64, Option<u64>)>,
-    /// 记过「开始播了」（[`Entry::Saying`]）、还没记「播完了」的那一句。
-    announced: Option<u64>,
+    /// 记过「开始播了」（[`Entry::Saying`]）、还没记「播完了」的那一句：轮、编号。
+    announced: Option<(u64, u64)>,
     /// 念之前的禁词（施工 LV-14）。
     banned: Banned,
     /// 一条回答只念头一段（施工 LV-81）。
     brief: bool,
-    /// 被禁词拿掉、场控已经「停下」了的句子：轮、编号、原文。这一轮结束或者被打断时和别的没说出来的合成一条告诉头脑。
-    withheld: VecDeque<(u64, u64, String)>,
-    /// 场控说说够了的那一轮和它说了多少毫秒（施工 LV-23）：紧接着的「打断这一轮」叫头脑收住，记 [`Entry::Capped`]。
-    capped: Option<(u64, u64)>,
 }
 
 impl Heart {
-    /// 建一个心脏。`mouth` 在这里只用来调音量、停下、问播到哪里（播由嘴的线程做）。
+    /// 建一个心脏。`mouth` 在这里只用来停下、问播到哪里（播由嘴的线程做）。
     #[must_use]
     pub fn new(
         config: EngineConfig,
@@ -151,9 +141,8 @@ impl Heart {
         speakable: Speakable,
     ) -> Heart {
         Heart {
-            floor: Floor::new(config.floor.clone(), config.seed),
-            whom: Whom::new(config.whom.clone()),
             config,
+            turn: Turn::default(),
             brain,
             mouth,
             log,
@@ -161,38 +150,38 @@ impl Heart {
             now: 0,
             jobs: Vec::new(),
             later: VecDeque::new(),
-            pumping: false,
-            mode: Mode::default(),
+            hand: None,
+            voices: 0,
+            talk: None,
+            ending: VecDeque::new(),
+            longest: 0,
+            pressed: None,
             next_piece: 0,
             pieces: VecDeque::new(),
-            lines: VecDeque::new(),
+            owed: Vec::new(),
             speeches: Vec::new(),
-            ghosts: VecDeque::new(),
-            stopping: VecDeque::new(),
             next_sentence: 0,
             given: VecDeque::new(),
+            unsaid: Vec::new(),
+            reached: None,
             playing: None,
+            plays: 0,
             stops: 0,
-            stopped: VecDeque::new(),
-            cut_at: None,
             announced: None,
             banned: Banned::default(),
             brief: false,
-            withheld: VecDeque::new(),
-            capped: None,
         }
     }
 
     /// 交一条消息，交回要外面去做的事。`now` 是现在的毫秒数；比上一次还早的按上一次算。
     pub fn step(&mut self, now: u64, msg: Msg) -> Vec<Job> {
         self.now = self.now.max(now);
-        // 听的事件带人声真实的时刻（采样换算的，可能比现在略晚）：照原样交给场控，场控把晚于现在的当成现在（和这里交给它的
-        // 现在是同一个钟）。
+        self.mouth_late();
         match msg {
-            Msg::Onset { at } => self.feed_floor(Event::Onset { at }),
-            Msg::Pause { at } => self.feed_floor(Event::Pause { at }),
-            Msg::Resume { at } => self.feed_floor(Event::Resume { at }),
-            Msg::Quiet { at } => self.feed_floor(Event::Quiet { at }),
+            Msg::Onset { at } => self.onset(at),
+            Msg::Pause { .. } => self.pause(),
+            Msg::Resume { .. } => self.resume(),
+            Msg::Quiet { at } => self.quiet(at),
             Msg::Piece(piece) => self.piece(piece),
             Msg::Transcribed { piece, result } => self.transcribed(piece, result),
             Msg::Brain(thought) => self.thought(thought),
@@ -200,9 +189,6 @@ impl Heart {
             Msg::Mouth(spoken) => self.spoken(spoken),
             Msg::Control(control) => self.control(control),
             Msg::Written(written) => self.written(written),
-            Msg::Ready { id } => self.feed_floor(Event::Ready { id }),
-            Msg::Withdraw { id } => self.feed_floor(Event::Withdraw { id }),
-            Msg::Follow { id, kind } => self.feed_floor(Event::Follow { id, kind }),
             Msg::Voice { round, text, clip } => self.voiced(round, text, clip),
             Msg::Brief(on) => self.brief = on,
             Msg::Banned(words) => {
@@ -211,22 +197,23 @@ impl Heart {
                     words: self.banned.len(),
                 });
             }
-            Msg::Tick => self.feed_floor(Event::Tick),
+            Msg::Tick => self.later.push_back(Event::Tick),
         }
-        self.watch_mode();
+        self.pump();
         std::mem::take(&mut self.jobs)
     }
 
     /// 下一次该叫它的毫秒数（到点交 [`Msg::Tick`]）；没有要等的是 `None`。
     #[must_use]
     pub fn deadline(&self) -> Option<u64> {
-        self.floor.deadline()
+        let late = self.playing.as_ref().map(|playing| playing.late);
+        self.turn.deadline().into_iter().chain(late).min()
     }
 
-    /// 场控现在是五个状态里的哪一个。
+    /// 现在在做什么。
     #[must_use]
-    pub fn state(&self) -> voice_floor::State {
-        self.floor.state()
+    pub fn state(&self) -> State {
+        self.turn.state()
     }
 
     /// 外面有上限的队列满了、丢了 `count` 件：记一笔。
@@ -241,117 +228,141 @@ impl Heart {
     pub fn held(&self) -> HeartHeld {
         HeartHeld {
             pieces: self.pieces.len(),
-            speech: self
-                .speeches
-                .iter()
-                .map(|speech| speech.items.len())
-                .max()
-                .unwrap_or(0),
-            split: self
-                .speeches
-                .iter()
-                .map(|speech| speech.splitter.held())
-                .max()
-                .unwrap_or(0),
+            speech: self.speeches.iter().map(speak::Speech::waiting).sum(),
+            split: self.speeches.iter().map(speak::Speech::split).sum(),
             given: self.given.len(),
-            clips: self
-                .given
-                .iter()
-                .filter(|given| given.clip.is_some())
-                .count(),
-            lines: self.lines.len(),
-            stopped: self.stopped.len(),
-            floor: self.floor.held(),
-            whom: (self.whom.held_posts(), self.whom.held_turns()),
+            clips: self.given.iter().filter(|one| one.clip.is_some()).count(),
         }
     }
 
-    /// 交一个事件给场控，照先后做它交回的动作；做动作时又生出来的事件排在后面接着交。
-    fn feed_floor(&mut self, event: Event) {
+    /// 交一个事件，做完它带来的事。
+    fn feed(&mut self, event: Event) {
         self.later.push_back(event);
-        if self.pumping {
-            return;
-        }
-        self.pumping = true;
-        while let Some(event) = self.later.pop_front() {
-            for action in self.floor.handle(self.now, event) {
-                self.act(action);
+        self.pump();
+    }
+
+    /// 排着的事件照先后交，做它们交回的几件；都交完了，流水线上能报的再报一件，直到没有。
+    fn pump(&mut self) {
+        loop {
+            while let Some(event) = self.later.pop_front() {
+                self.turn_on(event);
+            }
+            self.sweep();
+            if !self.release() {
+                return;
             }
         }
-        self.pumping = false;
     }
 
-    /// 做场控的一个动作。
+    fn turn_on(&mut self, event: Event) {
+        let actions = self.turn.handle(self.now, event.clone());
+        // 外面开的一轮，安静期里来的不要，当场就打断它。
+        let foreign = match event {
+            Event::Foreign { round, .. } => Some(round),
+            _ => None,
+        };
+        let taken = foreign.filter(|round| !actions.contains(&Action::Interrupt { round: *round }));
+        if event != Event::Tick || !actions.is_empty() {
+            let actions = actions.clone();
+            self.log.record(&Entry::Turn { event, actions });
+        }
+        for action in actions {
+            self.act(action);
+        }
+        if let Some(round) = taken {
+            self.take_up(round);
+        }
+    }
+
     fn act(&mut self, action: Action) {
         match action {
-            Action::Start(start) => self.started(&start),
-            Action::Merge { round, line, quiet } => self.brain.merge(round, &[line], quiet),
-            Action::Drop { round } => {
-                push_capped(&mut self.stopping, round, crate::STOPPED_MAX);
+            Action::Open {
+                round,
+                items,
+                owner,
+                names,
+            } => self.open(round, &items, owner, &names),
+            Action::Interrupt { round } => {
+                self.mark(round, RoundState::Interrupted);
+                self.abandon(round);
+                self.brain.interrupt(round);
             }
-            Action::Play { id } => self.play(id),
-            Action::Duck => self.mouth.set_volume(self.config.duck.clamp(0.0, 1.0)),
-            Action::Unduck => self.mouth.set_volume(1.0),
-            Action::Stop => self.stop(),
-            Action::Hold { id } => self.hold(id),
-            Action::Park { round } => self.park(round, true),
-            Action::Resume { round } => self.park(round, false),
-            Action::Interrupt { round, reached } => self.interrupted(round, &reached),
-            Action::Unsaid { ids } => self.unsaid_ids(&ids),
-            Action::EndUtterance => self.jobs.push(Job::EndUtterance),
-            Action::Capped { round, spoken } => self.capped = Some((round, spoken)),
-            Action::Invite { ids } => self.brain.invite(&ids),
-            Action::Recall { id, round } => {
-                self.brain.recall(&id);
-                if let Some(round) = round {
-                    // 紧接着的「打断这一轮」是收回（施工 LV-70）：没播过，不报听到了哪里。
-                    push_capped(&mut self.stopping, round, crate::STOPPED_MAX);
+            Action::Join { round, id } => {
+                if !self.brain.join(round, id) {
+                    let step = Step::Joined { id, joined: false };
+                    self.later.push_back(Event::Round { round, step });
                 }
             }
-            Action::Late { ids } => self.brain.late(&ids),
-            Action::Log(note) => {
-                self.log.record(&Entry::Floor(note));
-                self.round_entry(note.what);
+            Action::Say { round, line } => self.say(round, line),
+            Action::Hush => self.hush(),
+            Action::Cut { round, line } => self.cut(round, line),
+            Action::Settle { id, outcome } => {
+                self.owed.retain(|(of, _)| *of != id);
+                self.brain.settle(id, outcome);
             }
         }
     }
 
-    /// 场控记的开始、打断、结束一轮，另记成 [`Entry::Round`]（施工 LV-9：字幕用）。正常结束的看这一轮交没交给场控过句子：
-    /// 没交过的是「它选择不说」。
-    fn round_entry(&mut self, what: What) {
-        let (round, state) = match what {
-            What::Start(round) => (round, RoundState::Started),
-            What::Interrupt(round) => (round, RoundState::Interrupted),
-            What::Finish(round) => {
-                // 这一轮正常到头了：被禁词拿掉的那几句告诉头脑没说出来（施工 LV-14）。
-                self.unsaid_merged(round, Vec::new());
-                let given = self
-                    .speeches
-                    .iter()
-                    .find(|speech| speech.round == round)
-                    .map_or(0, |speech| speech.given);
-                let state = if given == 0 {
-                    RoundState::Silent
-                } else {
-                    RoundState::Ended
-                };
-                (round, state)
-            }
-            _ => return,
+    // ---- 手上的一轮 ----
+
+    /// 开一轮：上一轮没念的先告诉头脑。
+    fn open(&mut self, round: u64, items: &[u64], owner: bool, sounds: &[String]) {
+        self.take_up(round);
+        self.tell();
+        self.given.clear();
+        self.speeches
+            .insert(0, speak::Speech::new(round, self.brief));
+        // 要补的名字交回来的是读音，换回原来的写法。
+        let names = |sound: &String| {
+            let mut of = self.owed.iter().filter(|(id, _)| items.contains(id));
+            of.find_map(|(_, names)| names.iter().find(|(one, _)| one == sound))
         };
-        self.log.record(&Entry::Round { round, state });
+        let names = sounds.iter().filter_map(names);
+        let names: Vec<String> = names.map(|(_, name)| name.clone()).collect();
+        if !self.brain.open(round, items, owner, &names) {
+            let step = Step::Failed;
+            self.later.push_back(Event::Round { round, step });
+        }
     }
 
-    /// 主动还是保守：按「最近 5 分钟有没有第二个人声」，变了才交给场控。
-    fn watch_mode(&mut self) {
-        let mode = if self.whom.second_voice(self.now) {
-            Mode::Cautious
-        } else {
-            Mode::Active
-        };
-        if mode != self.mode {
-            self.mode = mode;
-            self.feed_floor(Event::Mode(mode));
+    /// 手上换成了 `round`。
+    fn take_up(&mut self, round: u64) {
+        self.put_down();
+        let state = RoundState::Started;
+        self.log.record(&Entry::Round { round, state });
+        let state = RoundState::Ended;
+        self.hand = Some(Hand { round, state });
+    }
+
+    /// 手上的放下了：都念完了，或者作废了。
+    fn put_down(&mut self) {
+        self.drop_unread();
+        if let Some(Hand { round, state }) = self.hand.take() {
+            self.abandon(round);
+            self.log.record(&Entry::Round { round, state });
+        }
+    }
+
+    /// 手上的是这一轮的话，它怎么了；已经没有好好结束的不改。
+    fn mark(&mut self, round: u64, state: RoundState) {
+        let its = |hand: &&mut Hand| hand.round == round && hand.state != RoundState::Interrupted;
+        if let Some(hand) = self.hand.as_mut().filter(its) {
+            hand.state = state;
+        }
+    }
+
+    /// 每件事做完以后收拾：作废了的不留，手上没有了的放下，没念的告诉头脑。
+    fn sweep(&mut self) {
+        self.held_back();
+        if self.drop_unread() {
+            self.scrap();
+        }
+        if self.turn.state() == State::Listen {
+            self.put_down();
+            self.given.clear();
+        }
+        if self.hand.is_none() || self.reached.is_some() {
+            self.tell();
         }
     }
 }

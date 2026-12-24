@@ -1,44 +1,41 @@
-//! 会话那一层对着假的核心（开发包的 `FakeCore`，照语音助手测试的写法）：行号和序号的对应、调用的先后、会话被删了重开。
+//! 会话那一层对着假的核心（开发包的 `FakeCore`，照语音助手测试的写法）：编号和序号的对应、调用的先后、会话被删了重开。
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, sync_channel};
-use std::sync::{Arc, LockResult, Mutex, MutexGuard};
+use std::sync::mpsc::{self, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use miyu_ext::{Core, Extension, FakeCore};
 use serde_json::{Map, Value, json};
 use voice_engine::{Brain, Clip, Line, Thought};
-use voice_floor::{Kind, Mode, Previous, Reason, Situation, Start, To};
 use voice_hear::Confidence;
 
-use super::{Desk, Shared, TalkBrain, Work};
+use super::{Desk, SPOKEN, Shared, TalkBrain, Text, Work};
 use crate::host::engine::EngineSide;
 use crate::host::journal::Journal;
-use crate::host::writing::{Class, In, Text};
+use crate::host::words::since::{Item, Kind};
 
-mod ask;
-mod cut_off;
 mod direct;
+mod evening;
 mod home;
-mod lines;
 mod look;
 mod model;
+mod notes;
 mod people;
-mod right_after;
 mod rounds;
 mod scene;
 
-/// 记下交给引擎的：头脑的事件一份，别的（报好、撤掉、建后续、语音）写成一行字另一份。
+/// 记下交给引擎的：一轮的事、朗读工具的语音。
 #[derive(Default)]
 pub(super) struct Recorder {
     thoughts: Mutex<Vec<Thought>>,
-    pub(super) others: Mutex<Vec<String>>,
+    voices: Mutex<Vec<(u64, String)>>,
 }
 
 impl Recorder {
-    /// 记下的头脑事件（写法同 `Mutex::lock`，测试里 `.lock().unwrap()`）。
-    pub(super) fn lock(&self) -> LockResult<MutexGuard<'_, Vec<Thought>>> {
-        self.thoughts.lock()
+    /// 取走记下的一轮的事。
+    fn take(&self) -> Vec<Thought> {
+        std::mem::take(&mut self.thoughts.lock().unwrap())
     }
 }
 
@@ -47,75 +44,75 @@ impl EngineSide for Arc<Recorder> {
         self.thoughts.lock().unwrap().push(thought);
     }
 
-    fn ready(&self, id: &str) {
-        self.others.lock().unwrap().push(format!("ready {id}"));
-    }
-
-    fn withdraw(&self, id: &str) {
-        self.others.lock().unwrap().push(format!("withdraw {id}"));
-    }
-
-    fn follow(&self, id: &str, kind: Kind) {
-        self.others
-            .lock()
-            .unwrap()
-            .push(format!("follow {id} {kind:?}"));
-    }
-
     fn voice(&self, round: u64, text: String, _: Clip) {
-        self.others
-            .lock()
-            .unwrap()
-            .push(format!("voice {round} {text}"));
+        self.voices.lock().unwrap().push((round, text));
     }
 }
 
-/// 核心推来一条事件（测试里自己推）：交给在写的回答，交回的调核心的事照先后做掉。
-pub(super) fn push(desk: &mut Desk, shared: &Shared, session: &str, event: Value) {
-    let todos = shared.input(
-        crate::host::desk::now_ms(),
-        In::Event {
-            session: session.to_string(),
-            event,
-        },
-    );
-    for todo in todos {
-        desk.handle(Work::Core(todo));
-    }
+/// 核心推来 `session` 的一条事件。
+fn push(desk: &mut Desk, session: &str, event: Value) {
+    let session = session.to_string();
+    desk.handle(Work::Pushed { session, event });
 }
 
-/// 直播包交来一条文字（`conversation.write` 那一路），场控当场请写（施工 LV-70：原来一交来就写；主人自己打的不用请）。
-pub(super) fn post(desk: &mut Desk, shared: &Shared, seq: u64, class: Class) {
-    arrive(desk, shared, seq, class);
-    if class != Class::Owner {
-        desk.handle(Work::Invite {
-            ids: vec![format!("T{seq}")],
-        });
-    }
-}
-
-/// 直播包交来一条文字，场控还没请写：行号对上，交给在写的回答，交回的调核心的事照先后做掉。
-pub(super) fn arrive(desk: &mut Desk, shared: &Shared, seq: u64, class: Class) {
-    desk.handle(Work::Text {
-        id: format!("T{seq}"),
+/// 直播包交来一条文字，记在现在的会话里，序号 `seq`；`owner` 是主人自己打的。
+fn text(desk: &mut Desk, seq: u64, kind: Kind, owner: bool) {
+    let session = desk.shared.session.lock().unwrap().clone().unwrap();
+    let item = Item {
+        kind,
+        msg: format!("m{seq}"),
+        named: false,
+        pressed: false,
+    };
+    desk.handle(Work::Text(Text {
+        session,
         seq,
-        from: "样本观众".to_string(),
-        words: vec!["样本观众".to_string()],
-        owner: class == Class::Owner,
+        item,
+        owner,
+    }));
+}
+
+/// 听到第 `n` 句。
+fn hear(desk: &mut Desk, n: u64, line: Line) {
+    desk.handle(Work::Record {
+        id: SPOKEN + n,
+        line,
     });
-    let text = Text {
-        seq,
-        class,
-        msg: Some(format!("m{seq}")),
-    };
-    let todos = {
-        let mut writing = shared.writing.lock().unwrap();
-        let out = writing.text(crate::host::desk::now_ms(), text).unwrap();
-        shared.apply(out)
-    };
-    for todo in todos {
-        desk.handle(Work::Core(todo));
-    }
+}
+
+/// 引擎开第 `round` 轮，回这几条。
+fn begin(desk: &mut Desk, round: u64, items: &[u64]) {
+    desk.handle(Work::Begin {
+        round,
+        items: items.to_vec(),
+        names: Vec::new(),
+    });
+}
+
+/// 核心的 `turn` 由这几条开了、结束了。
+fn started(turn: u64, triggers: &[u64]) -> Value {
+    json!({"kind": "turn.started", "seq": turn, "turn": turn,
+           "body": {"trigger": triggers.last(), "triggers": triggers}})
+}
+
+fn ended(turn: u64, reason: &str) -> Value {
+    json!({"kind": "turn.ended", "seq": turn + 5, "turn": turn, "body": {"reason": reason}})
+}
+
+/// 某个方法收到的参数，照先后。
+fn params(core: &FakeCore, method: &str) -> Vec<Value> {
+    let its = calls(core).into_iter().filter(|(name, _)| name == method);
+    its.map(|(_, params)| params).collect()
+}
+
+/// 记下推的字幕事件。
+fn notices(shared: &Shared) -> Arc<Mutex<Vec<Value>>> {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let keep = Arc::clone(&got);
+    let _ = shared
+        .notice
+        .set(Box::new(move |event| keep.lock().unwrap().push(event)));
+    got
 }
 
 /// 一个假核心和连着它的 `Core`：`venue.session` 先交 `s1`，`session.send` 交递增的序号（从 10 起）。
@@ -141,7 +138,11 @@ fn rig() -> (FakeCore, Core, Arc<AtomicU64>) {
     core.answer("session.send", move |_| {
         Ok(json!({"events": [seq.fetch_add(1, Ordering::SeqCst)]}))
     });
-    core.answer("session.respond", |_| Ok(json!({"events": [99]})));
+    // 开出来的轮从 99 往上数。
+    let turn = AtomicU64::new(99);
+    core.answer("session.respond", move |_| {
+        Ok(json!({"events": [turn.fetch_add(1, Ordering::SeqCst)]}))
+    });
     core.answer("session.interrupt", |_| {
         Err(json!({"code": -32010, "message": "no", "data": {"reason": "not_running"}}))
     });
@@ -185,45 +186,24 @@ fn line(speaker: &str, text: &str) -> Line {
         start: 0,
         end: 1000,
         text: text.to_string(),
-        to: To::Ai,
-        reply: false,
+        owner: true,
+        named: false,
+        pressed: false,
         confidence: Confidence::Sure,
     }
 }
 
-fn start(round: u64, reason: Reason, lines: &[&str]) -> Start {
-    Start {
-        round,
-        reason,
-        lines: lines.iter().map(ToString::to_string).collect(),
-        cut: None,
-        situation: Situation {
-            mode: Mode::Active,
-            hot: false,
-            previous: Previous::Nothing,
-            since_ai: None,
-            since_voice: Some(45_000),
-            quiet: 45_000,
-            waiting: 0,
-        },
-    }
-}
-
-/// 头脑马上交回行号，事情照先后排着；做的那一头先记旁听、拿到序号，再照序号开始一轮。
+/// 头脑马上交回编号，事情照先后排着；做的那一头先记旁听、拿到序号，再照序号开始一轮。
 #[test]
 fn lines_are_recorded_before_the_round_that_answers_them() {
     let (core, client, _) = rig();
     let (mut desk, shared, _) = desk(&client);
-    let (work, queue) = sync_channel(16);
-    let mut brain = TalkBrain::new(
-        work,
-        Arc::new(Journal::new(None)),
-        Arc::new(Shared::default()),
-    );
+    let (work, queue) = channel();
+    let mut brain = TalkBrain::new(work, Arc::new(Shared::default()));
     let first = brain.record(&line("阿青", "三点开会。"));
     let second = brain.record(&line("#2", "我也去。"));
-    assert_eq!((first.as_str(), second.as_str()), ("L1", "L2"));
-    brain.start(&start(1, Reason::Addressed, &["L1", "L2"]));
+    assert_eq!((first, second), (SPOKEN + 1, SPOKEN + 2));
+    assert!(brain.open(1, &[first, second], false, &[]));
     desk.handle(Work::Open);
     while let Ok(next) = queue.try_recv() {
         desk.handle(next);
@@ -261,40 +241,11 @@ fn lines_are_recorded_before_the_round_that_answers_them() {
     assert_ne!(owner["venue"]["msg"], got[6].1["venue"]["msg"]);
     assert_eq!(
         got[7].1,
-        json!({"session": "s1", "to": [10, 11], "tail": "<turn-note>#2 just spoke to you.</turn-note>"})
+        json!({"session": "s1", "to": [10, 11], "tail": format!(
+            "<turn-note>New since your last turn: 2 spoken lines (msg={}, {}). Calling stay_silent keeps you silent this turn.</turn-note>",
+            owner["venue"]["msg"].as_str().unwrap(), got[6].1["venue"]["msg"].as_str().unwrap())})
     );
     assert_eq!(shared.persona.lock().unwrap().as_deref(), Some("teacher"));
-}
-
-/// 没有行可回（安静了很久）：当前情况那一句作为事实开始这一轮，不另带 `tail`。并进的不带 `tail`。
-#[test]
-fn a_round_without_lines_starts_from_a_fact_and_a_merge_has_no_tail() {
-    let (core, client, _) = rig();
-    let (mut desk, _, _) = desk(&client);
-    desk.handle(Work::Open);
-    desk.handle(Work::Start(start(4, Reason::Silence, &[])));
-    desk.handle(Work::Record {
-        id: "L7".to_string(),
-        line: line("阿青", "对了。"),
-    });
-    desk.handle(Work::Merge {
-        round: 4,
-        lines: vec!["L7".to_string(), "L404".to_string()],
-        quiet: false,
-    });
-    let responds: Vec<Value> = calls(&core)
-        .into_iter()
-        .filter(|(method, _)| method == "session.respond")
-        .map(|(_, params)| params)
-        .collect();
-    assert_eq!(
-        responds,
-        [
-            json!({"session": "s1", "facts": [{"kind": "voice", "text":
-                "<turn-note>Nobody has spoken for 45 seconds. Calling stay_silent keeps you silent this turn.</turn-note>"}]}),
-            json!({"session": "s1", "to": [10]}),
-        ]
-    );
 }
 
 /// 会话被删了：记旁听时核心说没有这个会话，重开一个（再记一次「念出来的」、再订阅），这一句发进新的会话；之后的轮
@@ -313,11 +264,8 @@ fn a_deleted_session_is_opened_again_and_the_line_resent() {
         }
         Ok(json!({"events": [seq.fetch_add(1, Ordering::SeqCst)]}))
     });
-    desk.handle(Work::Record {
-        id: "L1".to_string(),
-        line: line("阿青", "还在吗？"),
-    });
-    desk.handle(Work::Start(start(1, Reason::Addressed, &["L1"])));
+    hear(&mut desk, 1, line("阿青", "还在吗？"));
+    begin(&mut desk, 1, &[SPOKEN + 1]);
     assert_eq!(opened.load(Ordering::SeqCst), 2);
     assert_eq!(shared.session.lock().unwrap().as_deref(), Some("s2"));
     let got = calls(&core);
@@ -343,21 +291,18 @@ fn a_deleted_session_is_opened_again_and_the_line_resent() {
     assert_eq!(subscribed, 2);
 }
 
-/// 排着的满了：头脑照样马上回，丢掉的记一笔，不卡住引擎。
+/// 施工 LV-91：队不限长，那一头一件都没做，排的也不等、不丢：少一条「结束了」就再也不开口。
 #[test]
-fn a_full_queue_drops_instead_of_blocking() {
-    let (work, _queue) = sync_channel(2);
-    let journal = Arc::new(Journal::new(None));
-    let mut brain = TalkBrain::new(work, Arc::clone(&journal), Arc::new(Shared::default()));
-    for _ in 0..10 {
+fn a_long_queue_neither_blocks_nor_drops() {
+    let (work, queue) = channel();
+    let mut brain = TalkBrain::new(work, Arc::new(Shared::default()));
+    for _ in 0..10_000 {
         brain.record(&line("阿青", "嗯。"));
     }
-    assert!(
-        journal
-            .recent()
-            .iter()
-            .any(|entry| entry.contains("dropped"))
-    );
+    assert_eq!(queue.try_iter().count(), 10_000);
+    drop(queue);
+    assert!(!brain.open(1, &[1], false, &[]), "那一头不在了：交不出去");
+    assert!(!brain.join(1, 1));
 }
 
 /// 施工 LV-6：认人的把握是「可能」的，会话里名字后面加 `?`，身份不加；确定的、认不出的照旧。
@@ -370,24 +315,14 @@ fn a_likely_speaker_is_written_with_a_question_mark_but_keeps_the_identity() {
         confidence: Confidence::Likely,
         ..line(speaker, text)
     };
-    for (id, line) in [
-        ("L1", likely("阿青", "三点开会。")),
-        ("L2", likely("#2", "我也去。")),
-        ("L3", line("阿青", "好的。")),
-        (
-            "L4",
-            Line {
-                confidence: Confidence::Unsure,
-                ..line("?", "嗯。")
-            },
-        ),
-    ] {
-        desk.handle(Work::Record {
-            id: id.to_string(),
-            line,
-        });
-    }
-    desk.handle(Work::Start(start(1, Reason::Addressed, &["L1"])));
+    hear(&mut desk, 1, likely("阿青", "三点开会。"));
+    hear(&mut desk, 2, likely("#2", "我也去。"));
+    hear(&mut desk, 3, line("阿青", "好的。"));
+    let unsure = Line {
+        confidence: Confidence::Unsure,
+        ..line("?", "嗯。")
+    };
+    hear(&mut desk, 4, unsure);
     let got = calls(&core);
     let sent: Vec<(Value, Value)> = got
         .iter()
@@ -407,13 +342,5 @@ fn a_likely_speaker_is_written_with_a_question_mark_but_keeps_the_identity() {
             (json!("阿青"), json!("talk:owner")),
             (json!("?"), json!("talk:?")),
         ]
-    );
-    let respond = got
-        .iter()
-        .find(|(method, _)| method == "session.respond")
-        .map(|(_, params)| params["tail"].clone());
-    assert_eq!(
-        respond,
-        Some(json!("<turn-note>阿青? just spoke to you.</turn-note>"))
     );
 }

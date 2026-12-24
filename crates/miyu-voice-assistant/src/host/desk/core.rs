@@ -1,152 +1,71 @@
-//! 照在写的回答交回的事调核心（施工 LV-43），做完把结果再交回去。
+//! 照 [`Rounds`](crate::host::round::Rounds) 交回的事调核心、报给引擎（施工 LV-91）。
 //!
-//! - 开轮（`session.respond`）：文字的带「只回这几条」（kind `another-line`，有平台编号才带），普通的交来以后有人说过话的另
-//!   带 `tail`；主人说的带 `tail` 那一句、`direct` 照旧；补谢、安静太久、不确定，还有几条都是收回来重新写的文字（施工
-//!   LV-70），只带事实（当前情况那一句，kind `voice`）；并进的只带 `to`。结果交回
-//!   `In::Responded`（带回应的 `events`：认只带事实的那一轮用）。主线的会话没了的照旧重开或者回到自己的会话。
-//! - 开轮以前要画面（`look.rs`，施工 LV-79）：要回来的放进 `to` 的最前面。
-//! - 打断（`session.interrupt`）：只调、不交回。
-//! - 主线的事实（打断、没说出来）照 `words.rs` 原样拼，记在主线（`session.note`）。
-//! - 取回朗读工具的语音（推送的线程上一般就做了，这里是补交压着的推送时生出来的）。
+//! - 开轮（`session.respond`）：`to` 是要回的几条，画面在最前面；「当前情况」放在 `tail`，一条能回的都没有的用它当事实开轮。开轮以前先把
+//!   攒着的「念到哪里、哪几句没念」记进会话（`session.note`）。并进的只带 `to`。主线的会话没了的重开，或者回到自己的会话。
+//! - 打断（`session.interrupt`）：真的停了没有看推来的 `turn.ended`，没打成的只记一笔。
+//! - 取回朗读工具的语音（施工 LV-12），当那一轮的一句交给引擎。
 //! - 主线被清空、压缩了（施工 LV-51、LV-53）：照开会话时同一条路重新记语音的说明和人名（`intro`），推字幕事件 `cleared`（带
 //!   `why`）。
 
 use serde_json::{Value, json};
+use voice_engine::Thought;
 
-use super::{Desk, gone, lock};
-use crate::host::words;
-use crate::host::writing::{Ask, Class, Do, Fact, In};
+use super::{Booked, Desk, OUTSIDE, gone, lock};
+use crate::host::parts;
+use crate::host::round::{Do, Respond, Tell};
+use crate::host::turns::Sent;
+use crate::host::words::since::Kind;
 
 impl Desk {
-    /// 做一件调核心的事。
-    pub(super) fn core_do(&mut self, todo: Do) {
+    pub(super) fn act(&mut self, todo: Do) {
         match todo {
-            todo @ Do::Respond { .. } => self.respond(todo),
-            Do::Look { job, session, to } => self.look(job, &session, &to),
-            Do::Interrupt { session } => {
-                self.journal.note("interrupt", json!({"session": session}));
-                let _ = self.call(
-                    "session.interrupt",
-                    json!({"session": session, "queued": "keep"}),
-                );
+            Do::Look { round, to } => self.look(round, &to),
+            Do::Respond(respond) => self.respond(&respond),
+            Do::Interrupt { round, session } => {
+                self.journal
+                    .note("interrupt", json!({"round": round, "session": session}));
+                let params = json!({"session": session, "queued": "keep"});
+                let _ = self.call("session.interrupt", params);
             }
-            Do::Note(fact) => {
-                let text = match fact {
-                    Fact::Interrupted(heard) => words::interrupted(&heard),
-                    Fact::Unsaid(texts) => words::unsaid(&texts),
-                };
-                if let Some(main) = lock(&self.shared.session).clone() {
-                    let _ = self.call(
-                        "session.note",
-                        json!({"session": main, "facts": [{"kind": "voice", "text": text}]}),
-                    );
-                }
-            }
-            Do::Fetch {
-                job,
-                session,
-                blob,
-                text,
-            } => match crate::host::parts::fetch_voice(&self.core, &session, &blob) {
-                Ok(clip) => self.feed(In::Voice { job, text, clip }),
-                Err((reason, detail)) => {
-                    self.journal
-                        .note("voice", json!({"job": job, "code": reason, "why": detail}));
-                }
-            },
-            Do::Cleared { session, why } => self.cleared(&session, &why),
-            // 交引擎的、推字幕的在交回时就做了（`Shared::apply`）。
-            Do::Think(_)
-            | Do::Ready { .. }
-            | Do::Withdraw { .. }
-            | Do::Follow { .. }
-            | Do::Voice { .. }
-            | Do::Dropped { .. } => {}
+            Do::Fetch { session, sent } => self.fetch(&session, sent),
+            Do::Tell { round, tell } => self.tell(round, tell),
         }
     }
 
-    /// 开轮或者并进（[`Do::Respond`]）。
-    fn respond(&mut self, todo: Do) {
-        let Do::Respond {
-            job,
-            session,
-            to,
-            look,
-            msgs,
-            first,
-            ask,
-            round,
-            direct,
-            join,
-        } = todo
-        else {
-            return;
-        };
-        let session = session.as_str();
-        let mut params = json!({"session": session});
-        // 画面放在最前面（施工 LV-79）；它不算回的谁：只带事实开的轮，事实照带。
-        let lines: Vec<u64> = look.into_iter().chain(to.iter().copied()).collect();
-        if !lines.is_empty() {
-            params["to"] = json!(lines);
+    /// 开轮或者并进，结果当场交回去。
+    fn respond(&mut self, respond: &Respond) {
+        let session = respond.session.as_str();
+        let opens = respond.join.is_none();
+        if opens && !self.facts.is_empty() {
+            let facts = std::mem::take(&mut self.facts).into_iter();
+            let facts: Vec<Value> = facts.map(|text| voice(&text)).collect();
+            let _ = self.call("session.note", json!({"session": session, "facts": facts}));
         }
-        if direct {
+        let mut params = json!({"session": session});
+        if !respond.to.is_empty() {
+            params["to"] = json!(respond.to);
+        }
+        if respond.direct {
             params["direct"] = true.into();
         }
-        if !join {
-            let mut facts = Vec::new();
-            if let Some(text) = words::another_line(&msgs) {
-                facts.push(json!({"kind": words::ANOTHER_LINE_KIND, "text": text}));
-            }
-            match self.tail(ask, round, first) {
-                Some(tail) if to.is_empty() => facts.push(json!({"kind": "voice", "text": tail})),
-                Some(tail) => params["tail"] = tail.into(),
-                None => {}
-            }
-            if to.is_empty() && facts.is_empty() {
-                // 没有行、也没有当前情况那一句（补谢却没有词）：开不了。
-                self.feed(In::Responded {
-                    job,
-                    ok: false,
-                    events: Vec::new(),
-                });
-                return;
-            }
-            if !facts.is_empty() {
-                params["facts"] = Value::Array(facts);
-            }
+        if let Some(tail) = &respond.tail {
+            params["tail"] = tail.as_str().into();
+        }
+        if let Some(fact) = &respond.fact {
+            params["facts"] = json!([voice(fact)]);
         }
         self.journal.note(
             "respond",
-            json!({"job": job, "session": session, "to": params["to"], "direct": direct, "join": join}),
+            json!({"round": respond.round, "session": session, "to": respond.to, "direct": respond.direct, "join": !opens}),
         );
         let answer = self.call("session.respond", params);
-        if join {
-            if answer.is_err() {
-                // 不收的告诉在写的回答，它不用再等（施工 LV-83）。
-                self.feed(In::Responded {
-                    job,
-                    ok: false,
-                    events: Vec::new(),
-                });
-            }
-            return;
-        }
-        let events: Vec<u64> = answer
-            .as_ref()
-            .ok()
-            .and_then(|answer| answer["events"].as_array().cloned())
-            .unwrap_or_default()
-            .iter()
-            .filter_map(Value::as_u64)
-            .collect();
-        let main = lock(&self.shared.session).as_deref() == Some(session);
-        let lost = answer.as_ref().err().is_some_and(gone) && main;
-        self.feed(In::Responded {
-            job,
-            ok: answer.is_ok(),
-            events,
+        let lost = answer.as_ref().err().is_some_and(gone);
+        let events = answer.ok().map(|answer| {
+            let events = answer["events"].as_array().into_iter().flatten();
+            events.filter_map(Value::as_u64).collect()
         });
-        if lost {
+        self.feed(|rounds| rounds.responded(respond, events));
+        if lost && lock(&self.shared.session).as_deref() == Some(session) {
             if lock(&self.shared.scene).is_some() {
                 self.lost_scene();
             } else {
@@ -155,43 +74,52 @@ impl Desk {
         }
     }
 
-    /// 这一轮的「当前情况」：文字的平常没有（施工 LV-82），普通的、回的最早那一条 `first` 交来以后有人说过话的有一句（施工
-    /// LV-70）；场控开的照它开轮时记下的当前情况（`words::tail` 原样；主人私聊里对它说的不写；场景里只是接着 AI 说的另有
-    /// 一句，施工 LV-84）。
-    fn tail(&self, ask: Ask, round: Option<u64>, first: Option<u64>) -> Option<String> {
-        match ask {
-            Ask::Text(class) => {
-                let spoken =
-                    class == Class::Plain && first.is_some_and(|seq| self.spoken_since(seq));
-                spoken.then(words::spoken_since)
+    fn fetch(&mut self, session: &str, sent: Sent) {
+        let Sent { round, blob, text } = sent;
+        match parts::fetch_voice(&self.core, session, &blob) {
+            Ok(clip) => {
+                self.journal.note(
+                    "voice",
+                    json!({"round": round, "ms": clip.duration, "chars": text.chars().count()}),
+                );
+                self.shared.engine(|engine| engine.voice(round, text, clip));
             }
-            Ask::Floor(_) => {
-                let begun = round.and_then(|round| self.begun(round))?;
-                // 主人私聊（施工 LV-55，语音助手）：对它说的不写是谁说的（私聊只有主人，说话人的写法在这里没有意思，原来的
-                // 语音助手也不写）。
-                let private =
-                    self.shared.home.private && self.place.venue == self.shared.home.venue;
-                let addressed = begun.start.reason == voice_floor::Reason::Addressed;
-                if private && addressed {
-                    return None;
-                }
-                // 场景里，AI 刚说完接着说的一句可能是对观众说的（施工 LV-84）。
-                if addressed
-                    && lock(&self.shared.scene).is_some()
-                    && self.only_replies(&begun.start.lines)
-                {
-                    return Some(words::right_after(begun.speaker.as_deref()));
-                }
-                words::tail(&begun.start, begun.speaker.as_deref(), &begun.words)
-            }
+            Err((reason, detail)) => self.journal.note(
+                "voice",
+                json!({"round": round, "code": reason, "why": detail}),
+            ),
         }
     }
 
-    /// 序号 `seq` 以后有没有人说过话（主线上有不是文字的行，施工 LV-70）。
-    fn spoken_since(&self, seq: u64) -> bool {
-        self.lines
-            .iter()
-            .any(|booked| booked.seq > seq && !booked.id.starts_with('T'))
+    /// 一轮的事报给引擎。
+    pub(super) fn tell(&mut self, round: u64, tell: Tell) {
+        let thought = match tell {
+            Tell::Foreign { seq, owner } => {
+                let id = OUTSIDE + seq;
+                let kind = if owner { Kind::Typed } else { Kind::Report };
+                self.lines.insert(id, Booked::outside(seq, kind));
+                Thought::Foreign { round, id, owner }
+            }
+            Tell::Text(text) => Thought::Text { round, text },
+            Tell::Next => Thought::Next { round },
+            Tell::Working => Thought::Working { round },
+            Tell::Joined { id, joined } => Thought::Joined { round, id, joined },
+            Tell::Ended => Thought::Ended { round },
+            Tell::Failed => Thought::Failed { round },
+            Tell::Stopped => Thought::Stopped { round },
+        };
+        self.shared.engine(|engine| engine.think(thought));
+    }
+
+    /// 核心推来一条事件。
+    pub(super) fn pushed(&mut self, session: &str, event: &Value) {
+        if event["kind"] == "context.compacted"
+            && lock(&self.shared.session).as_deref() == Some(session)
+        {
+            let why = event["body"]["trigger"].as_str().unwrap_or_default();
+            self.cleared(session, why);
+        }
+        self.feed(|rounds| rounds.pushed(session, event));
     }
 
     /// 主线被清空、压缩了：重新记开会话时的那几块事实，告诉打开场景的那个包（`why` 是 `context.compacted` 的 `trigger`）。
@@ -203,8 +131,11 @@ impl Desk {
             let facts = self.intro(session);
             let _ = self.note_standing(session, &facts);
         }
-        if let Some(notice) = self.shared.notice.get() {
-            notice(json!({"kind": "cleared", "session": session, "why": why}));
-        }
+        self.shared
+            .notify(json!({"kind": "cleared", "session": session, "why": why}));
     }
+}
+
+fn voice(text: &str) -> Value {
+    json!({"kind": "voice", "text": text})
 }

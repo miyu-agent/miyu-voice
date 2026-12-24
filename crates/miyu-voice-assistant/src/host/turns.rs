@@ -1,10 +1,7 @@
-//! 会话推来的事件变成引擎要的头脑事件（施工 LV-5 第二节乙）：这一轮开始了、出了一段字（只要正文块的）、开始用工具、
-//! 工具回来了、这一轮结束了。
+//! 会话推来的事件变成引擎要的头脑事件（施工 LV-5 第二节乙）：出了一段字（只要正文块的）、这一轮结束了。
 //!
-//! 核心的一轮（`turn`，值是那一轮 `turn.started` 的序号）和引擎的一轮（`round`）对上的办法：开始一轮、并进以前先登记
-//! 「等哪几行开的轮」（[`Turns::expect`]），核心推来 `turn.started` 时照它的 `triggers` 认是哪一轮。核心的 `turn.started` 可能比
-//! `session.respond` 的回应先到，所以登记在调用以前。只有事实、没有行的轮（`turn.started` 只带 `trigger`）这里不认：它和别人
-//! 开的一轮（一句不旁听的话开的）长得一样（施工 LV-43 探针第 4 条），由调用者照开轮回应的 `events` 认了再 [`Turns::adopt`]。
+//! 核心的一轮（`turn`，值是那一轮 `turn.started` 的序号）是引擎的哪一轮（`round`），由调用者认了再告诉这里（[`Turns::adopt`]，见
+//! [`crate::host::round`]）；接着回并进来的话的那一轮这里自己认。
 //!
 //! 并进来得晚的：模型那一步已经在出字（`message.assistant` 的 `seen` 比 `turn.joined` 的序号小），核心先把这一轮结束，
 //! 再另开一轮回并进来的那几行（`turn.started` 的 `trigger` 是 `turn.joined` 的序号；2026-12-15 在装好的 2026.12.1 上试出来的）。
@@ -20,8 +17,6 @@ use std::collections::{HashMap, VecDeque};
 use serde_json::Value;
 use voice_engine::Thought;
 
-/// 登记着、还没认上的轮最多几个。
-const PENDING_MAX: usize = 16;
 /// 同时跟着的核心的轮最多几个（正常只有一个）。
 const RUNNING_MAX: usize = 8;
 /// 等接着那一轮的 `turn.joined` 最多记几个。
@@ -44,21 +39,6 @@ pub struct Sent {
     pub text: String,
 }
 
-/// 等哪一个 `turn.started`。
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Expect {
-    /// 由这几行（`message.user` 的序号）开的。
-    Lines(Vec<u64>),
-}
-
-#[derive(Debug)]
-struct Pending {
-    round: u64,
-    expect: Expect,
-    /// 引擎开始的一轮（交「开始了」）；并进的不是。
-    fresh: bool,
-}
-
 /// 跟着的一个核心的轮。
 #[derive(Debug)]
 struct Running {
@@ -78,7 +58,6 @@ struct Running {
 #[derive(Debug, Default)]
 pub struct Turns {
     session: Option<String>,
-    pending: VecDeque<Pending>,
     running: VecDeque<Running>,
     /// `turn.joined` 的序号 → 引擎的哪一轮，等接着回它们的那一轮。
     joined: VecDeque<(u64, u64)>,
@@ -95,172 +74,84 @@ impl Turns {
         };
     }
 
-    /// 引擎开始了一轮或者往一轮里并进几行：调 `session.respond` 以前登记，`seqs` 是 `to` 里的序号。`fresh` 是引擎新开的
-    /// 一轮（认上以后交「开始了」）。
-    pub fn expect(&mut self, round: u64, seqs: Vec<u64>, fresh: bool) {
-        self.push(Pending {
-            round,
-            expect: Expect::Lines(seqs),
-            fresh,
-        });
-    }
-
-    /// `session.respond` 被拒了、并进去的话一直没有下文（施工 LV-83）：登记的不等了。
-    pub fn forget(&mut self, round: u64) {
-        self.pending.retain(|pending| pending.round != round);
-        self.joined.retain(|(_, of)| *of != round);
-    }
-
-    fn push(&mut self, pending: Pending) {
-        self.pending.push_back(pending);
-        while self.pending.len() > PENDING_MAX {
-            self.pending.pop_front();
-        }
-    }
-
-    /// 核心推来的一条事件（`event` 推送的 `session`、`event`）：交回要交给引擎的头脑事件。别的会话的、认不上的轮的，
-    /// 交回空的。
-    pub fn event(&mut self, session: &str, event: &Value) -> Vec<Thought> {
+    /// 核心推来的一条事件（`event` 推送的 `session`、`event`）：写出了一段字、这一轮结束了的交回来。别的会话的、没有跟着的轮
+    /// 的，交回空的。
+    pub fn event(&mut self, session: &str, event: &Value) -> Option<Thought> {
         if self.session.as_deref() != Some(session) {
-            return Vec::new();
+            return None;
         }
         let body = &event["body"];
-        let turn = event["turn"].as_u64();
-        match (event["kind"].as_str(), turn) {
-            (Some("turn.started"), Some(turn)) => self.started(turn, body),
-            (Some("model.delta"), Some(turn)) => self.delta(turn, body),
-            (Some("message.assistant"), Some(turn)) => {
-                if let Some(running) = self.running_mut(turn) {
-                    running.seen = running.seen.max(body["seen"].as_u64().unwrap_or(0));
-                    running.blocks.clear();
-                    remember_says(running, body);
-                }
-                Vec::new()
+        let turn = event["turn"].as_u64()?;
+        match event["kind"].as_str()? {
+            "turn.started" => self.continued(turn, body),
+            "model.delta" => return self.delta(turn, body),
+            "message.assistant" => {
+                let running = self.running_mut(turn)?;
+                running.seen = running.seen.max(body["seen"].as_u64().unwrap_or(0));
+                running.blocks.clear();
+                remember_says(running, body);
             }
-            (Some("tool.result"), Some(turn)) => {
-                let round = self.round_of(turn);
-                if let Some(round) = round {
-                    self.voice(turn, round, body);
-                }
-                round
-                    .map(|round| Thought::ToolReturned { round })
-                    .into_iter()
-                    .collect()
+            "tool.result" => {
+                let round = self.round_for(turn)?;
+                self.voice(turn, round, body);
             }
-            (Some("turn.joined"), Some(turn)) => {
-                // 并进了正在跑的这一轮：为它登记的不用再等新的一轮。
-                let triggers: Vec<u64> = body["triggers"]
-                    .as_array()
-                    .map(|seqs| seqs.iter().filter_map(Value::as_u64).collect())
-                    .unwrap_or_default();
-                self.pending.retain(|pending| match &pending.expect {
-                    Expect::Lines(seqs) => !seqs.iter().any(|seq| triggers.contains(seq)),
-                });
-                if let (Some(seq), Some(running)) = (event["seq"].as_u64(), self.running_mut(turn))
-                {
-                    running.joined.push(seq);
-                    let round = running.round;
-                    self.joined.push_back((seq, round));
-                    while self.joined.len() > JOINED_MAX {
-                        self.joined.pop_front();
-                    }
+            "turn.joined" => {
+                let seq = event["seq"].as_u64()?;
+                let running = self.running_mut(turn)?;
+                running.joined.push(seq);
+                let round = running.round;
+                self.joined.push_back((seq, round));
+                while self.joined.len() > JOINED_MAX {
+                    self.joined.pop_front();
                 }
-                Vec::new()
             }
-            (Some("turn.ended"), Some(turn)) => self.ended(turn, body),
-            _ => Vec::new(),
+            "turn.ended" => return self.ended(turn, body),
+            _ => {}
         }
+        None
     }
 
-    fn started(&mut self, turn: u64, body: &Value) -> Vec<Thought> {
-        let triggers: Vec<u64> = body["triggers"]
-            .as_array()
-            .map(|seqs| seqs.iter().filter_map(Value::as_u64).collect())
-            .unwrap_or_default();
+    /// 核心接着回并进来的那几行，另开了一轮：同一轮。
+    fn continued(&mut self, turn: u64, body: &Value) {
         let trigger = body["trigger"].as_u64();
-        let (round, fresh) = if triggers.is_empty() {
-            if let Some(at) = trigger.and_then(|t| self.joined.iter().position(|(j, _)| *j == t)) {
-                // 接着回并进来的那几行：同一轮，不再交「开始了」。
-                let round = self.joined[at].1;
-                self.joined.remove(at);
-                (round, false)
-            } else {
-                return Vec::new();
-            }
-        } else {
-            let matched = self
-                .pending
-                .iter()
-                .position(|pending| match &pending.expect {
-                    Expect::Lines(seqs) => seqs.iter().any(|seq| triggers.contains(seq)),
-                });
-            match matched.and_then(|at| self.pending.remove(at)) {
-                Some(pending) => (pending.round, pending.fresh),
-                None => return Vec::new(),
-            }
-        };
-        self.running.push_back(Running {
-            turn,
-            round,
-            seen: 0,
-            blocks: HashMap::new(),
-            joined: Vec::new(),
-            says: VecDeque::new(),
-        });
-        while self.running.len() > RUNNING_MAX {
-            self.running.pop_front();
-        }
-        if fresh {
-            vec![Thought::Started { round }]
-        } else {
-            Vec::new()
+        let mut joined = self.joined.iter();
+        if let Some(at) = joined.position(|(seq, _)| Some(*seq) == trigger)
+            && let Some((_, round)) = self.joined.remove(at)
+        {
+            self.adopt(turn, round);
         }
     }
 
-    fn delta(&mut self, turn: u64, body: &Value) -> Vec<Thought> {
-        let Some(running) = self.running_mut(turn) else {
-            return Vec::new();
-        };
-        let round = running.round;
+    fn delta(&mut self, turn: u64, body: &Value) -> Option<Thought> {
+        let running = self.running_mut(turn)?;
         let index = body["index"].as_u64().unwrap_or(0);
         if let Some(kind) = body["start"].as_str() {
             if running.blocks.len() < BLOCKS_MAX || running.blocks.contains_key(&index) {
                 running.blocks.insert(index, kind.to_string());
             }
-            return if kind == "tool_call" {
-                vec![Thought::ToolStarted { round }]
-            } else {
-                Vec::new()
-            };
+            return None;
         }
-        match body["text"].as_str() {
-            Some(text) if running.blocks.get(&index).map(String::as_str) == Some("text") => {
-                vec![Thought::Text {
-                    round,
-                    text: text.to_string(),
-                }]
-            }
-            _ => Vec::new(),
-        }
+        let text = body["text"].as_str()?.to_string();
+        let round = running.round;
+        let written = running
+            .blocks
+            .get(&index)
+            .is_some_and(|kind| kind == "text");
+        written.then_some(Thought::Text { round, text })
     }
 
-    fn ended(&mut self, turn: u64, body: &Value) -> Vec<Thought> {
-        let Some(at) = self.running.iter().position(|running| running.turn == turn) else {
-            return Vec::new();
-        };
-        let Some(running) = self.running.remove(at) else {
-            return Vec::new();
-        };
+    fn ended(&mut self, turn: u64, body: &Value) -> Option<Thought> {
+        let at = self.running.iter().position(|one| one.turn == turn)?;
+        let running = self.running.remove(at)?;
         // 并进来的那几行模型还没看到、这一轮又是正常结束的：核心马上另开一轮回它们，引擎的这一轮等那一轮结束。
         let continues = body["reason"].as_str() == Some("completed")
             && running.joined.iter().any(|seq| *seq > running.seen);
         if continues {
-            return Vec::new();
+            return None;
         }
-        self.joined.retain(|(_, round)| *round != running.round);
-        vec![Thought::Ended {
-            round: running.round,
-        }]
+        let round = running.round;
+        self.joined.retain(|(_, of)| *of != round);
+        Some(Thought::Ended { round })
     }
 
     /// 工具结果里有语音（`sent` 里 `voice: true` 的那一段）的，连同那次调用的字记下来。
@@ -290,21 +181,15 @@ impl Turns {
         }
     }
 
-    /// 核心的轮 `turn` 是不是跟着的（对上了登记、或者 [`Turns::adopt`] 收下的）。宿主的「在写的回答」用它认出主线上不是宿主
-    /// 开的轮（施工 LV-37）。
-    pub fn running(&self, turn: u64) -> bool {
-        self.running.iter().any(|running| running.turn == turn)
-    }
-
-    /// 核心的轮 `turn` 跟着的是哪一轮（调用者给的编号；施工 LV-43：宿主照它找这一批工具是哪件活的）。
+    /// 核心的轮 `turn` 跟着的是哪一轮（调用者给的编号）；没有跟着的是空的。
     pub fn round_for(&self, turn: u64) -> Option<u64> {
-        self.round_of(turn)
+        let running = self.running.iter().find(|running| running.turn == turn);
+        running.map(|running| running.round)
     }
 
-    /// 收下一个不是宿主登记过的核心的轮（主线上别人开的，施工 LV-37）：之后它的事件照样换成头脑的事件，`round` 是调用者给的。
-    /// 已经跟着的不变。
+    /// 跟着核心的一轮，之后它的事件换成 `round` 的事。已经跟着的不变。
     pub fn adopt(&mut self, turn: u64, round: u64) {
-        if self.running(turn) {
+        if self.round_for(turn).is_some() {
             return;
         }
         self.running.push_back(Running {
@@ -329,17 +214,10 @@ impl Turns {
         self.running.iter_mut().find(|running| running.turn == turn)
     }
 
-    fn round_of(&self, turn: u64) -> Option<u64> {
-        self.running
-            .iter()
-            .find(|running| running.turn == turn)
-            .map(|running| running.round)
-    }
-
-    /// 留着的东西各有多少（登记的、跟着的、等接着的）：量上限用。
+    /// 留着的东西各有多少（跟着的、等接着的）：量上限用。
     #[cfg(test)]
-    fn held(&self) -> (usize, usize, usize) {
-        (self.pending.len(), self.running.len(), self.joined.len())
+    fn held(&self) -> (usize, usize) {
+        (self.running.len(), self.joined.len())
     }
 }
 

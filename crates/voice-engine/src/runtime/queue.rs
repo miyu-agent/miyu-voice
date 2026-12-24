@@ -1,4 +1,4 @@
-//! 运行时的线程之间用的队列：有上限，满了丢最旧的并数着丢了几件（由心脏的线程取走记一笔）。锁只在放、取的那一下拿着，
+//! 运行时的线程之间用的队列：有上限，满了丢最旧的并数着丢了几件（由心脏的线程取走记一笔）；没有重量的不丢。锁只在放、取的那一下拿着，
 //! 从来不拿着锁去调别的东西。
 
 use std::collections::VecDeque;
@@ -55,7 +55,7 @@ impl<T> Bounded<T> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// 放一件，不等。满了丢最旧的。关了的交回 `false`。
+    /// 放一件，不等。满了丢最旧的有重量的。关了的交回 `false`。
     pub(crate) fn send(&self, item: T) -> bool {
         let mut state = self.lock();
         if state.closed {
@@ -63,8 +63,13 @@ impl<T> Bounded<T> {
         }
         state.weight += (self.weigh)(&item);
         state.items.push_back(item);
-        while state.weight > self.limit && state.items.len() > 1 {
-            if let Some(old) = state.items.pop_front() {
+        while state.weight > self.limit {
+            let older = state.items.len() - 1;
+            let mut older = state.items.iter().take(older);
+            let Some(at) = older.position(|item| (self.weigh)(item) > 0) else {
+                break;
+            };
+            if let Some(old) = state.items.remove(at) {
                 state.weight -= (self.weigh)(&old);
                 state.dropped += 1;
             }

@@ -54,6 +54,14 @@ impl Turn {
         self.round.as_ref().map_or(State::Listen, Round::state)
     }
 
+    /// 第 `round` 轮的这一句还念不念：排着的、正在念的、停下等着再念的。不念了的，它的声音可以扔了。
+    #[must_use]
+    pub fn is_unread(&self, round: u64, line: u64) -> bool {
+        let of = self.round.iter();
+        let mut lines = of.flat_map(|one| one.lines.iter().chain(&one.reading));
+        lines.any(|one| one.line == (round, line))
+    }
+
     /// 到点的事。
     fn clock(&mut self, now: u64) {
         // 规则 5：不是主人要的活做满了。

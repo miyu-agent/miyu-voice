@@ -4,8 +4,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use voice_floor::Start;
 use voice_hear::{Config, Hearer, Roster};
+use voice_turn::Outcome;
 
 use super::{FakeLog, FakeMouth, FakeRecognizer, FakeSynth, FlatEmbedder, Journal, LoudVad};
 use crate::{Brain, Engine, EngineConfig, Heard, Line, Parts};
@@ -14,20 +14,28 @@ use crate::{Brain, Engine, EngineConfig, Heard, Line, Parts};
 struct Speakers(Arc<Mutex<Vec<String>>>);
 
 impl Brain for Speakers {
-    fn record(&mut self, line: &Line) -> String {
+    fn record(&mut self, line: &Line) -> u64 {
         self.0.lock().unwrap().push(line.speaker.clone());
-        "L1".to_string()
+        1
     }
 
-    fn start(&mut self, _start: &Start) {}
+    fn open(&mut self, _round: u64, _items: &[u64], _owner: bool, _names: &[String]) -> bool {
+        true
+    }
 
-    fn merge(&mut self, _round: u64, _lines: &[String], _quiet: bool) {}
+    fn interrupt(&mut self, _round: u64) {}
 
-    fn interrupt(&mut self, _round: u64, _heard: &Heard) {}
+    fn join(&mut self, _round: u64, _id: u64) -> bool {
+        true
+    }
 
-    fn cancel(&mut self, _round: u64) {}
+    fn settle(&mut self, _id: u64, _outcome: Outcome) {}
 
-    fn unsaid(&mut self, _round: u64, _texts: &[String]) {}
+    fn cut(&mut self, _round: u64, _heard: Option<&Heard>, _unsaid: &[String]) {}
+
+    fn owners(&self) -> Option<Vec<String>> {
+        None
+    }
 }
 
 /// 起一个引擎（花名册是空的），先对把手做 `before`（例如登记「阿青」，声纹同假的声纹提取交回的），再说 1 秒话、静 0.5 秒；

@@ -5,8 +5,8 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use voice_floor::Start;
 use voice_hear::{Config, Embedder, Hearer, Roster, Vad};
+use voice_turn::Outcome;
 
 use super::{Engine, Gate, Got, Parts, Shared, dispatch, mouth};
 use crate::{
@@ -61,27 +61,33 @@ impl Recognizer for FakeRecognizer {
 struct FakeBrain(Journal, Sender<u64>);
 
 impl Brain for FakeBrain {
-    fn record(&mut self, line: &Line) -> String {
+    fn record(&mut self, line: &Line) -> u64 {
         note(&self.0, format!("记台本 {}", line.text));
-        "L1".to_string()
+        1
     }
 
-    fn start(&mut self, start: &Start) {
-        note(&self.0, format!("开始 {}", start.round));
-        let _ = self.1.send(start.round);
+    fn open(&mut self, round: u64, _items: &[u64], _owner: bool, _names: &[String]) -> bool {
+        note(&self.0, format!("开始 {round}"));
+        self.1.send(round).is_ok()
     }
 
-    fn merge(&mut self, _round: u64, _lines: &[String], _quiet: bool) {}
-
-    fn interrupt(&mut self, round: u64, _heard: &Heard) {
+    fn interrupt(&mut self, round: u64) {
         note(&self.0, format!("打断 {round}"));
     }
 
-    fn cancel(&mut self, round: u64) {
-        note(&self.0, format!("收住 {round}"));
+    fn join(&mut self, _round: u64, _id: u64) -> bool {
+        false
     }
 
-    fn unsaid(&mut self, _round: u64, _texts: &[String]) {}
+    fn settle(&mut self, id: u64, outcome: Outcome) {
+        note(&self.0, format!("结局 {id} {outcome:?}"));
+    }
+
+    fn cut(&mut self, _round: u64, _heard: Option<&Heard>, _unsaid: &[String]) {}
+
+    fn owners(&self) -> Option<Vec<String>> {
+        None
+    }
 }
 
 struct FakeSynth(Journal);
@@ -121,8 +127,6 @@ impl Mouth for FakeMouth {
         note(&self.journal, "播完".to_string());
         Played::Finished
     }
-
-    fn set_volume(&self, _volume: f32) {}
 
     fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
@@ -180,7 +184,6 @@ fn exchange(engine: &Engine, started: &std::sync::mpsc::Receiver<u64>) -> u64 {
         handle.hear(vec![0.0; 320]);
     }
     let round = started.recv_timeout(Duration::from_secs(3)).unwrap();
-    handle.brain(Thought::Started { round });
     let text = "好的。我在。".to_string();
     handle.brain(Thought::Text { round, text });
     handle.brain(Thought::Ended { round });
@@ -203,7 +206,10 @@ fn wait_for(journal: &Journal, count: usize, test: impl Fn(&str) -> bool) -> boo
 fn a_short_exchange_runs_on_real_threads_in_order_and_shuts_down() {
     let (engine, journal, started) = engine(50);
     let round = exchange(&engine, &started);
-    assert!(wait_for(&journal, 2, |s| s == "播完"), "{journal:?}");
+    assert!(
+        wait_for(&journal, 1, |s| s == "结局 1 Answered"),
+        "{journal:?}"
+    );
     assert_eq!(engine.shutdown(), 5);
     let seen = journal.lock().unwrap().clone();
     let at = |what: &str| seen.iter().position(|s| s == what).unwrap();
@@ -287,7 +293,7 @@ fn the_mouth_thread_skips_a_segment_queued_before_a_stop() {
     assert_eq!(*journal.lock().unwrap(), ["播 新的", "播完"]);
 }
 
-/// 心脏交回的活分到各个队列：「不合成了」只丢那一轮排着的；「就地结束这一句」叫醒耳朵。
+/// 心脏交回的活分到各个队列：「不合成了」只丢那一轮排着的。
 #[test]
 fn jobs_go_to_their_queues() {
     let fake = FakeMouth {
@@ -304,18 +310,32 @@ fn jobs_go_to_their_queues() {
     let got = shared.synth.recv(Some(Duration::ZERO));
     assert_eq!(got, Got::Item((2, 3, "第3句".to_string())));
     assert_eq!(shared.synth.recv(Some(Duration::ZERO)), Got::Timeout);
-    dispatch(&shared, Job::EndUtterance);
-    assert!(shared.end_utterance.load(Ordering::SeqCst));
-    assert_eq!(
-        shared.audio.recv(Some(Duration::ZERO)),
-        Got::Item(Vec::new())
-    );
     let audio = vec![0.5; 4];
     dispatch(&shared, Job::Recognize { piece: 9, audio });
     assert_eq!(
         shared.recognize.recv(Some(Duration::ZERO)),
         Got::Item((9, vec![0.5; 4]))
     );
+}
+
+/// 字排得再多，别的消息一条都不丢：少一条「结束了」，心脏会一直等。
+#[test]
+fn a_flood_of_text_never_pushes_out_the_other_messages() {
+    let fake = FakeMouth {
+        journal: Arc::default(),
+        millis: 0,
+        stopped: AtomicBool::new(false),
+    };
+    let shared = Shared::new(Arc::new(fake), 8);
+    let round = 1;
+    shared.inbox.send(Msg::Brain(Thought::Ended { round }));
+    for _ in 0..crate::INBOX_MAX + 5 {
+        let text = "字".to_string();
+        shared.inbox.send(Msg::Brain(Thought::Text { round, text }));
+    }
+    assert_eq!(shared.inbox.take_dropped(), 5);
+    let first = shared.inbox.recv(Some(Duration::ZERO));
+    assert_eq!(first, Got::Item(Msg::Brain(Thought::Ended { round })));
 }
 
 mod ear;

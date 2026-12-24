@@ -1,22 +1,17 @@
-//! 心脏的测试：五样东西全用假的（`stage.rs`），时间由测试给。
+//! 心脏的测试：几样东西全用假的（`stage.rs`），时间由测试给。
 
 mod aside;
 mod banned;
 mod bounds;
 mod brief;
-mod capped;
-mod cut_off;
+mod captions;
 mod hush;
 mod listen;
-mod real;
-mod revised;
+mod old_troubles;
+mod random;
+mod rounds;
 mod silent;
 mod sources;
 mod speak;
-pub(crate) mod stage;
-mod stopped;
-mod switch;
-mod thanked;
-mod units;
+mod stage;
 mod voice;
-mod written;

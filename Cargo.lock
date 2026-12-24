@@ -1228,7 +1228,6 @@ dependencies = [
  "toml_edit",
  "voice-common",
  "voice-engine",
- "voice-floor",
  "voice-hear",
  "voice-turn",
 ]
@@ -2421,8 +2420,8 @@ version = "0.1.0"
 dependencies = [
  "pinyin",
  "voice-common",
- "voice-floor",
  "voice-hear",
+ "voice-turn",
 ]
 
 [[package]]

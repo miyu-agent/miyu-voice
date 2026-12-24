@@ -164,10 +164,7 @@ fn fresh_and_reopened_sessions_are_set_too() {
             Ok(json!({"events": [30]}))
         }
     });
-    desk.handle(Work::Record {
-        id: "L1".to_string(),
-        line: line("阿青", "现在几点"),
-    });
+    super::hear(&mut desk, 1, line("阿青", "现在几点"));
     assert_eq!(rig.set()[2..], [set("s9", json!("b/large"))]);
     assert_eq!(shared.session.lock().unwrap().as_deref(), Some("s9"));
 }
@@ -227,10 +224,7 @@ fn the_session_opens_whatever_happens_to_the_model() {
         let (mut desk, shared) = desk(&rig);
         desk.handle(Work::Open);
         assert_eq!(shared.session.lock().unwrap().as_deref(), Some("s1"));
-        desk.handle(Work::Record {
-            id: "L1".to_string(),
-            line: line("阿青", "你好"),
-        });
+        super::hear(&mut desk, 1, line("阿青", "你好"));
         assert_eq!(rig.received("session.send").len(), 1, "{reason}");
     }
 }

@@ -14,12 +14,11 @@ mod models;
 mod notify;
 mod parts;
 mod people;
-pub mod round;
+mod round;
 pub mod service;
 mod settings;
 mod turns;
 pub mod words;
-mod writing;
 
 pub use desk::Hitch;
 pub use mic::{MicState, MicStatus};

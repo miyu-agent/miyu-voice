@@ -1,18 +1,17 @@
 //! 施工 LV-9：场景（订阅不上不切、身份跟着场所换、别的包是 `busy`、只有打开的那个包能关、说明每个会话只记一次）、文字参与者
-//! 的行（行号直接对上序号、补上名字作为事实）、每一轮记在开始它的那个会话里。
+//! 的行、每一轮记在开始它的那个会话里。
 
 use std::sync::mpsc::sync_channel;
 
 use miyu_ext::{FakeCore, MethodError};
 use serde_json::{Value, json};
 use voice_engine::{Heard, Thought};
-use voice_floor::Reason;
 
-use super::{calls, desk, line, post, push, rig, start};
-use crate::host::desk::{Desk, SceneRequest, Work};
-use crate::host::writing::Class;
+use super::{begin, desk, line, notices, params, rig, text};
+use crate::host::desk::{Desk, SPOKEN, SceneRequest, Text, Work};
+use crate::host::words::since::{Item, Kind};
 
-fn request(on: bool, session: &str, from: &str) -> SceneRequest {
+pub(super) fn request(on: bool, session: &str, from: &str) -> SceneRequest {
     SceneRequest {
         on,
         venue: if on {
@@ -41,7 +40,7 @@ fn scene(desk: &mut Desk, request: SceneRequest) -> Result<(), MethodError> {
 }
 
 /// 假核心：订阅 `missing` 回没有这个会话，取消订阅回 `{}`。
-fn live_rig() -> (FakeCore, miyu_ext::Core) {
+pub(super) fn live_rig() -> (FakeCore, miyu_ext::Core) {
     let (core, client, _) = rig();
     core.answer("subscribe", |params| {
         if params["session"] == "missing" {
@@ -52,15 +51,6 @@ fn live_rig() -> (FakeCore, miyu_ext::Core) {
     });
     core.answer("unsubscribe", |_| Ok(json!({})));
     (core, client)
-}
-
-/// 调用里某个方法的参数。
-fn params(core: &FakeCore, method: &str) -> Vec<Value> {
-    calls(core)
-        .into_iter()
-        .filter(|(name, _)| name == method)
-        .map(|(_, params)| params)
-        .collect()
 }
 
 #[test]
@@ -83,15 +73,9 @@ fn a_refused_subscription_does_not_switch_and_a_scene_takes_its_own_identities()
     assert_eq!(notes.len(), 2);
     assert_eq!(notes[1]["session"], "live-1");
     assert_eq!(notes[1]["facts"], notes[0]["facts"]);
-    desk.handle(Work::Record {
-        id: "L1".to_string(),
-        line: line("阿青", "大家好。"),
-    });
-    desk.handle(Work::Record {
-        id: "L2".to_string(),
-        line: line("#2", "你好。"),
-    });
-    desk.handle(Work::Start(start(1, Reason::Addressed, &["L1"])));
+    super::hear(&mut desk, 1, line("阿青", "大家好。"));
+    super::hear(&mut desk, 2, line("#2", "你好。"));
+    begin(&mut desk, 1, &[SPOKEN + 1]);
     let sent: Vec<(Value, Value)> = params(&core, "session.send")
         .iter()
         .map(|params| (params["session"].clone(), params["as"]["external"].clone()))
@@ -103,12 +87,10 @@ fn a_refused_subscription_does_not_switch_and_a_scene_takes_its_own_identities()
             (json!("live-1"), json!("live:#2")),
         ]
     );
+    let respond = params(&core, "session.respond").pop().unwrap();
     assert_eq!(
-        params(&core, "session.respond"),
-        // 施工 LV-12：主人（阿青）确定地对它说的那一行，带 `direct`。
-        [
-            json!({"session": "live-1", "to": [10], "tail": "<turn-note>阿青 just spoke to you.</turn-note>", "direct": true})
-        ]
+        (&respond["session"], &respond["to"]),
+        (&json!("live-1"), &json!([10]))
     );
 }
 
@@ -148,10 +130,7 @@ fn only_the_opener_changes_or_closes_the_scene() {
         ]
     );
     assert_eq!(scene(&mut desk, request(false, "", "fake-live")), Ok(()));
-    desk.handle(Work::Record {
-        id: "L1".to_string(),
-        line: line("阿青", "回来了。"),
-    });
+    super::hear(&mut desk, 1, line("阿青", "回来了。"));
     let last = params(&core, "session.send").pop().unwrap();
     assert_eq!(
         (&last["session"], &last["as"]["external"]),
@@ -159,83 +138,58 @@ fn only_the_opener_changes_or_closes_the_scene() {
     );
 }
 
-/// 文字的行：行号直接对上交进来的序号，不再记一遍；文字一交来就开轮（施工 LV-43），带「只回这几条」和「文字来了」；场控为它
-/// 开的轮不再开轮（绑上写好的那一段）；补上名字回的是回过的那一条，只作为事实。
-#[test]
-fn text_lines_map_to_their_numbers_and_thanks_go_in_as_a_fact() {
-    let (core, client) = live_rig();
-    let (mut desk, shared, _) = desk(&client);
-    desk.handle(Work::Open);
-    scene(&mut desk, request(true, "live-1", "fake-live")).unwrap();
-    post(&mut desk, &shared, 40, Class::Paid);
-    // 这一件的那一轮跑完了（主线空了），场控才为它开轮、之后开补谢。
-    push(
-        &mut desk,
-        &shared,
-        "live-1",
-        json!({"kind": "turn.started", "seq": 50, "turn": 50, "body": {"triggers": [40]}}),
-    );
-    push(
-        &mut desk,
-        &shared,
-        "live-1",
-        json!({"kind": "turn.ended", "seq": 60, "turn": 50, "body": {"reason": "completed"}}),
-    );
-    desk.handle(Work::Start(start(1, Reason::Paid, &["T40"])));
-    desk.handle(Work::Start(start(2, Reason::Thanks, &["T40"])));
-    assert!(params(&core, "session.send").is_empty());
-    assert_eq!(
-        params(&core, "session.respond"),
-        [
-            json!({"session": "live-1", "to": [40],
-                   "facts": [{"kind": "another-line", "text":
-                   "<another-line>You are replying to msg=m40 only. Other messages are handled separately.</another-line>"}]}),
-            json!({"session": "live-1", "facts": [{"kind": "voice",
-                   "text": "<turn-note>Your last reply did not say the name of the sender of a gift or paid message: 样本观众.</turn-note>"}]}),
-        ]
-    );
-}
-
-/// 换场景时旧会话里在跑的一轮当场打断（施工 LV-43：换场景收掉以前的活），以后才到的打断、没说出来不再记（旧会话的「没说出来」
-/// 不记，LV-37 决定第 5 条）；回的行都在旧会话里的轮不开始。
+/// 换场景：旧会话里在跑的一轮当场打断，用它自己的会话；没回的文字推 `switched`；以后才到的打断不再打，没念完的不记进新的会话；回的
+/// 都在旧会话里的轮开不了；换走以后才轮到的旧会话的文字不要。
 #[test]
 fn a_switch_stops_the_old_round_and_late_news_about_it_is_dropped() {
     let (core, client) = live_rig();
-    let (mut desk, _, thoughts) = desk(&client);
+    let (mut desk, shared, engine) = desk(&client);
+    let got = notices(&shared);
     desk.handle(Work::Open);
-    desk.handle(Work::Record {
-        id: "L1".to_string(),
-        line: line("阿青", "讲个故事。"),
+    super::hear(&mut desk, 1, line("阿青", "讲个故事。"));
+    text(&mut desk, 40, Kind::Chat, false);
+    begin(&mut desk, 1, &[SPOKEN + 1]);
+    desk.handle(Work::Cut {
+        heard: Some(Heard::default()),
+        unsaid: vec!["从前。".to_string()],
     });
-    desk.handle(Work::Start(start(1, Reason::Addressed, &["L1"])));
     scene(&mut desk, request(true, "live-1", "fake-live")).unwrap();
-    desk.handle(Work::Interrupt {
-        round: 1,
-        heard: Heard::default(),
-    });
-    desk.handle(Work::Unsaid {
-        round: 1,
-        texts: vec!["从前。".to_string()],
-    });
-    desk.handle(Work::Start(start(2, Reason::Addressed, &["L1"])));
+    assert_eq!(engine.take(), [Thought::Failed { round: 1 }]);
+    assert_eq!(
+        *got.lock().unwrap(),
+        [json!({"kind": "dropped", "seq": 40, "why": "switched"})]
+    );
+    desk.handle(Work::Interrupt { round: 1 });
+    begin(&mut desk, 2, &[SPOKEN + 1]);
+    let late = Text {
+        session: "s1".to_string(),
+        seq: 41,
+        item: Item {
+            kind: Kind::Chat,
+            msg: "m41".to_string(),
+            named: false,
+            pressed: false,
+        },
+        owner: false,
+    };
+    desk.handle(Work::Text(late));
+    begin(&mut desk, 3, &[41]);
+    assert_eq!(
+        engine.take(),
+        [Thought::Failed { round: 2 }, Thought::Failed { round: 3 }]
+    );
     assert_eq!(
         params(&core, "session.interrupt"),
         [json!({"session": "s1", "queued": "keep"})]
     );
-    let notes: Vec<Value> = params(&core, "session.note")
-        .iter()
-        .map(|params| params["session"].clone())
-        .collect();
-    assert_eq!(
-        notes,
-        [json!("s1"), json!("live-1")],
-        "只有两个会话头一回的说明"
-    );
-    assert_eq!(params(&core, "session.respond").len(), 1);
-    assert_eq!(
-        *thoughts.lock().unwrap(),
-        [Thought::Direct { round: 1 }, Thought::Ended { round: 2 }]
-    );
+    text(&mut desk, 42, Kind::Chat, false);
+    begin(&mut desk, 4, &[42]);
+    let notes = params(&core, "session.note");
+    let notes: Vec<&Value> = notes.iter().map(|params| &params["session"]).collect();
+    assert_eq!(notes, ["s1", "live-1"], "只有两个会话头一回的说明");
+    let responds = params(&core, "session.respond");
+    let responds: Vec<&Value> = responds.iter().map(|params| &params["session"]).collect();
+    assert_eq!(responds, ["s1", "live-1"]);
 }
 
 /// 场景里的会话被删了：回到自己的会话，这一句不重发。
@@ -252,10 +206,7 @@ fn a_deleted_scene_session_falls_back_to_the_own_one() {
             Ok(json!({"events": [70]}))
         }
     });
-    desk.handle(Work::Record {
-        id: "L1".to_string(),
-        line: line("阿青", "还在吗？"),
-    });
+    super::hear(&mut desk, 1, line("阿青", "还在吗？"));
     assert!(shared.scene.lock().unwrap().is_none());
     assert_eq!(shared.session.lock().unwrap().as_deref(), Some("s2"));
     let sent: Vec<Value> = params(&core, "session.send")
@@ -296,40 +247,7 @@ fn a_scene_keeps_only_the_banned_count_and_a_lost_scene_voids_it() {
     core.answer("session.send", |_| {
         Err(json!({"code": -32010, "message": "gone", "data": {"reason": "session_not_found"}}))
     });
-    desk.handle(Work::Record {
-        id: "L1".to_string(),
-        line: line("阿青", "还在吗？"),
-    });
+    super::hear(&mut desk, 1, line("阿青", "还在吗？"));
     assert!(shared.scene.lock().unwrap().is_none());
     assert_eq!(voided.load(std::sync::atomic::Ordering::SeqCst), 1);
-}
-
-/// 施工 LV-81：场景里在写的回答知道一条只念头一段（写完一条告诉引擎从头看）；关掉、场景里的会话没了以后不再这样。
-#[test]
-fn the_writing_side_follows_the_scene_too() {
-    let next = |close: Option<bool>| {
-        let (_core, client) = live_rig();
-        let (mut desk, shared, thoughts) = desk(&client);
-        desk.handle(Work::Open);
-        scene(&mut desk, request(true, "live-1", "fake-live")).unwrap();
-        match close {
-            Some(true) => scene(&mut desk, request(false, "", "fake-live")).unwrap(),
-            Some(false) => desk.lost_scene(),
-            None => {}
-        }
-        let session = shared.session.lock().unwrap().clone().unwrap();
-        desk.handle(Work::Start(start(1, Reason::Silence, &[])));
-        for event in [
-            json!({"kind": "turn.started", "seq": 99, "turn": 99, "body": {"trigger": 98}}),
-            json!({"kind": "message.assistant", "turn": 99, "body": {"seen": 0, "blocks": []}}),
-        ] {
-            super::push(&mut desk, &shared, &session, event);
-        }
-        let got = thoughts.lock().unwrap().clone();
-        assert!(got.contains(&Thought::Started { round: 1 }), "{got:?}");
-        got.contains(&Thought::Next { round: 1 })
-    };
-    assert!(next(None));
-    assert!(!next(Some(true)));
-    assert!(!next(Some(false)));
 }

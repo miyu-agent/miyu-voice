@@ -2,7 +2,6 @@
 
 use std::fmt;
 
-use voice_floor::{Kind, To, Written};
 use voice_hear::{Confidence, RATE, Who};
 
 /// 认不出是谁的说话人写成这个记号。登记的人用名字，自动归出来的人用 `#编号`。
@@ -78,15 +77,17 @@ pub struct Line {
     pub end: u64,
     /// 说了什么。
     pub text: String,
-    /// 对谁说的。
-    pub to: To,
-    /// 判成对 AI 说的，只因为 AI 刚说完他就说了话（[`voice_floor::Basis::Reply`]，施工 LV-84）：没有叫名字，也没有按键。
-    pub reply: bool,
+    /// 是不是主人说的（[`crate::Brain::owners`]）。
+    pub owner: bool,
+    /// 叫了 AI 的名字（按读音比）。
+    pub named: bool,
+    /// 按了「对它说」以后说的第一句。
+    pub pressed: bool,
     /// 认人的把握程度（施工 LV-6）：「可能」的，头脑写说话人时可以标出来。
     pub confidence: Confidence,
 }
 
-/// 听到了哪里：打断一轮时交给头脑。
+/// 念到了哪里：没念完的一轮交给头脑。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Heard {
     /// 完整播完的那几句的文字（照先后）。
@@ -125,13 +126,17 @@ pub enum Played {
     Failed(String),
 }
 
-/// 头脑往回报的事件。`round` 是 [`crate::Brain::start`] 给的轮的编号。
+/// 头脑往回报的一轮的事。`round` 是 [`crate::Brain::open`] 给的编号，外面开的一轮由头脑编。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Thought {
-    /// 这一轮开始了。
-    Started {
-        /// 哪一轮。
+    /// 外面开的一轮（子代理的回报、主人在网页上打的字）开始写了，要等手上那一轮的结束报完了再报。
+    Foreign {
+        /// 哪一轮，和引擎自己开的不重。
         round: u64,
+        /// 开它的那条内容的编号。
+        id: u64,
+        /// 是主人打的字。
+        owner: bool,
     },
     /// 出了一段字（一个字、半句、几句都可以）。
     Text {
@@ -145,90 +150,58 @@ pub enum Thought {
         /// 哪一轮。
         round: u64,
     },
-    /// 人对 AI 说的一句怎么接的（[`crate::Brain::merge`] 的回话，施工 LV-83）：照交来的先后，一句一个。
-    Took {
-        /// 哪一轮。
-        round: u64,
-        /// 怎么接的。
-        how: voice_floor::Took,
-    },
-    /// 人的话并进了还没出声的这一轮以后（施工 LV-83）：听过它又写了新的，以前写的不要了（`keep` 是假，新写的跟着来）；或者
-    /// 不会再写了，以前写的照常说（`keep` 是真）。那时已经出声的不管它。
-    Revised {
-        /// 哪一轮。
-        round: u64,
-        /// 以前写的还要不要。
-        keep: bool,
-    },
     /// 开始用工具。
-    ToolStarted {
+    Working {
         /// 哪一轮。
         round: u64,
     },
-    /// 工具回来了。
-    ToolReturned {
+    /// 一句话并进去成没成（[`crate::Brain::join`]）；没成的就是这一轮已经结束了。每一次都要报。
+    Joined {
         /// 哪一轮。
         round: u64,
+        /// 哪一句话。
+        id: u64,
+        /// 成没成。
+        joined: bool,
     },
-    /// 这一轮结束了。
+    /// 结束了；一句都没写的就是它选择不说。
     Ended {
         /// 哪一轮。
         round: u64,
     },
-    /// 这一轮（或者并进它的几行）向核心担保了是主人直接对 AI 说的（`session.respond` 的 `direct`，施工 LV-12）：光调工具、
-    /// 不说话也不收住它（施工 LV-19）。
-    Direct {
+    /// 出错，结束了。
+    Failed {
         /// 哪一轮。
         round: u64,
     },
-    /// 这一轮被人从外面打断了（施工 LV-51：人在界面里按了停，不是场控打断的）：正在播的停下、排着的丢掉、留着的作废，
-    /// 告诉头脑的是「收住」（[`crate::Brain::cancel`]），不报听到了哪里。
+    /// 有人在界面里按了停止：当「让它停」。
     Stopped {
         /// 哪一轮。
         round: u64,
     },
 }
 
-impl Thought {
-    /// 哪一轮。
-    #[must_use]
-    pub fn round(&self) -> u64 {
-        match self {
-            Thought::Started { round }
-            | Thought::Text { round, .. }
-            | Thought::ToolStarted { round }
-            | Thought::ToolReturned { round }
-            | Thought::Ended { round }
-            | Thought::Direct { round }
-            | Thought::Next { round }
-            | Thought::Took { round, .. }
-            | Thought::Revised { round, .. }
-            | Thought::Stopped { round } => *round,
-        }
-    }
-}
-
-/// 嘴往回报的事件。`id` 是 [`crate::Job::Play`] 里那一句的编号。
+/// 嘴往回报的事件。`id` 是 [`crate::Job::Play`] 里那一次播放的编号。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Spoken {
     /// 开始播了。
     Started {
-        /// 哪一句。
+        /// 哪一次。
         id: u64,
     },
     /// 播完了。
     Ended {
-        /// 哪一句。
+        /// 哪一次。
         id: u64,
     },
     /// 被停了。
     Stopped {
-        /// 哪一句。
+        /// 哪一次。
         id: u64,
     },
     /// 出错了。
     Failed {
-        /// 哪一句。
+        /// 哪一次。
         id: u64,
         /// 说明。
         error: String,
@@ -238,20 +211,35 @@ pub enum Spoken {
 /// 人的控制。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
-    /// 「对它说」开或者关。
-    Address(bool),
+    /// 「对它说」开了、关了：开的结束安静期，记下按过（[`Line::pressed`]）。
+    Talk(bool),
     /// 「让它停」。
-    Hush,
-    /// 自己开口的两种轮（不确定、安静了很久）开还是关（施工 LV-55，[`voice_floor::Event::Proactive`]）。
-    Proactive(bool),
-    /// 换了会话（施工 LV-11）：场控换会话（[`voice_floor::Event::Switch`]），「对谁说」忘掉和会话有关的短期状态（最近的
-    /// 文字、接话的窗口、「对它说」的开关）。花名册、认人、说过的话照旧；行号的本子里旧的行留着（宿主靠它把迟到的打断
-    /// 记回旧的会话），但场控已经忘了它们，不会再因为它们开始一轮。
-    Switch {
-        /// 换过去的会话里普通的文字要离 AI 上次说完多久（毫秒，施工 LV-17），和换会话一起交给场控；`None` 用场控配置里的。
-        plain_after: Option<u64>,
-        /// 换过去的会话里一轮最多说多久（毫秒，施工 LV-23），和换会话一起交给场控；`None`、0 没有这道闸。
-        speak_max: Option<u64>,
+    Stop,
+    /// 换了会话（施工 LV-11）：全部停下，以前的内容都不回了，也没有安静期。
+    Scene,
+}
+
+/// 文字参与者来的一条。`id` 由头脑编，和 [`crate::Brain::record`] 交回的、外面开的一轮的都不重。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Written {
+    /// 一条弹幕。
+    Chat {
+        /// 编号。
+        id: u64,
+    },
+    /// 一份礼物、一条付费的，和要念到的名字；没有名字可念的是空的。
+    Paid {
+        /// 编号。
+        id: u64,
+        /// 名字。
+        names: Vec<String>,
+    },
+    /// 主人自己打的字：当人说的话。
+    Owner {
+        /// 编号。
+        id: u64,
+        /// 字。
+        text: String,
     },
 }
 
@@ -304,7 +292,7 @@ pub enum Msg {
     /// 人的控制。
     Control(Control),
     /// 声音已经有了的一句（施工 LV-12：模型调朗读工具交出的语音）：不再合成，排在这一轮已经交来的文字句子后面，其余和合成好的
-    /// 句子一样交给场控。`text` 是它的文字（字幕、没说出来的句子用），可以是空的。
+    /// 句子一样。`text` 是它的文字（字幕、没念的句子用），可以是空的。
     Voice {
         /// 哪一轮。
         round: u64,
@@ -317,25 +305,8 @@ pub enum Msg {
     Brief(bool),
     /// 念之前的禁词（施工 LV-14）：换成这一份词表，空的就是不过滤。
     Banned(Vec<String>),
-    /// 文字参与者来了一条（施工 LV-9）：`id` 是这一行的编号（调用者定，和头脑交回的行号不撞），`from` 是发的人。
+    /// 文字参与者来了一条（施工 LV-9）。
     Written(Written),
-    /// 宿主报这个单位有话可播了（施工 LV-37）：交给场控 `Event::Ready`。
-    Ready {
-        /// 单位的编号。
-        id: String,
-    },
-    /// 宿主撤掉一个还没开轮的单位（施工 LV-37）：交给场控 `Event::Withdraw`。
-    Withdraw {
-        /// 单位的编号。
-        id: String,
-    },
-    /// 宿主建一个后续（施工 LV-37）：交给场控 `Event::Follow`。
-    Follow {
-        /// 单位的编号。
-        id: String,
-        /// 种类。
-        kind: Kind,
-    },
     /// 到点了（[`crate::Heart::deadline`] 说的时刻）。
     Tick,
 }

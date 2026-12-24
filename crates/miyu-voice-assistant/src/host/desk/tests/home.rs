@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use super::{Desk, Shared, Work, calls, line, rig};
-use crate::host::desk::Hitch;
+use crate::host::desk::{Hitch, SPOKEN, TalkBrain};
 use crate::host::home::Home;
 use crate::host::journal::Journal;
 
@@ -91,10 +91,7 @@ fn everyone_heard_in_the_owners_chat_is_recorded_as_the_owner_and_a_lost_session
     let (core, client, _) = rig();
     let (mut desk, _) = voice_desk(&client, "");
     desk.handle(Work::Open);
-    desk.handle(Work::Record {
-        id: "L1".to_string(),
-        line: line("#2", "今天天气怎么样"),
-    });
+    super::hear(&mut desk, 1, line("#2", "今天天气怎么样"));
     let sends = sent(&core, "session.send");
     assert_eq!(sends[0]["as"], json!({"external": "voice:owner"}));
     assert_eq!(sends[0]["session"], "s1");
@@ -106,10 +103,7 @@ fn everyone_heard_in_the_owners_chat_is_recorded_as_the_owner_and_a_lost_session
             Ok(json!({"events": [30]}))
         }
     });
-    desk.handle(Work::Record {
-        id: "L2".to_string(),
-        line: line("阿青", "现在几点"),
-    });
+    super::hear(&mut desk, 2, line("阿青", "现在几点"));
     let sends = sent(&core, "session.send");
     let sessions: Vec<&Value> = sends.iter().map(|params| &params["session"]).collect();
     assert_eq!(sessions[1..], [&json!("s1"), &json!("s2")]);
@@ -132,10 +126,7 @@ fn a_sentence_that_cannot_be_recorded_is_told_to_the_assistant() {
     core.answer("session.send", |_| {
         Err(json!({"code": -32010, "message": "no", "data": {"reason": "needs_approval"}}))
     });
-    desk.handle(Work::Record {
-        id: "L1".to_string(),
-        line: line("阿青", "在吗"),
-    });
+    super::hear(&mut desk, 1, line("阿青", "在吗"));
     assert_eq!(*told.lock().unwrap(), ["needs_approval"]);
     assert_eq!(
         sent(&core, "venue.session").len(),
@@ -144,22 +135,36 @@ fn a_sentence_that_cannot_be_recorded_is_told_to_the_assistant() {
     );
 }
 
-/// 施工 LV-55：主人私聊里对它说的那一轮不带「谁对你说了话」那一句（私聊只有主人；原来的语音助手也不写）。
+/// 唤醒词对话（施工 LV-91 第 3、11 条）：不写「当前情况」，也不写要补的名字；主人的声音确定认出来的就担保 `direct`，不用叫名字。一直
+/// 在听的（有 `stay_silent`）照别处：写那一句，叫了名字或者按了键才担保。
 #[test]
-fn an_addressed_round_in_the_owners_chat_has_no_tail() {
-    let (core, client, _) = rig();
-    let (mut desk, _) = voice_desk(&client, "");
-    desk.handle(Work::Open);
-    desk.handle(Work::Record {
-        id: "L1".to_string(),
-        line: line("#1", "现在几点"),
+fn a_conversation_has_no_note_and_listening_all_the_time_has_one() {
+    for always in [false, true] {
+        let (core, client, _) = rig();
+        let (mut desk, shared) = voice_desk(&client, "");
+        if always {
+            let plugins = vec!["voice-assistant-silent".to_string()];
+            *shared.plugins.lock().unwrap() = Some(plugins);
+        }
+        assert_eq!((shared.private(), shared.talk()), (true, !always));
+        desk.handle(Work::Open);
+        super::hear(&mut desk, 1, line("阿青", "现在几点"));
+        desk.handle(Work::Begin {
+            round: 1,
+            items: vec![SPOKEN + 1],
+            names: vec!["云朵".to_string()],
+        });
+        let respond = &sent(&core, "session.respond")[0];
+        assert_eq!(respond["to"], json!([10]));
+        assert_eq!(respond.get("tail").is_some(), always, "{respond}");
+        assert_eq!(respond.get("direct").is_some(), !always, "{respond}");
+    }
+    // 谁说的都算主人：引擎那一头照它。
+    let shared = Arc::new(Shared {
+        home: voice_home(),
+        ..Shared::default()
     });
-    desk.handle(Work::Start(super::start(
-        1,
-        voice_floor::Reason::Addressed,
-        &["L1"],
-    )));
-    let responds = sent(&core, "session.respond");
-    assert_eq!(responds.len(), 1);
-    assert!(responds[0].get("tail").is_none(), "{}", responds[0]);
+    let (work, _queue) = std::sync::mpsc::channel();
+    let brain = TalkBrain::new(work, shared);
+    assert_eq!(voice_engine::Brain::owners(&brain), None);
 }

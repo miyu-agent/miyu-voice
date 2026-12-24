@@ -1,4 +1,4 @@
-//! 调核心的那一层（施工 LV-5 第二节乙、LV-9、LV-43）：引擎在心脏的线程上叫 [`TalkBrain`]，它马上回（行号自己发），把要调核心的事
+//! 调核心的那一层（施工 LV-5 第二节乙、LV-9、LV-43）：引擎在心脏的线程上叫 [`TalkBrain`]，它马上回（编号自己发），把要调核心的事
 //! 排进一条队列；[`Desk`] 在自己的一个线程上照先后做。
 //!
 //! 会话：平台 `talk`，场所 `talk:local`，群，沙盒关掉，不显示图片（`venue.session`）。新造的会话记一次「回答是念出来的」
@@ -8,51 +8,50 @@
 //! 重开一个、这一句重发一次（施工 VO-54）。
 //!
 //! 场景（施工 LV-9，`scene.rs`）：别的包经总线把一个 `live` 的场所会话交过来，场所、会话、主人的身份、别人身份的前缀作为一组
-//! （[`Place`]）一起换。文字参与者的一行（`T<序号>`）由交进来的那一方记进会话，这里只把行号和序号对上（[`Work::Text`]）。
+//! （[`Place`]）一起换。文字参与者的一行由交进来的那一方记进会话，这里只记下它是什么（[`Work::Text`]）。
 //!
-//! 施工 LV-43 起开轮、打断都由「在写的回答」（[`crate::host::writing`]，在 [`Shared::writing`] 里，一把锁）决定：头脑的事、引擎的
-//! 一轮结束、调核心的结果、钟（每秒一次）交给它（`rounds.rs`），它交回的事里交引擎的在锁里当场交（[`Shared::apply`]），调核心的
-//! 照先后做（`core.rs`），做完把结果再交回去；做的时候生出来的排在自己的一条队里先做。
+//! 施工 LV-91 起什么时候开轮、并进、打断由引擎（`voice-turn`）定，核心那一头的一轮照 [`crate::host::round`] 走。引擎的动作、核心推来的
+//! 事件、画面、方法交来的都排进同一条队（[`Work`]），由这一个线程照先后做；`session.respond` 一回来就把结果交回去，它带来的事都做完
+//! 了才取下一件。队不限长、排的一头都不等：少一条「结束了」这里就再也不开口，等的话 `miyu-ext` 收推送的那个线程、引擎的心脏
+//! 都压住。钟只在队空了的时候到点，所以总在已经排着的后面。
 
 mod book;
 pub(crate) mod brain;
 mod core;
 mod look;
-mod rounds;
 mod scene;
 mod shared;
 mod standing;
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use miyu_ext::{Core, CoreError, MethodError};
 use serde_json::{Value, json};
 use voice_engine::{Heard, Line};
-use voice_floor::Start;
 
+use crate::host::home::Home;
 use crate::host::journal::Journal;
-use crate::host::writing::{Do, In};
+use crate::host::round::{Do, Rounds};
 
-use book::{Booked, Toward};
+use book::Booked;
+pub use book::Text;
 pub use brain::TalkBrain;
 pub use scene::{Scene, SceneRequest};
 pub(crate) use shared::lock;
 pub use shared::{Hitch, Listener, Shared, now_ms};
 
-use crate::host::home::Home;
-
-/// 排着要调核心的事最多几件；满了丢新来的、记一笔（引擎的心脏不能等）。
-pub const QUEUE_MAX: usize = 256;
 /// 记着哪些会话里记过「回答是念出来的」。
 const NOTED_MAX: usize = 64;
-/// 记着几轮的当前情况（开轮时写 `tail` 用）、几轮的回的序号（字幕用）。
-const STARTS_MAX: usize = 64;
-/// 钟：多久交一次 `Tick`。
-const TICK: Duration = Duration::from_secs(1);
+/// 记着几轮交给它的是哪几条（字幕用）。
+const ROUNDS_MAX: usize = 64;
+
+/// 人说的话的编号从这里往上编；比它小的是文字，编号就是它在会话里的序号。
+pub const SPOKEN: u64 = 1 << 40;
+/// 开了外面那一轮的一条的编号：这个数加上它的序号。
+pub const OUTSIDE: u64 = 1 << 41;
 
 /// 要调核心的一件事。
 #[derive(Debug, Clone)]
@@ -72,68 +71,66 @@ pub enum Work {
         /// 不找回已有的，另开一个。
         fresh: bool,
     },
-    /// 记一行台本，`id` 是交给引擎的行号。
+    /// 记一行台本，`id` 是交给引擎的编号。
     Record {
-        /// 行号。
-        id: String,
+        /// 编号。
+        id: u64,
         /// 这一行。
         line: Line,
     },
-    /// 场控开了一轮。
-    Start(Start),
-    /// 场控请写这几条文字的回答（施工 LV-70）。
-    Invite {
-        /// 行号。
-        ids: Vec<String>,
-    },
-    /// 场控收回请了的一个单位（施工 LV-70）。
-    Recall {
-        /// 单位的编号。
-        id: String,
-    },
-    /// 场控说这几条文字不回了（施工 LV-70）。
-    Late {
-        /// 行号。
-        ids: Vec<String>,
-    },
-    /// 并进几行。
-    Merge {
+    /// 文字参与者的一条（施工 LV-9）：已经由交进来的一方记进了会话。
+    Text(Text),
+    /// 引擎开了一轮。
+    Begin {
         /// 哪一轮。
         round: u64,
-        /// 行号。
-        lines: Vec<String>,
-        /// 那一轮还没有出声（施工 LV-83）。
-        quiet: bool,
+        /// 交给它的几条。
+        items: Vec<u64>,
+        /// 上一次没念到、要补的名字。
+        names: Vec<String>,
+    },
+    /// 把一句话并进一轮。
+    Join {
+        /// 哪一轮。
+        round: u64,
+        /// 哪一条。
+        id: u64,
     },
     /// 打断一轮。
     Interrupt {
         /// 哪一轮。
         round: u64,
-        /// 听到了哪里。
-        heard: Heard,
     },
-    /// 收住一轮（施工 LV-23：说够了）。
-    Cancel {
-        /// 哪一轮。
+    /// 一轮没念完：念到了哪里、一个字都没念的几句。
+    Cut {
+        /// 念到了哪里，没有停在半句上的不带。
+        heard: Option<Heard>,
+        /// 没念的几句。
+        unsaid: Vec<String>,
+    },
+    /// 一条内容有结局了。
+    Settle {
+        /// 哪一条。
+        id: u64,
+        /// 没有回的是为什么；回了的没有。
+        lost: Option<Unanswered>,
+    },
+    /// 核心推来的一条事件。
+    Pushed {
+        /// 哪个会话的。
+        session: String,
+        /// 事件。
+        event: Value,
+    },
+    /// 画面回来了（施工 LV-79）。
+    Looked {
+        /// 哪一轮要的。
         round: u64,
+        /// 它在会话里的序号；没有的、拿不到的是空的。
+        look: Option<u64>,
     },
-    /// 有人口头让它停（施工 LV-47 乙）：引擎已经停了，在写的回答照「让它停」收拾。
-    Hushed,
-    /// 没说出来的句子。
-    Unsaid {
-        /// 哪一轮。
-        round: u64,
-        /// 这几句。
-        texts: Vec<String>,
-    },
-    /// 引擎记下一轮到头了（施工 LV-43，`journal.rs` 的 `EngineLog`）：正常结束、它选择不说、被打断（打断的「听到了哪里」由
-    /// [`Work::Interrupt`] 交）。
-    Over {
-        /// 哪一轮。
-        round: u64,
-        /// 被打断的（含收住的）。
-        cut: bool,
-    },
+    /// 钟。
+    Tick,
     /// 打开、换、关掉场景（施工 LV-9）；做完把结果交回 `reply`。
     Scene {
         /// 要做什么。
@@ -141,21 +138,19 @@ pub enum Work {
         /// 结果交到哪里。
         reply: SyncSender<Result<(), MethodError>>,
     },
-    /// 文字参与者的一行（施工 LV-9）：已经由交进来的一方记进了会话，序号是 `seq`；行号 `id` 交给了引擎。
-    Text {
-        /// 行号（`T<序号>`）。
-        id: String,
-        /// 会话里的序号。
-        seq: u64,
-        /// 发的人。
-        from: String,
-        /// 付费的：致谢里必须说到的词（补上名字时用）。
-        words: Vec<String>,
-        /// 主人自己打的（`external` 是场景的 `owner`，施工 LV-79）。
-        owner: bool,
-    },
-    /// 「在写的回答」在别的线程上交回的、要调核心的一件事（施工 LV-43）。
-    Core(Do),
+}
+
+/// 一条内容为什么没有回。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unanswered {
+    /// 模型看过了，选择不说。
+    Silent,
+    /// 让它停。
+    Stopped,
+    /// 换了会话。
+    Switched,
+    /// 积得太多挤掉了；付费的是来了几次都没有念到名字。
+    Late,
 }
 
 /// 一组一起换的：场所、主人的身份、别人身份的前缀（场所的平台）。
@@ -181,14 +176,6 @@ impl Place {
     }
 }
 
-/// 场控开的一轮开轮时要的：当前情况、回的最后一行的说话人、付费的词（写 `tail` 用）。
-#[derive(Debug, Clone)]
-struct Begun {
-    start: Start,
-    speaker: Option<String>,
-    words: Vec<String>,
-}
-
 /// 照先后调核心的那一个。
 pub struct Desk {
     core: Core,
@@ -199,12 +186,16 @@ pub struct Desk {
     preset: String,
     /// 现在的场所。
     place: Place,
-    /// 行号 → 会话里的序号、说话人。
-    lines: VecDeque<Booked>,
-    /// 场控开的轮的当前情况（开轮时写 `tail`）。
-    begun: VecDeque<(u64, Begun)>,
-    /// 收住了的轮（引擎接着报的那一轮到头算收住，不算打断）。
-    cancelled: BTreeSet<u64>,
+    /// 还没有结局的每一条，照编号。
+    lines: BTreeMap<u64, Booked>,
+    /// 核心那一头的轮；它要做的、还没做的几件；它看的钟（毫秒，只往前走）。
+    rounds: Rounds,
+    todos: VecDeque<Do>,
+    clock: Box<dyn Fn() -> u64 + Send>,
+    /// 念到哪里、哪几句没念：攒着，开下一轮以前记。
+    facts: Vec<String>,
+    /// 现在的场景给得了画面（施工 LV-79）。
+    looks: bool,
     /// 记过「回答是念出来的」的会话。
     noted: VecDeque<String>,
     /// 核心认不认常驻的事实（施工 LV-55 接核心 KF-1，`standing.rs`）：没试过的是 `None`。
@@ -214,8 +205,6 @@ pub struct Desk {
     /// 平台消息编号的前缀（这个进程起来的时刻）和序号。
     stamp: u128,
     sent: u64,
-    /// 自己做的时候生出来的调核心的事（先做，不经有上限的通道）。
-    local: VecDeque<Do>,
 }
 
 /// 会话没了（删了的也这样回）。
@@ -237,6 +226,7 @@ impl Desk {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis());
         let place = Place::home(&shared.home);
+        let began = Instant::now();
         Desk {
             core,
             shared,
@@ -244,35 +234,37 @@ impl Desk {
             persona,
             preset,
             place,
-            lines: VecDeque::new(),
-            begun: VecDeque::new(),
-            cancelled: BTreeSet::new(),
+            lines: BTreeMap::new(),
+            rounds: Rounds::default(),
+            todos: VecDeque::new(),
+            clock: Box::new(move || u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX)),
+            facts: Vec::new(),
+            looks: false,
             noted: VecDeque::new(),
             keep: None,
             kept: VecDeque::new(),
             stamp,
             sent: 0,
-            local: VecDeque::new(),
         }
     }
 
-    /// 一件件做，直到排事的一头都丢掉了；隔一秒交一次钟。
+    /// 一件件做，直到排事的一头都丢掉了。
     pub fn run(mut self, work: &Receiver<Work>) {
-        let mut ticked = std::time::Instant::now();
         loop {
-            match work.recv_timeout(TICK) {
+            let left = self.rounds.deadline();
+            let next = match left.map(|at| at.saturating_sub((self.clock)())) {
+                Some(left) => work.recv_timeout(Duration::from_millis(left)),
+                None => work.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match next {
                 Ok(next) => self.handle(next),
-                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => self.handle(Work::Tick),
                 Err(RecvTimeoutError::Disconnected) => break,
             }
-            if ticked.elapsed() >= TICK {
-                ticked = std::time::Instant::now();
-                self.feed(In::Tick);
-            }
         }
     }
 
-    /// 做一件，连同它生出来的调核心的事。
+    /// 做一件，连同它带来的事。
     pub fn handle(&mut self, work: Work) {
         match work {
             Work::Open => {
@@ -288,64 +280,39 @@ impl Desk {
             Work::People => self.people_changed(),
             Work::Model => self.model_changed(),
             Work::Record { id, line } => self.record(id, &line),
-            Work::Start(start) => self.start(start),
-            Work::Merge {
+            Work::Text(text) => self.text(text),
+            Work::Begin {
                 round,
-                lines,
-                quiet,
-            } => self.merge(round, &lines, quiet),
-            Work::Invite { ids } => {
-                self.journal.note("invite", json!({"ids": ids}));
-                self.feed(In::Invite { ids });
-            }
-            Work::Recall { id } => {
-                self.journal.note("recall", json!({"id": id}));
-                self.feed(In::Recall { id });
-            }
-            Work::Late { ids } => {
-                self.journal.note("late", json!({"ids": ids}));
-                self.feed(In::Late { ids });
-            }
-            Work::Interrupt { round, heard } => self.interrupt(round, heard),
-            Work::Cancel { round } => {
-                self.cancelled.insert(round);
-            }
-            Work::Unsaid { round, texts } => self.feed(In::Unsaid { round, texts }),
-            Work::Hushed => {
-                self.journal.note("hush", json!({"by": "voice"}));
-                self.shared.hushes.fetch_add(1, Ordering::SeqCst);
-                self.feed(In::Hush);
-            }
-            Work::Over { round, cut } => self.over(round, cut),
+                items,
+                names,
+            } => self.begin(round, &items, &names),
+            Work::Join { round, id } => self.join(round, id),
+            Work::Interrupt { round } => self.feed(|rounds| rounds.interrupt(round)),
+            Work::Cut { heard, unsaid } => self.cut(heard.as_ref(), &unsaid),
+            Work::Settle { id, lost } => self.settle(id, lost),
+            Work::Pushed { session, event } => self.pushed(&session, &event),
+            Work::Looked { round, look } => self.feed(|rounds| rounds.looked(round, look)),
+            Work::Tick => self.feed(Rounds::tick),
             Work::Scene { request, reply } => {
-                let _ = reply.try_send(self.scene(request));
+                let answer = self.scene(request);
+                self.carry_out();
+                let _ = reply.try_send(answer);
             }
-            Work::Text {
-                id,
-                seq,
-                from,
-                words,
-                owner,
-            } => self.book(Booked {
-                id,
-                seq,
-                name: from,
-                words,
-                toward: Toward::No,
-                direct: false,
-                owner,
-            }),
-            Work::Core(todo) => self.local.push_back(todo),
         }
-        while let Some(todo) = self.local.pop_front() {
-            self.core_do(todo);
-        }
+        self.carry_out();
+        self.count();
     }
 
-    /// 交给在写的回答一件事，它交回的调核心的事排进自己的队。
-    fn feed(&mut self, input: In) {
-        let core = self.shared.input(now_ms(), input);
-        self.local.extend(core);
+    /// 核心那一头的轮出了一件事，它要做的几件排着。
+    fn feed(&mut self, event: impl FnOnce(&mut Rounds)) {
+        let todos = self.rounds.at((self.clock)(), event);
+        self.todos.extend(todos);
+    }
+
+    fn carry_out(&mut self) {
+        while let Some(todo) = self.todos.pop_front() {
+            self.act(todo);
+        }
     }
 
     /// 现在的会话；还没开成的（起来时核心拒了）再开一次。
@@ -384,14 +351,17 @@ impl Desk {
             .any(|owner| owner == speaker)
     }
 
-    /// 换到 `place` 的会话 `session`：在写的回答跟着换（以前的全部收掉，施工 LV-43），行号的表清空。
+    /// 换到 `place` 的会话 `session`：手上的一轮、以前会话里的几条都不要了。
     fn switch(&mut self, place: Place, session: &str) {
         *lock(&self.shared.session) = Some(session.to_string());
         self.place = place;
-        self.lines.clear();
-        self.feed(In::Switch {
-            main: Some(session.to_string()),
-        });
+        self.looks = false;
+        self.facts.clear();
+        for id in self.lines.keys().copied().collect::<Vec<_>>() {
+            self.settle(id, Some(Unanswered::Switched));
+        }
+        let main = Some(session.to_string());
+        self.feed(|rounds| rounds.switch(main));
     }
 
     /// 记下 `session` 里记过「回答是念出来的」。

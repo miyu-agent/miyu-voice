@@ -436,7 +436,7 @@ impl Known {
         *lock(&self.shared.people) = text;
         // 核心认常驻事实的，人名那一句当场换掉（施工 LV-55 接 KF-1）。
         if changed && let Some(work) = self.shared.work.get() {
-            let _ = work.try_send(crate::host::desk::Work::People);
+            let _ = work.send(crate::host::desk::Work::People);
         }
     }
 }

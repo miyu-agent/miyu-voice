@@ -9,7 +9,7 @@ use crate::host::round::Respond;
 
 /// 谁开的一轮。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum By {
+pub(crate) enum By {
     #[default]
     Host,
     /// 外面的：开它的那一条。
@@ -20,42 +20,42 @@ pub(super) enum By {
 
 /// 在跑的一轮。
 #[derive(Debug, Clone, Default)]
-pub(super) struct Turn {
-    pub(super) id: u64,
-    pub(super) by: By,
+pub(crate) struct Turn {
+    pub(crate) id: u64,
+    pub(crate) by: By,
     /// 哪几轮的话开的它、并进了它。
-    pub(super) rounds: BTreeSet<u64>,
+    pub(crate) rounds: BTreeSet<u64>,
     /// 是接着哪几轮回并进来的话的。
-    pub(super) after: BTreeSet<u64>,
+    pub(crate) after: BTreeSet<u64>,
     /// 写过几段字。
-    pub(super) texts: u64,
+    pub(crate) texts: u64,
     /// 在路上的这一次请求看到了哪里。
     seen: u64,
     /// 并进来、还没看到的。
     joined: Vec<u64>,
     tools: Vec<&'static str>,
     /// 再也没有动静了。
-    pub(super) mute: bool,
+    pub(crate) mute: bool,
 }
 
 #[derive(Debug)]
-pub(super) struct Core {
-    pub(super) name: String,
+pub(crate) struct Core {
+    pub(crate) name: String,
     /// 记到了第几号。
-    pub(super) seq: u64,
-    pub(super) running: Option<Turn>,
+    pub(crate) seq: u64,
+    pub(crate) running: Option<Turn>,
     /// 当过触发的。
-    pub(super) answered: BTreeSet<u64>,
+    pub(crate) answered: BTreeSet<u64>,
     /// 来了、还没听到的回报、打的字。
     unheard: Vec<u64>,
     /// 结束了的。
-    pub(super) over: Vec<Turn>,
+    pub(crate) over: Vec<Turn>,
     /// 推给宿主的。
-    pub(super) pushes: Vec<Value>,
+    pub(crate) pushes: Vec<Value>,
 }
 
 impl Core {
-    pub(super) fn new(name: String) -> Core {
+    pub(crate) fn new(name: String) -> Core {
         Core {
             name,
             seq: 100,
@@ -67,13 +67,13 @@ impl Core {
         }
     }
 
-    pub(super) fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.seq += 1;
         self.seq
     }
 
     /// 收下一次 `session.respond`：回应里的 `events`。
-    pub(super) fn respond(&mut self, respond: &Respond) -> Vec<u64> {
+    pub(crate) fn respond(&mut self, respond: &Respond) -> Vec<u64> {
         let mut events = Vec::new();
         for seq in &respond.to {
             assert!(self.answered.insert(*seq), "{seq} 当过触发了");
@@ -117,7 +117,7 @@ impl Core {
     }
 
     /// 来了一份回报、一句打的字：闲着就照它开一轮。
-    pub(super) fn arrives(&mut self, typed: bool) {
+    pub(crate) fn arrives(&mut self, typed: bool) {
         let seq = self.next();
         let (kind, by) = if typed {
             ("message.user", "person")
@@ -133,7 +133,7 @@ impl Core {
     }
 
     /// 人要的压缩单开的一轮。
-    pub(super) fn compacts(&mut self) {
+    pub(crate) fn compacts(&mut self) {
         if self.running.is_none() {
             let id = self.next();
             let event = json!({"kind": "turn.started", "seq": id, "turn": id, "body": {}});
@@ -158,7 +158,7 @@ impl Core {
         }
     }
 
-    pub(super) fn end(&mut self, reason: &str, by: &str) {
+    pub(crate) fn end(&mut self, reason: &str, by: &str) {
         let Some(turn) = self.running.take() else {
             return;
         };
@@ -171,7 +171,7 @@ impl Core {
     }
 
     /// 一个工具回来了；都回来了就再请求一次。
-    pub(super) fn returns(&mut self) -> bool {
+    pub(crate) fn returns(&mut self) -> bool {
         let Some(turn) = &mut self.running else {
             return false;
         };
@@ -188,7 +188,7 @@ impl Core {
     }
 
     /// 打断的时候正在改文件：叫它停，停稳了才结束，这之前不再往下走。
-    pub(super) fn settles(&mut self) -> bool {
+    pub(crate) fn settles(&mut self) -> bool {
         let Some(turn) = &mut self.running else {
             return false;
         };
@@ -198,13 +198,13 @@ impl Core {
     }
 
     /// 一个工具一直不回来。
-    pub(super) fn hangs(&self) -> bool {
+    pub(crate) fn hangs(&self) -> bool {
         let running = self.running.as_ref();
         running.is_some_and(|turn| turn.mute && !turn.tools.is_empty())
     }
 
     /// 写出一段字：`会话/核心的轮/第几段`。
-    pub(super) fn writes(&mut self) {
+    pub(crate) fn writes(&mut self) {
         if let Some(turn) = &mut self.running {
             turn.texts += 1;
             let text = format!("{}/{}/{}", self.name, turn.id, turn.texts);
@@ -213,7 +213,7 @@ impl Core {
     }
 
     /// 一次请求写完了，调了这几个工具；没有调的这一轮就结束。
-    pub(super) fn finishes(&mut self, tools: Vec<&'static str>) {
+    pub(crate) fn finishes(&mut self, tools: Vec<&'static str>) {
         let Some(turn) = &mut self.running else {
             return;
         };

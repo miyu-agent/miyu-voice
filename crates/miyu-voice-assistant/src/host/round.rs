@@ -1,4 +1,4 @@
-//! 核心那一头的一轮（施工 LV-91，替下 `writing/`；还没有接上）：照「什么时候说」（`voice-turn`）说的开轮、并进、打断，把核心
+//! 核心那一头的一轮（施工 LV-91，替下 `writing/`）：照「什么时候说」（`voice-turn`）说的开轮、并进、打断，把核心
 //! 推来的事换成那一轮的事报回去。纯逻辑：不看钟、不调核心。
 //!
 //! 核心推来的、引擎要做的、画面、钟都排进 `Desk` 的同一条队，由它一个线程照先后交进来；交回的 [`Do`] 照先后做，
@@ -84,6 +84,12 @@ impl Rounds {
         event(self);
         self.advance();
         std::mem::take(&mut self.out)
+    }
+
+    /// 有一轮等着开、在写。
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        self.waiting.is_some() || self.running.is_some()
     }
 
     /// 最晚什么时候要叫一次 [`Rounds::tick`]。
@@ -284,7 +290,7 @@ impl Rounds {
                 self.turns.adopt(turn, running.round);
             }
         }
-        let thought = self.turns.event(session, event).pop();
+        let thought = self.turns.event(session, event);
         if kind == "turn.started" {
             self.started(turn, event);
         } else {
@@ -385,4 +391,4 @@ fn by_person(event: &Value) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

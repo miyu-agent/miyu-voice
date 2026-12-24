@@ -26,7 +26,7 @@ fn delta(turn: u64, body: Value) -> Value {
 fn feed(turns: &mut Turns, events: &[Value]) -> Vec<Thought> {
     events
         .iter()
-        .flat_map(|event| turns.event(S, event))
+        .filter_map(|event| turns.event(S, event))
         .collect()
 }
 
@@ -37,9 +37,9 @@ fn following() -> Turns {
 }
 
 #[test]
-fn a_whole_turn_becomes_started_text_tools_and_ended() {
+fn a_whole_turn_becomes_text_and_ended() {
     let mut turns = following();
-    turns.expect(1, vec![3], true);
+    turns.adopt(4, 1);
     let got = feed(
         &mut turns,
         &[
@@ -70,11 +70,8 @@ fn a_whole_turn_becomes_started_text_tools_and_ended() {
     assert_eq!(
         got,
         [
-            Thought::Started { round: 1 },
             text("好的，"),
             text("三点见。"),
-            Thought::ToolStarted { round: 1 },
-            Thought::ToolReturned { round: 1 },
             text("明天再聊！"),
             Thought::Ended { round: 1 },
         ]
@@ -86,9 +83,8 @@ fn a_whole_turn_becomes_started_text_tools_and_ended() {
 #[test]
 fn a_late_merge_continues_the_same_round_in_the_next_turn() {
     let mut turns = following();
-    turns.expect(2, vec![18], true);
+    turns.adopt(19, 2);
     let mut got = feed(&mut turns, &[started(19, json!({"triggers": [18]}))]);
-    turns.expect(2, vec![22], false);
     got.extend(feed(
         &mut turns,
         &[
@@ -130,7 +126,7 @@ fn a_late_merge_continues_the_same_round_in_the_next_turn() {
             Thought::Ended { round: 2 },
         ]
     );
-    assert_eq!(turns.held(), (0, 0, 0));
+    assert_eq!(turns.held(), (0, 0));
 }
 
 /// 并进来的模型已经看到了（`seen` 不比它小），或者这一轮是被打断的：照常结束。
@@ -138,7 +134,7 @@ fn a_late_merge_continues_the_same_round_in_the_next_turn() {
 fn a_merge_the_model_saw_or_an_interruption_ends_the_round() {
     for (seen, reason) in [(24, "completed"), (19, "interrupted")] {
         let mut turns = following();
-        turns.expect(5, vec![18], true);
+        turns.adopt(19, 5);
         let got = feed(
             &mut turns,
             &[
@@ -148,83 +144,43 @@ fn a_merge_the_model_saw_or_an_interruption_ends_the_round() {
                 ev("turn.ended", Some(26), 19, json!({"reason": reason})),
             ],
         );
-        assert_eq!(
-            got,
-            [Thought::Started { round: 5 }, Thought::Ended { round: 5 }],
-            "{reason}"
-        );
+        assert_eq!(got, [Thought::Ended { round: 5 }], "{reason}");
     }
 }
 
-#[test]
-fn a_facts_only_turn_is_left_to_the_caller() {
-    // 施工 LV-43（探针第 4 条）：只带 `trigger` 的一轮和别人开的一轮长得一样，这里不认（原来认最早登记的那一个）；调用者照开轮
-    // 回应的 `events` 认了再 `adopt`，之后的事件照常换。
-    let mut turns = following();
-    assert!(feed(&mut turns, &[started(38, json!({"trigger": 37}))]).is_empty());
-    assert!(!turns.running(38));
-    turns.adopt(38, 3);
-    let got = feed(
-        &mut turns,
-        &[ev(
-            "turn.ended",
-            Some(41),
-            38,
-            json!({"reason": "completed"}),
-        )],
-    );
-    assert_eq!(got, [Thought::Ended { round: 3 }]);
-    assert_eq!(turns.round_for(38), None, "结束了不再跟着");
-}
-
-/// 没登记的轮（别人开的）、别的会话、登记了又被拒掉的：都不交给引擎。
+/// 没有告诉它跟着的轮（别人开的）、别的会话的、换了会话以前的：都不交。
 #[test]
 fn turns_nobody_asked_for_are_ignored() {
     let mut turns = following();
-    assert!(feed(&mut turns, &[started(4, json!({"triggers": [3]}))]).is_empty());
-    assert!(
-        feed(
-            &mut turns,
-            &[delta(4, json!({"index": 0, "start": "text"}))]
-        )
-        .is_empty()
-    );
-    turns.expect(1, vec![3], true);
-    assert!(
-        turns
-            .event("s2", &started(9, json!({"triggers": [3]})))
-            .is_empty()
-    );
-    turns.forget(1);
-    assert!(feed(&mut turns, &[started(9, json!({"triggers": [3]}))]).is_empty());
-    // 换了会话：以前登记的都不算。
-    turns.expect(2, vec![5], true);
+    let text = |turn| {
+        [
+            delta(turn, json!({"index": 0, "start": "text"})),
+            delta(turn, json!({"index": 0, "text": "字。"})),
+        ]
+    };
+    assert!(feed(&mut turns, &text(4)).is_empty());
+    turns.adopt(4, 1);
+    assert_eq!(turns.round_for(4), Some(1));
+    for event in text(4) {
+        assert_eq!(turns.event("s2", &event), None);
+    }
+    assert_eq!(feed(&mut turns, &text(4)).len(), 1);
     turns.follow("s3");
-    assert!(
-        turns
-            .event("s3", &started(6, json!({"triggers": [5]})))
-            .is_empty()
-    );
+    assert_eq!(turns.round_for(4), None);
+    for event in text(4) {
+        assert_eq!(turns.event("s3", &event), None);
+    }
 }
 
 #[test]
 fn what_it_keeps_is_bounded() {
     let mut turns = following();
     for n in 0..10_000 {
-        turns.expect(n, vec![n], true);
         let turn = 100_000 + n;
-        feed(
-            &mut turns,
-            &[
-                started(turn, json!({"trigger": 1})),
-                ev("turn.joined", Some(200_000 + n), turn, json!({})),
-            ],
-        );
+        turns.adopt(turn, n);
+        let joined = ev("turn.joined", Some(200_000 + n), turn, json!({}));
+        feed(&mut turns, &[joined]);
     }
-    let (pending, running, joined) = turns.held();
-    assert!(
-        pending <= 16 && running <= 8 && joined <= 64,
-        "{:?}",
-        turns.held()
-    );
+    let (running, joined) = turns.held();
+    assert!(running <= 8 && joined <= 64, "{:?}", turns.held());
 }

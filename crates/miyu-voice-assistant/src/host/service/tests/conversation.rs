@@ -1,7 +1,7 @@
 //! 施工 LV-9：总线上的 `conversation`。参数照约定检查；引擎起来以后才登记；`scene` 等调核心的那一头切完，再让引擎停下、
 //! 关掉「对它说」，回应带插件名和 AI 的叫法；`write` 只收打开场景的那个包的，先把行号交给调核心的那一头、再交给引擎。
 
-use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,19 +11,19 @@ use voice_engine::{
     Brain, Clip, Engine, EngineConfig, Entry, Heard, Line, Log, Mouth, Parts, Played, Recognizer,
     Synthesizer, Transcript,
 };
-use voice_floor::{Reason, Start};
 use voice_hear::{Config, Embedder, Hearer, Roster, Vad};
+use voice_turn::{Event, Outcome};
 
 use crate::host::desk::{Scene, Work};
 use crate::host::service::Service;
 use crate::host::settings::Settings;
+use crate::host::words::since::Kind;
 
 mod brief;
-mod busy;
+mod kinds;
 mod look;
 mod plain_after;
 mod speak_max;
-mod switched;
 
 struct Silent;
 impl Vad for Silent {
@@ -55,25 +55,31 @@ impl Mouth for Quiet {
     fn play(&self, _clip: &Clip) -> Played {
         Played::Finished
     }
-    fn set_volume(&self, _volume: f32) {}
     fn stop(&self) {}
     fn position(&self) -> Option<u64> {
         None
     }
 }
-/// 开始的轮记下来。
-struct Starts(Arc<Mutex<Vec<Start>>>);
-impl Brain for Starts {
-    fn record(&mut self, _line: &Line) -> String {
-        "L1".to_string()
+/// 开始的轮记下来：轮号、回的几条。
+type Starts = Arc<Mutex<Vec<(u64, Vec<u64>)>>>;
+struct Opens(Starts);
+impl Brain for Opens {
+    fn record(&mut self, _line: &Line) -> u64 {
+        1
     }
-    fn start(&mut self, start: &Start) {
-        self.0.lock().unwrap().push(start.clone());
+    fn open(&mut self, round: u64, items: &[u64], _owner: bool, _names: &[String]) -> bool {
+        self.0.lock().unwrap().push((round, items.to_vec()));
+        true
     }
-    fn merge(&mut self, _round: u64, _lines: &[String], _quiet: bool) {}
-    fn interrupt(&mut self, _round: u64, _heard: &Heard) {}
-    fn cancel(&mut self, _round: u64) {}
-    fn unsaid(&mut self, _round: u64, _texts: &[String]) {}
+    fn interrupt(&mut self, _round: u64) {}
+    fn join(&mut self, _round: u64, _id: u64) -> bool {
+        false
+    }
+    fn settle(&mut self, _id: u64, _outcome: Outcome) {}
+    fn cut(&mut self, _round: u64, _heard: Option<&Heard>, _unsaid: &[String]) {}
+    fn owners(&self) -> Option<Vec<String>> {
+        None
+    }
 }
 struct Entries(Arc<Mutex<Vec<Entry>>>);
 impl Log for Entries {
@@ -86,7 +92,7 @@ struct Rig {
     core: FakeCore,
     service: Arc<Service>,
     work: Receiver<Work>,
-    starts: Arc<Mutex<Vec<Start>>>,
+    starts: Starts,
     entries: Arc<Mutex<Vec<Entry>>>,
     _engine: Engine,
 }
@@ -110,7 +116,7 @@ fn rig() -> Rig {
     let engine = Engine::start(Parts {
         hearer: Hearer::new(Silent, NoVoice, Config::default(), Roster::new()),
         recognizer: Box::new(Deaf),
-        brain: Box::new(Starts(Arc::clone(&starts))),
+        brain: Box::new(Opens(Arc::clone(&starts))),
         synthesizer: Box::new(Mute),
         mouth: Arc::new(Quiet),
         log: Box::new(Entries(Arc::clone(&entries))),
@@ -118,7 +124,7 @@ fn rig() -> Rig {
         config: EngineConfig::default(),
     })
     .unwrap();
-    let (sender, work) = sync_channel(16);
+    let (sender, work) = channel();
     let _ = service.shared.work.set(sender.clone());
     let _ = service.work.set(sender);
     let _ = service.handle.set(engine.handle());
@@ -243,10 +249,10 @@ fn a_scene_answers_with_plugins_and_names_and_quiets_the_engine() {
     // 施工 LV-11：切换只交「换了会话」，不再交「让它停」和「对它说」关。
     let controls: Vec<String> = rig.service.journal.recent();
     let tail = controls[controls.len() - 2..].join("\n");
-    assert!(tail.contains("Switch"), "{tail}");
+    assert!(tail.contains("Scene"), "{tail}");
     let all = controls.join("\n");
     assert!(
-        !all.contains("Hush") && !all.contains("Address(false)"),
+        !all.contains("Stop") && !all.contains("Talk(false)"),
         "{all}"
     );
     assert_eq!(
@@ -254,7 +260,7 @@ fn a_scene_answers_with_plugins_and_names_and_quiets_the_engine() {
         json!({"stopped": true})
     );
     let last = rig.service.journal.recent().pop().unwrap_or_default();
-    assert!(last.contains("Hush"), "{last}");
+    assert!(last.contains("Stop"), "{last}");
     let off = call(
         &rig.core,
         "conversation.scene",
@@ -295,12 +301,15 @@ fn a_scene_answers_with_plugins_and_names_and_quiets_the_engine() {
     );
     assert!(rig.entries.lock().unwrap().iter().any(|entry| matches!(
         entry,
-        Entry::Floor(note) if note.why == voice_floor::Why::Switch
+        Entry::Turn {
+            event: Event::Scene,
+            ..
+        }
     )));
 }
 
-/// `write`：没有场景、不是打开场景的那个包的回 `no_scene`；收下的先把行号交给调核心的那一头，再交给引擎（付费的开始一轮，
-/// 回的就是这个行号）。
+/// `write`：没有场景、不是打开场景的那个包的回 `no_scene`；收下的先交给调核心的那一头，再交给引擎（开始一轮，
+/// 回的就是这个序号）。
 #[test]
 fn a_write_from_the_opener_books_the_line_then_reaches_the_engine() {
     let rig = rig();
@@ -347,16 +356,13 @@ fn a_write_from_the_opener_books_the_line_then_reaches_the_engine() {
         json!({})
     );
     let booked = rig.work.recv_timeout(Duration::from_secs(3)).unwrap();
-    assert!(
-        matches!(&booked, Work::Text { id, seq: 40, from, words, owner: false }
-            if id == "T40" && from == "样本观众" && words == &["样本观众".to_string()]),
-        "{booked:?}"
-    );
-    // 施工 LV-43：交给在写的回答（这里还没有主线，开轮的事留着）；引擎只建单位、不自己报好，所以场控不开轮。
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(rig.starts.lock().unwrap().is_empty());
-    assert_eq!(rig.service.shared.writing.lock().unwrap().unfinished(), 1);
-    let _ = Reason::Paid;
+    let Work::Text(booked) = booked else {
+        panic!("{booked:?}");
+    };
+    assert_eq!((booked.session.as_str(), booked.seq), ("s9", 40));
+    assert_eq!((booked.item.kind, booked.owner), (Kind::Paid, false));
+    assert!(super::wait(&|| !rig.starts.lock().unwrap().is_empty()));
+    assert_eq!(rig.starts.lock().unwrap()[0].1, [40]);
 }
 
 /// 施工 LV-14：`banned` 照总线约定查（不是数组、多于 2000 个、一个词多于 64 个字、不是字符串的回 `bad_params`）；切成了交给

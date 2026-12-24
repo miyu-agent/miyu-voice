@@ -2,7 +2,7 @@
 //! 队，一件一件做；调用、回应、推送、报回去的事各走各的路，快慢都是随机的：推送在回应以前还是以后到、外面的轮插在哪里都有。
 //! 每走一步都对一遍（`log`）。
 
-mod core;
+pub(crate) mod core;
 mod log;
 mod wire;
 
@@ -19,7 +19,7 @@ const STEPS: usize = 40_000;
 const SEEDS: u64 = 6;
 
 /// 小小的随机数（SplitMix64）。
-struct Random(u64);
+pub(crate) struct Random(pub(crate) u64);
 
 impl Random {
     fn next(&mut self) -> u64 {
@@ -30,12 +30,12 @@ impl Random {
         value ^ (value >> 31)
     }
 
-    fn within(&mut self, from: u64, to: u64) -> u64 {
+    pub(crate) fn within(&mut self, from: u64, to: u64) -> u64 {
         from + self.next() % (to - from)
     }
 
     /// 一百次里有 `percent` 次。
-    fn chance(&mut self, percent: u64) -> bool {
+    pub(crate) fn chance(&mut self, percent: u64) -> bool {
         self.within(0, 100) < percent
     }
 }
