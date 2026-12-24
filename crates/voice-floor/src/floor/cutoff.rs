@@ -31,6 +31,12 @@ pub(super) struct Said {
     ai: bool,
 }
 
+impl Said {
+    pub(super) fn is(&self, line: &str) -> bool {
+        self.line == line
+    }
+}
+
 /// 被打断以后要开的一轮。
 #[derive(Debug, Clone)]
 pub(super) struct CutOff {
@@ -62,8 +68,7 @@ fn halfway(round: &Round) -> bool {
 }
 
 impl Floor {
-    /// 一句有字的话判断完了：留着的轮作废（见模块说明）。要并进正在跑的一轮的不记下：那一轮会回它；那一轮之后被这同一次人声
-    /// 打断时，不能当成那次的结果（不然那一轮作废了，这句话没有人回）。
+    /// 一句有字的话判断完了：留着的轮作废（见模块说明）。
     pub(super) fn said(&mut self, now: u64, line: &str, end: u64, ai: bool, out: &mut Vec<Action>) {
         let line = line.to_string();
         let said = Said { line, end, ai };
@@ -74,9 +79,6 @@ impl Floor {
         self.cut_result(now, result, out);
         if ai {
             self.pending.cutoff = None;
-            if self.round.as_ref().is_some_and(Round::merges) {
-                self.heard.pop_back();
-            }
         } else if let Some(cut) = self.pending.cutoff.as_mut()
             && end >= cut.from
         {

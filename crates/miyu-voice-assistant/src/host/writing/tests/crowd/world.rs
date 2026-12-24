@@ -9,6 +9,7 @@ use voice_hear::{Confidence, Who};
 
 use super::core::{FakeCore, Request};
 use super::fakes::{Ev, Head, Lips, Order, Orders, Records, Rng};
+use super::speech::Speech;
 use crate::host::desk::brain::text_seqs;
 use crate::host::engine::kind;
 use crate::host::writing::{Class, Do, In, Text, Why, Writing};
@@ -26,7 +27,7 @@ pub(super) struct World {
     /// 两条照先后走的路，上一件什么时候到。
     pub(super) heart_free: u64,
     pub(super) desk_free: u64,
-    pub(super) saying: Arc<Mutex<Vec<u64>>>,
+    pub(super) saying: Arc<Mutex<Vec<(u64, String)>>>,
     pub(super) stopped: Arc<Mutex<bool>>,
     pub(super) playing: Option<(u64, u64)>,
     pub(super) sentence_round: BTreeMap<u64, u64>,
@@ -39,6 +40,7 @@ pub(super) struct World {
     pub(super) dropped: BTreeMap<u64, (Why, usize)>,
     /// 一句没播就被「让它停」、换场景打断了的那一轮回的几条。
     pub(super) cut: BTreeSet<u64>,
+    pub(super) speech: Speech,
     pub(super) found: Vec<String>,
     pub(super) late: usize,
     pub(super) cut_before_playing: usize,
@@ -102,6 +104,7 @@ impl World {
             said: BTreeSet::new(),
             dropped: BTreeMap::new(),
             cut: BTreeSet::new(),
+            speech: Speech::default(),
             found: Vec::new(),
             late: 0,
             cut_before_playing: 0,
@@ -130,7 +133,12 @@ impl World {
     pub(super) fn script(&mut self, end: u64, calm: bool) {
         let mut at = 0;
         while at < end {
-            at += self.rng.range(200, if calm { 25_000 } else { 9_000 });
+            // 有时一句接一句（施工 LV-83）。
+            at += if self.rng.chance(25) {
+                self.rng.range(200, 2_500)
+            } else {
+                self.rng.range(200, if calm { 25_000 } else { 9_000 })
+            };
             let length = self.rng.range(150, 6_000);
             self.at(at, Ev::Heart(Msg::Onset { at }));
             self.at(at + length + 300, Ev::Heart(Msg::Quiet { at: at + length }));
@@ -216,8 +224,8 @@ impl World {
             }
             Ev::Desk => self.desk(),
             Ev::Write(class) => self.write(class),
-            Ev::Push(event) => {
-                if self.core.push(&event) {
+            Ev::Push(mut event) => {
+                if self.core.push(&mut event) {
                     let ended = event["kind"] == "turn.ended";
                     self.feed(In::Event {
                         session: super::super::MAIN.to_string(),
@@ -236,12 +244,14 @@ impl World {
             }
             // 「让它停」：先收在写的回答，再交引擎（`Service::hush`）。
             Ev::Hush => {
+                self.speech.hushed();
                 self.feed(In::Hush);
                 self.send_heart(Msg::Control(Control::Hush));
             }
             // 换场景：在写的回答先换，过一会儿引擎才换，那时再清一次（`Service::switched`）。
             Ev::Scene => {
                 let main = || Some(super::super::MAIN.to_string());
+                self.speech.switched();
                 self.feed(In::Switch { main: main() });
                 for _ in 0..self.rng.range(0, 2) {
                     self.write(Class::Plain);
@@ -290,6 +300,7 @@ impl World {
     fn apply(&mut self, todos: Vec<Do>) {
         for todo in todos {
             println!("{} DO {todo:?}", self.now);
+            self.speech_do(&todo);
             match todo {
                 Do::Think(thought) => self.send_heart(Msg::Brain(thought)),
                 Do::Ready { id } => self.send_heart(Msg::Ready { id }),
@@ -310,6 +321,7 @@ impl World {
                     look,
                     msgs,
                     ask,
+                    round,
                     join,
                     ..
                 } => {
@@ -325,10 +337,26 @@ impl World {
                             ));
                         }
                     }
+                    let facts = self.core.next();
                     if join {
+                        let request = Request {
+                            job,
+                            round,
+                            to,
+                            ask,
+                            facts,
+                            texts,
+                        };
+                        match self.core.join(request) {
+                            // 会话里的先后：这一条一定排在那一轮结束的前面。
+                            Some(event) => self.feed(In::Event {
+                                session: super::super::MAIN.to_string(),
+                                event,
+                            }),
+                            None => self.at(self.now + 5, Ev::NextTurn),
+                        }
                         continue;
                     }
-                    let facts = self.core.next();
                     self.together += usize::from(texts.len() > 1);
                     let known = to
                         .iter()
@@ -340,6 +368,7 @@ impl World {
                     let refused = self.rng.chance(4);
                     let request = Request {
                         job,
+                        round,
                         to,
                         ask,
                         facts,
@@ -352,6 +381,8 @@ impl World {
                     }
                     if ok {
                         self.at(self.now + 5, Ev::NextTurn);
+                    } else {
+                        self.speech_refused(round);
                     }
                     let answer = In::Responded {
                         job,
@@ -360,21 +391,24 @@ impl World {
                     };
                     self.at(self.now + 3, Ev::Answer(answer));
                 }
-                Do::Interrupt { .. } => {
-                    if let Some(event) = self.core.interrupt() {
-                        self.feed(In::Event {
-                            session: super::super::MAIN.to_string(),
-                            event,
-                        });
-                        self.at(self.now + 20, Ev::NextTurn);
-                    }
-                }
+                Do::Interrupt { .. } => self.interrupt(),
                 Do::Dropped { seq, why } => {
                     self.late += usize::from(why == Why::Late);
                     self.dropped.entry(seq).or_insert((why, 0)).1 += 1;
                 }
                 Do::Note(_) | Do::Voice { .. } | Do::Fetch { .. } | Do::Cleared { .. } => {}
             }
+        }
+    }
+
+    /// 打断核心在跑的那一轮。
+    fn interrupt(&mut self) {
+        if let Some(event) = self.core.interrupt() {
+            self.feed(In::Event {
+                session: super::super::MAIN.to_string(),
+                event,
+            });
+            self.at(self.now + 20, Ev::NextTurn);
         }
     }
 
@@ -396,6 +430,9 @@ impl World {
         let orders = std::mem::take(&mut *self.orders.lock().unwrap());
         for order in orders {
             println!("{} ORDER {order:?}", self.now);
+            if !self.speech_order(&order) {
+                continue;
+            }
             match &order {
                 Order::Hushed => hushed = true,
                 Order::Start(start) => {
@@ -423,7 +460,8 @@ impl World {
             self.at(self.desk_free, Ev::Desk);
         }
         let saying = std::mem::take(&mut *self.saying.lock().unwrap());
-        for round in saying {
+        for (round, text) in saying {
+            self.speech_said(round, &text);
             let seqs = self.rounds.get(&round).map(|(_, seqs)| seqs.clone());
             self.said.extend(seqs.unwrap_or_default());
         }

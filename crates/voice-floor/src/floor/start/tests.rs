@@ -4,7 +4,7 @@
 //! 正有一轮时并进去。施工 LV-36 的单位（报好、撤掉、后续、队头没好就等）另在 `units/tests.rs`。
 
 use crate::floor::stage::{Stage, judged, paid, ready, sentence, to_ai, withdraw, written};
-use crate::{Action, Event, Floor, FloorConfig, Kind, Mode, Reason, To, What, Why};
+use crate::{Action, Event, Floor, FloorConfig, Kind, Mode, Reason, To, Took, What, Why};
 
 /// 一直推到下一次「开始一轮」。
 fn next_start(stage: &mut Stage) -> (u64, crate::Start) {
@@ -266,11 +266,14 @@ fn speaking_to_the_ai_during_a_round_merges_into_it() {
             1_400,
             Action::Merge {
                 round: 1,
-                line: "l2".to_string()
+                line: "l2".to_string(),
+                quiet: false,
             }
         )]
     );
     assert_eq!(stage.starts().len(), 1, "同一时刻只有一轮");
+    let how = Took::In;
+    stage.at(1_410, Event::Took { round: 1, how });
     // 后端已经说完、只剩没播完的句子时，等它播完再开始，不并进去。
     stage.at(1_500, Event::RoundEnded { round: 1 });
     stage.at(2_000, to_ai("l3", 2_000));

@@ -121,6 +121,14 @@ impl Desk {
         );
         let answer = self.call("session.respond", params);
         if join {
+            if answer.is_err() {
+                // 不收的告诉在写的回答，它不用再等（施工 LV-83）。
+                self.feed(In::Responded {
+                    job,
+                    ok: false,
+                    events: Vec::new(),
+                });
+            }
             return;
         }
         let events: Vec<u64> = answer

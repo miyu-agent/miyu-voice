@@ -15,6 +15,7 @@ impl Job {
     /// 人从外面打断了这件活：开了轮的段交 `Stopped`（引擎停下正在播的、丢掉排着的、作废留着的，告诉宿主「收住」），段保持
     /// 绑着等那一轮交回；报好了还没开轮的撤掉；还没报好的丢掉。文字的活一轮都没开过的推 `dropped`（`stopped`）。到终态（失败，`stopped`）。
     pub(in crate::host::writing) fn stopped_outside(&mut self, out: &mut Vec<Do>) {
+        self.joined = None;
         for seg in &mut self.segments {
             match seg.play {
                 Play::Bound(round) => out.push(Do::Think(Thought::Stopped { round })),

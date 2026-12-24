@@ -143,12 +143,20 @@ fn speech_merged_into_a_floor_round_on_the_main_line_joins_it() {
             round: 1,
             seqs: vec![31],
             direct: true,
+            quiet: false,
         },
     );
-    // 主人直接说的并进先告诉引擎（施工 LV-43）。
-    assert_eq!(out[0], Do::Think(Thought::Direct { round: 1 }));
+    // 怎么接的先告诉场控（施工 LV-83）；主人直接说的并进先告诉引擎（施工 LV-43）。
+    let how = voice_floor::Took::In;
     assert_eq!(
-        out[1..],
+        out[..2],
+        [
+            Do::Think(Thought::Took { round: 1, how }),
+            Do::Think(Thought::Direct { round: 1 })
+        ]
+    );
+    assert_eq!(
+        out[2..],
         [Do::Respond {
             job: 1,
             session: MAIN.to_string(),

@@ -61,14 +61,14 @@ impl Floor {
         true
     }
 
-    /// 开口时停下的那一句还没定是不是短的一声：它那一轮还是正在跑的一轮，还没重播。
+    /// 开口时停下的那一句还没定是不是短的一声：它那一轮还是正在跑的一轮、没有扣着（施工 LV-83），还没重播。
     pub(super) fn holding(&self) -> Option<Stopped> {
         self.stopped.filter(|stopped| {
             !stopped.replayed
                 && self
                     .round
                     .as_ref()
-                    .is_some_and(|round| round.id == stopped.round)
+                    .is_some_and(|round| round.id == stopped.round && round.waits.is_none())
         })
     }
 

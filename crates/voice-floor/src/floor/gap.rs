@@ -35,17 +35,18 @@ impl Floor {
         let Some(round) = self.round.as_ref() else {
             return false;
         };
-        if round.queue.is_empty() {
+        if round.queue.is_empty() || round.waits.is_some() {
             return false;
         }
         let id = round.id;
+        let first = self.first_after(round);
         let (row, from, at) = if let Some(at) = self.replay_at() {
             (Row::SameRound, self.voice_end, at)
         } else {
             let (row, from) = self.row(round);
             let target = self.target(id, row, from);
             let at = from.map_or(now, |from| from.saturating_add(target));
-            (row, from, at)
+            (row, from, at.max(first))
         };
         if now < at {
             return false;
@@ -96,11 +97,13 @@ impl Floor {
             return Some(at);
         }
         let round = self.round.as_ref()?;
-        if round.queue.is_empty() {
+        if round.queue.is_empty() || round.waits.is_some() {
             return None;
         }
+        let first = self.first_after(round);
         let wait = self.wait.filter(|wait| wait.round == round.id)?;
-        wait.from.map(|from| from.saturating_add(wait.target))
+        let at = wait.from.map_or(0, |from| from.saturating_add(wait.target));
+        (wait.from.is_some() || first > 0).then(|| at.max(first))
     }
 
     /// 这一轮下一句按间隔表的哪一行、从什么时候算。

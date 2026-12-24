@@ -23,12 +23,16 @@
 //!   时候不请宿主写、自己开口的两种不开。等结果超时、已经接着说了以后才认出来的字也
 //!   一样。
 //!
+//! - 一轮还没出声人又说了一句（施工 LV-83，`revise.rs`）：后端说怎么接以前一句都不播；重来的、不要了的，以前交来的一句都不
+//!   播；重来的那一轮行带全；对 AI 说的话每一句都有一轮回它，或者并进了一轮。
+//!
 //! 听的事件照真的样子来（施工 LV-6）：开口、停顿、接着说、结束都比人声真实的时刻晚到一会儿，带着真实的时刻；人声中间
 //! 随机停几下；偶尔带的时刻比到的时刻还晚一点（采样换算的误差，场控要夹住）。
 
 mod check;
 mod cutoff;
 mod park;
+mod revise;
 mod units;
 mod world;
 
@@ -36,6 +40,7 @@ use crate::{Action, Event};
 use check::{check, check_onset, check_rounds, check_switch};
 use cutoff::check_cutoff;
 use park::check_parked;
+use revise::check_revised;
 use units::{Queues, check_units};
 use world::{Item, World};
 
@@ -56,6 +61,8 @@ struct Totals {
     late: usize,
     cut_offs: usize,
     resumes: usize,
+    held_back: usize,
+    again: usize,
 }
 
 /// 跑一份序列，照模块说明逐条检查，记下用上了各条规则多少次。
@@ -77,6 +84,10 @@ fn run(seed: u64, calm: bool, totals: &mut Totals) {
     let (problems, opened, resumed) = check_cutoff(&world.record);
     assert!(problems.is_empty(), "seed {seed}: {problems:?}");
     totals.cut_offs += opened;
+    let (problems, (held_back, again)) = check_revised(&world.record);
+    assert!(problems.is_empty(), "seed {seed}: {problems:?}");
+    totals.held_back += held_back;
+    totals.again += again;
     totals.resumes += resumed;
     let mut queues = Queues::default();
     let problems = check_units(&world.record, &mut queues);
@@ -131,6 +142,9 @@ fn a_thousand_random_sequences_never_break_the_gap_table_or_get_stuck() {
     // 施工 LV-76：真的有很多次听过以后再开一轮，也有没有字、接着说的。
     assert!(totals.cut_offs > 500, "{totals:?}");
     assert!(totals.resumes > 200, "{totals:?}");
+    // 施工 LV-83：真的有很多次以前写的扣着、重来。
+    assert!(totals.held_back > 200, "{totals:?}");
+    assert!(totals.again > 100, "{totals:?}");
     // 施工 LV-62：真的有很多句在人开口时停下。
     assert!(totals.onset_holds > 1_000, "{totals:?}");
     // 施工 LV-70：请了很多次、很多条等太久不回了。

@@ -6,6 +6,7 @@
 use std::collections::VecDeque;
 
 use super::ask::Waiting;
+use super::revise::Hold;
 use super::start::PaidPost;
 use super::{
     AiEnd, DONE_MAX, Floor, QUEUE_MAX, RECENT_MAX, SENTENCE_TEXT_MAX, SPOKEN_TEXT_MAX, clip, note,
@@ -59,6 +60,8 @@ pub(super) struct Round {
     pub(super) place: Reason,
     /// 被打断以后再开的，连着第几次；别的是 0（施工 LV-76）。
     pub(super) cuts: u32,
+    /// 还没出声人又说了一句，以前写的扣着（施工 LV-83）。
+    pub(super) waits: Option<Hold>,
     /// 等结果超时、当成没有字接着说了的（施工 LV-76）：打断它的那次人声开口的时刻、接着说的时刻。结束在这中间的话认得慢，这
     /// 时才认出来，还是那次的结果。
     pub(super) late: Option<(u64, u64)>,
@@ -131,6 +134,7 @@ impl Round {
             sounded: None,
             place: reason,
             cuts: 0,
+            waits: None,
             late: None,
             held: None,
         }
@@ -138,6 +142,15 @@ impl Round {
 }
 
 impl Round {
+    /// 扣着的放开（施工 LV-83）：从现在起等空档。没扣着的不动。
+    pub(super) fn free(&mut self, now: u64) {
+        if self.waits.take().is_some() {
+            for queued in &mut self.queue {
+                queued.since = queued.since.max(now);
+            }
+        }
+    }
+
     /// 结束在 `end` 的一句话，是等到超时那一次的结果，现在才认出来（[`Round::late`]）。
     pub(super) fn was_late(&self, end: u64) -> bool {
         self.late
@@ -284,6 +297,7 @@ impl Floor {
         round.activity = now;
         if round.ending == Ending::No {
             round.ending = Ending::Backend;
+            self.set_aside(now, id, out);
         } else {
             note(out, What::Ignore, Why::Odd(Odd::AlreadyEnded), 0);
         }
@@ -407,7 +421,8 @@ impl Floor {
             .playing
             .as_ref()
             .is_some_and(|playing| playing.round == round.id);
-        if round.ending == Ending::No || !round.queue.is_empty() || playing {
+        if round.ending == Ending::No || !round.queue.is_empty() || round.waits.is_some() || playing
+        {
             return false;
         }
         let closing = if round.ending == Ending::Timeout {
@@ -457,6 +472,7 @@ impl Floor {
             }
             Closing::Cut => {}
         }
+        self.unanswered(now, round.id, closing, out);
         if !round.owed.is_empty() {
             self.check_thanks(round, out);
         }

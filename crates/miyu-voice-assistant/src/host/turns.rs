@@ -105,9 +105,10 @@ impl Turns {
         });
     }
 
-    /// `session.respond` 被拒了：登记的不等了。
+    /// `session.respond` 被拒了、并进去的话一直没有下文（施工 LV-83）：登记的不等了。
     pub fn forget(&mut self, round: u64) {
         self.pending.retain(|pending| pending.round != round);
+        self.joined.retain(|(_, of)| *of != round);
     }
 
     fn push(&mut self, pending: Pending) {

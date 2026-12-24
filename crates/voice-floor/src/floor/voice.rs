@@ -124,14 +124,15 @@ impl Floor {
         }
     }
 
-    /// AI 是不是「在说」：正在播（被打断以后让它播完的那一句不算，已经打断过了），或者这一轮已经开始播、不在用工具。
+    /// AI 是不是「在说」：正在播（被打断以后让它播完的那一句不算，已经打断过了），或者这一轮已经开始播、不在用工具、没有扣着
+    /// （施工 LV-83）。
     pub(super) fn ai_speaking(&self) -> bool {
         if let Some(playing) = &self.playing {
             return !playing.finishing;
         }
         self.round
             .as_ref()
-            .is_some_and(|round| round.played > 0 && !round.working)
+            .is_some_and(|round| round.played > 0 && !round.working && round.waits.is_none())
     }
 
     /// 攒够 `cut_after` 人声的时候（停着的时候不到点）、开口 8 秒的时候各看一次。开口时停下的那一句还没定的（施工 LV-62），
@@ -165,6 +166,7 @@ impl Floor {
                 && round.played == 0
                 && !round.queue.is_empty()
                 && !round.keeps()
+                && round.waits.is_none()
             {
                 let ids: Vec<u64> = round.queue.drain(..).map(|queued| queued.id).collect();
                 let count = ids.len();
@@ -192,7 +194,10 @@ impl Floor {
             });
         let hold = (!voice.held
             && self.round.as_ref().is_some_and(|round| {
-                round.played == 0 && !round.queue.is_empty() && !round.keeps()
+                round.played == 0
+                    && !round.queue.is_empty()
+                    && !round.keeps()
+                    && round.waits.is_none()
             }))
         .then(|| voice.onset.saturating_add(self.config.hold_voice));
         match (cut, hold) {

@@ -10,6 +10,8 @@
 //! - AI 在播的时候没有别的文字在写：核心在写的那一轮回的是请来的文字，播着的就一定是它自己。主播说话开的轮、主播自己打的字、
 //!   让出场以后接着写的（后续）不算。
 //!
+//! - 主播对 AI 说的每一句（施工 LV-83，`speech.rs`）：在它以后才出声的回答都是听过它写的，或者是调工具的退路（那一件后来没
+//!   有写出听过它的）；该重来的一轮以前写的一句都不出声；没有一句悄悄没人回。
 //! - 请写普通的文字的时候，主播说完了的话都认出来、记进会话了（认了 3 秒还没好的不等）。
 //!
 //! 合成失败、整轮都是链接这些「一句都念不出来」的另有测试，这里不造。
@@ -18,6 +20,7 @@ mod checks;
 mod core;
 mod fakes;
 mod jobs;
+mod speech;
 mod world;
 
 use world::World;
@@ -35,6 +38,10 @@ struct Totals {
     recalls_of_open_rounds: usize,
     yields: usize,
     refused: usize,
+    joins: usize,
+    again: usize,
+    fresh: usize,
+    old: usize,
 }
 
 fn run(seed: u64, totals: &mut Totals) {
@@ -61,6 +68,10 @@ fn run(seed: u64, totals: &mut Totals) {
     totals.recalls_of_open_rounds += world.recalls_of_open_rounds;
     totals.yields += world.core.yields;
     totals.refused += world.refused;
+    totals.joins += world.core.joins;
+    totals.again += world.speech.again;
+    totals.fresh += world.speech.fresh.len();
+    totals.old += world.speech.old.len();
 }
 
 #[test]
@@ -76,4 +87,9 @@ fn every_text_in_a_random_crowd_is_said_or_dropped_exactly_once_and_nothing_gets
     assert!(totals.recalls > 300, "{totals:?}");
     assert!(totals.recalls_of_open_rounds > 20, "{totals:?}");
     assert!(totals.yields > 300, "{totals:?}");
+    // 施工 LV-83：真的有很多次重来、并进去，也有退回去念以前写的。
+    assert!(totals.again > 200, "{totals:?}");
+    assert!(totals.joins > 50, "{totals:?}");
+    assert!(totals.fresh > 1_000, "{totals:?}");
+    assert!(totals.old > 5, "{totals:?}");
 }

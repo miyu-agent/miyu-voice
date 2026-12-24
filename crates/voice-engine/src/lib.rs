@@ -69,8 +69,9 @@ pub trait Brain {
     fn record(&mut self, line: &Line) -> String;
     /// 开始一轮：带着轮的编号、原因、回哪几行（[`Brain::record`] 交回的编号）、当前情况。
     fn start(&mut self, start: &Start);
-    /// 把几行并进正在跑的那一轮。
-    fn merge(&mut self, round: u64, lines: &[String]);
+    /// 正有一轮在跑时人又对 AI 说了几行：由它定怎么接，每叫一次回一次 [`Thought::Took`]。`quiet`：这一轮还没有出声，可以重
+    /// 来（施工 LV-83）；并进去的另外要回 [`Thought::Revised`]，说以前写的还要不要。
+    fn merge(&mut self, round: u64, lines: &[String], quiet: bool);
     /// 打断一轮，带着听到了哪里。
     fn interrupt(&mut self, round: u64, heard: &Heard);
     /// 收住一轮（施工 LV-19：光调工具、一直不说话）：和打断一样让这一轮停下，但是没有人打断它，不记「听到了哪里」。

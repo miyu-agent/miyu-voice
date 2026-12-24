@@ -55,9 +55,10 @@ impl World {
         let input = match order {
             Order::Start(start) => {
                 let direct = start.reason == Reason::Addressed && self.rng.chance(70);
-                // 语音的行在会话里也有序号：各给一个新的。
                 let seqs = match start.reason {
-                    Reason::Addressed | Reason::Unsure => vec![self.core.next()],
+                    Reason::Addressed | Reason::Unsure | Reason::CutOff => {
+                        self.speech.seqs(&start.lines)
+                    }
                     _ => Vec::new(),
                 };
                 In::Start {
@@ -68,11 +69,20 @@ impl World {
                     direct,
                 }
             }
-            Order::Merge(round) => In::Merge {
+            Order::Merge {
                 round,
-                seqs: vec![self.core.next()],
-                direct: false,
-            },
+                lines,
+                quiet,
+            } => {
+                self.speech_merge(round, quiet);
+                In::Merge {
+                    round,
+                    seqs: self.speech.seqs(&lines),
+                    direct: false,
+                    quiet,
+                }
+            }
+            Order::Record(_) => return,
             Order::Interrupt(round, heard) => In::Over {
                 round,
                 how: Over::Interrupted { heard },

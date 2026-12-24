@@ -2,7 +2,7 @@
 
 use voice_engine::Thought;
 
-use super::{Born, Item, Job, Origin, Play, Write};
+use super::{Born, Job, Origin, Play, Write};
 use crate::host::writing::{Do, Text, Why};
 
 impl Job {
@@ -30,11 +30,7 @@ impl Job {
         }
         out.push(Do::Think(Thought::Started { round }));
         for item in seg.items.drain(..) {
-            match item {
-                Item::Text(text) => out.push(Do::Think(Thought::Text { round, text })),
-                Item::Voice(text, clip) => out.push(Do::Voice { round, text, clip }),
-                Item::Next => out.push(Do::Think(Thought::Next { round })),
-            }
+            out.push(item.hand(round));
         }
         if seg.closed {
             out.push(Do::Think(Thought::Ended { round }));
@@ -54,6 +50,7 @@ impl Job {
     /// 收住：没开轮的段撤掉（场控知道的才撤），开了轮的收尾；文字的推 `dropped`。
     pub(in crate::host::writing) fn fail(&mut self, why: Why, out: &mut Vec<Do>) {
         self.write = Write::Failed(why);
+        self.settle_joined(out);
         self.cut = true;
         for seg in &mut self.segments {
             match seg.play {

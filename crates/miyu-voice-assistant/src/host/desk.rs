@@ -102,6 +102,8 @@ pub enum Work {
         round: u64,
         /// 行号。
         lines: Vec<String>,
+        /// 那一轮还没有出声（施工 LV-83）。
+        quiet: bool,
     },
     /// 打断一轮。
     Interrupt {
@@ -287,7 +289,11 @@ impl Desk {
             Work::Model => self.model_changed(),
             Work::Record { id, line } => self.record(id, &line),
             Work::Start(start) => self.start(start),
-            Work::Merge { round, lines } => self.merge(round, &lines),
+            Work::Merge {
+                round,
+                lines,
+                quiet,
+            } => self.merge(round, &lines, quiet),
             Work::Invite { ids } => {
                 self.journal.note("invite", json!({"ids": ids}));
                 self.feed(In::Invite { ids });

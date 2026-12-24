@@ -172,7 +172,7 @@ fn the_next_round_waits_until_the_old_turn_has_stopped() {
         "主线还忙"
     );
     rig.brain.record(&line("阿青", "小满，你重新说。"));
-    rig.brain.merge(2, &["L2".to_string()]);
+    rig.brain.merge(2, &["L2".to_string()], true);
     rig.carry();
     rig.push(
         json!({"kind": "turn.ended", "seq": 30, "turn": 20, "body": {"reason": "interrupted"}}),
@@ -194,4 +194,70 @@ fn the_next_round_waits_until_the_old_turn_has_stopped() {
         json!({"session": "s1", "to": [10, 11], "tail": CUT_OFF})
     );
     assert!(rig.dropped.lock().unwrap().is_empty());
+}
+
+/// 施工 LV-83：人对 AI 说了一句，AI 还没出声他又说了一句。宿主说重来；引擎收住旧的一轮、另开一轮回两行：打断核心那一轮，等
+/// 它停下，先记「没说出来」，再去写，回的是第二句（第一句当过触发了），写明是谁在对它说。
+#[test]
+fn a_second_line_before_the_first_sound_is_answered_together_with_the_first() {
+    let (core, client, _) = rig();
+    let (desk, shared, recorder) = super::desk(&client);
+    let (work, queue) = sync_channel(16);
+    let brain = TalkBrain::new(work, Arc::new(Journal::new(None)), Arc::clone(&shared));
+    let mut rig = Rig {
+        core,
+        desk,
+        shared,
+        recorder,
+        brain,
+        queue,
+        dropped: Arc::default(),
+    };
+    rig.desk.handle(Work::Open);
+    rig.brain.record(&line("阿青", "你怎么看不见屏幕呢？"));
+    rig.brain.start(&start(1, Reason::Addressed, &["L1"]));
+    rig.carry();
+    rig.turn(20, 10);
+    rig.push(json!({"kind": "model.delta", "turn": 20, "body": {"index": 0, "start": "text"}}));
+    rig.push(
+        json!({"kind": "model.delta", "turn": 20, "body": {"index": 0, "text": "画面进不来。"}}),
+    );
+    rig.brain.record(&line("阿青", "我不是给你开了工具吗？"));
+    rig.brain.merge(1, &["L2".to_string()], true);
+    rig.carry();
+    let how = voice_floor::Took::Restart;
+    assert_eq!(
+        rig.recorder.lock().unwrap().last(),
+        Some(&Thought::Took { round: 1, how })
+    );
+    // 引擎照先后告诉头脑的。
+    rig.brain.cancel(1);
+    rig.brain.unsaid(1, &["画面进不来。".to_string()]);
+    rig.carry();
+    rig.desk.handle(Work::Over {
+        round: 1,
+        cut: true,
+    });
+    rig.brain.start(&start(2, Reason::Addressed, &["L1", "L2"]));
+    rig.carry();
+    assert_eq!(
+        methods(&rig.told()),
+        ["session.send", "session.interrupt"],
+        "核心那一轮还没停下"
+    );
+    rig.push(
+        json!({"kind": "turn.ended", "seq": 30, "turn": 20, "body": {"reason": "interrupted"}}),
+    );
+    let told = rig.told();
+    assert_eq!(
+        methods(&told)[2..],
+        ["session.note", "session.respond"],
+        "{told:?}"
+    );
+    assert_eq!(
+        told[2].1["facts"][0]["text"],
+        "These sentences were prepared but not spoken: \u{201c}画面进不来。\u{201d}"
+    );
+    assert_eq!(told[3].1["to"], json!([11]));
+    assert!(told[3].1["tail"].is_string(), "{told:?}");
 }

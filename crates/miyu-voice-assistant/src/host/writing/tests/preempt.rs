@@ -1,6 +1,7 @@
 //! 施工 LV-60 乙：主人说的轮（场控因为人声开的，`Reason::Addressed`）来了、主线被别的活占着。在写字的（没让出场）等它那一轮
 //! 结束；让出场了、手里没有待播的句子、不是主人直接说的打断（推 `dropped preempted`，写好了没开轮的记「没说出来」）、接着开主人
-//! 的轮；主人直接说的（担保了的、人发话开的外来的轮）不打断。不确定、安静太久、补谢开的轮不打断。
+//! 的轮；主人直接说的（担保了的、人发话开的外来的轮）不打断；人说话开的
+//! 不打断、并进去（施工 LV-83）。不确定、安静太久、补谢开的轮不打断。
 
 use voice_engine::Thought;
 use voice_floor::Reason;
@@ -156,7 +157,7 @@ fn an_owner_round_waits_for_a_yielded_turn_with_sentences_to_play() {
     assert_eq!(respond(&out), Some((2, MAIN.to_string(), vec![30])));
 }
 
-/// 主人直接说的不打断：担保了的主人说的轮、人发话开的外来的轮，让出场了也等。
+/// 主人直接说的不打断：担保了的主人说的轮（并进去）、人发话开的外来的轮（等它），让出场了也一样。
 #[test]
 fn a_direct_turn_is_not_interrupted_by_an_owner_round() {
     let mut writing = writing();
@@ -172,10 +173,15 @@ fn a_direct_turn_is_not_interrupted_by_an_owner_round() {
             how: Over::Ended,
         },
     );
-    let out = writing.handle(4, round(2, Reason::Addressed, false));
-    assert!(out.is_empty(), "{out:?}");
-    let out = writing.handle(5, round(3, Reason::Addressed, true));
-    assert!(out.is_empty(), "{out:?}");
+    // 施工 LV-83：它就是人说话开的，不等它做完，并进去；工具照样不停。
+    for (at, of, direct) in [(4, 2, false), (5, 3, true)] {
+        let out = writing.handle(at, round(of, Reason::Addressed, direct));
+        assert_eq!(out[0], Do::Think(Thought::Ended { round: of }));
+        assert!(
+            matches!(&out[1..], [Do::Respond { job: 1, join: true, direct: of, .. }] if *of == direct),
+            "{out:?}"
+        );
+    }
 
     let mut writing = super::writing();
     event(&mut writing, 0, MAIN, typed(7, "帮我查个东西"));

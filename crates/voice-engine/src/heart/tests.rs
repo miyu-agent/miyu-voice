@@ -9,6 +9,7 @@ mod cut_off;
 mod hush;
 mod listen;
 mod real;
+mod revised;
 mod silent;
 mod sources;
 mod speak;

@@ -1,6 +1,5 @@
-//! 测试用的舞台：五样东西全是假的，时间由测试给。头脑、嘴、记录把每次调用连同当时的时间记进同一本账；认字、合成、播的
-//! 活（心脏交回的 [`Job`]）也记进这本账，由测试决定什么时候、按什么先后交回结果。嘴可以自动扮演：收到播的活立刻报开始，
-//! 过了这一段的时长报播完；被叫停时撤掉播完，报被停了。
+//! 测试用的舞台：五样东西全是假的，时间由测试给，每次调用、每件活（心脏交回的 [`Job`]）连同当时的时间记进同一本账，活的结果由测
+//! 试交回。嘴可以自动扮演：收到播的活立刻报开始，过了这一段的时长报播完；被叫停时撤掉播完，报被停了。
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -29,6 +28,7 @@ pub(crate) enum Call {
     Merge {
         round: u64,
         lines: Vec<String>,
+        quiet: bool,
     },
     Interrupt {
         round: u64,
@@ -95,10 +95,11 @@ impl Brain for FakeBrain {
         });
     }
 
-    fn merge(&mut self, round: u64, lines: &[String]) {
+    fn merge(&mut self, round: u64, lines: &[String], quiet: bool) {
         self.book.add(Call::Merge {
             round,
             lines: lines.to_vec(),
+            quiet,
         });
     }
 

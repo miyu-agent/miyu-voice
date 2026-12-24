@@ -22,7 +22,7 @@ const USED_MAX: usize = 64;
 pub(super) struct Waits {
     /// 照交来的先后；连同交来（或者收回来）的时刻。
     list: Vec<(u64, Text)>,
-    /// 收回以前开过一轮的几条的序号：核心里已经当过触发了，再写的时候不能放进 `to`。
+    /// 收回、重来以前开过一轮的几条的序号：核心里已经当过触发了，再写的时候不能放进 `to`。
     used: BTreeSet<u64>,
 }
 
@@ -31,13 +31,23 @@ impl Waits {
         self.list.push((now, text));
     }
 
+    /// 核心已经照它开过一轮、并进去过了。
+    pub(super) fn mark_used(&mut self, seq: u64) {
+        self.used.insert(seq);
+        while self.used.len() > USED_MAX {
+            self.used.pop_first();
+        }
+    }
+
+    /// 核心没有收下：不算当过触发。
+    pub(super) fn unmark(&mut self, seqs: &[u64]) {
+        self.used.retain(|seq| !seqs.contains(seq));
+    }
+
     /// 收回来的一条；`used` 是核心已经照它开过一轮。
     fn give_back(&mut self, now: u64, text: Text, used: bool) {
         if used {
-            self.used.insert(text.seq);
-            while self.used.len() > USED_MAX {
-                self.used.pop_first();
-            }
+            self.mark_used(text.seq);
         }
         self.list.push((now, text));
         self.list.sort_by_key(|(_, text)| text.seq);
@@ -95,6 +105,10 @@ impl Waits {
         for (_, text) in std::mem::take(&mut self.list) {
             out.push(Do::Dropped { seq: text.seq, why });
         }
+    }
+
+    /// 换了会话：以前当过触发的都不在这里面了。
+    pub(super) fn forget_used(&mut self) {
         self.used.clear();
     }
 }

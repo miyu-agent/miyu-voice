@@ -116,6 +116,19 @@ impl Heart {
             self.feed_floor(Event::Cancel { round });
             return;
         }
+        // 又说了一句的话怎么接、以前写的还要不要（施工 LV-83）：头脑说结束了以后也算。
+        match thought {
+            Thought::Took { how, .. } => {
+                self.feed_floor(Event::Took { round, how });
+                return;
+            }
+            Thought::Revised { keep, .. } => {
+                self.revised(round, keep);
+                self.release_speech();
+                return;
+            }
+            _ => {}
+        }
         let Some(speech) = self.speech_mut(round).filter(|speech| !speech.ended) else {
             self.log.record(&Entry::Stale { what: Stale::Brain });
             return;
@@ -137,7 +150,7 @@ impl Heart {
                 self.mark(round, Event::ToolStarted { round });
             }
             Thought::ToolReturned { .. } => self.mark(round, Event::ToolReturned { round }),
-            Thought::Stopped { .. } => {}
+            Thought::Stopped { .. } | Thought::Took { .. } | Thought::Revised { .. } => {}
             Thought::Direct { .. } => {
                 // 主人直接说的轮：不受一轮最多说多久的闸管（施工 LV-23，场控那边）。
                 self.feed_floor(Event::Direct { round });
@@ -367,6 +380,34 @@ impl Heart {
         }
     }
 
+    /// 并进来的话有了下文（施工 LV-83）：听过它又写了新的，场控扣着的、流水线上的、没切完的半句都不要，合成一条告诉头脑没说
+    /// 出来；不会再写了的照常播。场控没扣着（已经出声）的不管。
+    fn revised(&mut self, round: u64, keep: bool) {
+        if !self.floor.waits(round) {
+            return;
+        }
+        let mut unsaid = Vec::new();
+        if !keep && let Some(speech) = self.speech_mut(round) {
+            let rest = speech.splitter.finish();
+            speech.splitter.skipped();
+            let (old, marks) = std::mem::take(&mut speech.items)
+                .into_iter()
+                .partition(|item| matches!(item, Item::Sentence(_)));
+            speech.items = marks;
+            unsaid = self.unsaid_items(round, old);
+            unsaid.extend(rest.into_iter().map(|text| (u64::MAX, text)));
+            for given in &mut self.given {
+                if given.round == round && given.fate == Fate::Queued {
+                    given.fate = Fate::Gone;
+                    (given.clip, given.spare) = (None, None);
+                    unsaid.push((given.id, given.text.clone()));
+                }
+            }
+        }
+        self.feed_floor(Event::Revise { round, keep });
+        self.unsaid_merged(round, unsaid);
+    }
+
     /// 每条流水线从最前面起，合成好了的句子和事件照先后交给场控；碰到还在合成的就停（施工 LV-47：几条各管各的）。
     fn release_speech(&mut self) {
         let rounds: Vec<u64> = self.speeches.iter().map(|speech| speech.round).collect();
@@ -432,9 +473,13 @@ impl Heart {
 
     /// 一条流水线不要了：还没交给场控的句子的编号和原文（照先后）；还有在合成的，让合成的那一头丢掉这一轮排着的。
     pub(super) fn drain(&mut self, speech: Speech) -> Vec<(u64, String)> {
+        self.unsaid_items(speech.round, speech.items)
+    }
+
+    fn unsaid_items(&mut self, round: u64, items: VecDeque<Item>) -> Vec<(u64, String)> {
         let mut forget = false;
         let mut unsaid = Vec::new();
-        for item in speech.items {
+        for item in items {
             if let Item::Sentence(pending) = item {
                 match pending.state {
                     State::Waiting => {
@@ -447,9 +492,7 @@ impl Heart {
             }
         }
         if forget {
-            self.jobs.push(Job::Forget {
-                round: speech.round,
-            });
+            self.jobs.push(Job::Forget { round });
         }
         unsaid
     }

@@ -71,7 +71,7 @@ impl Brain for FakeBrain {
         let _ = self.1.send(start.round);
     }
 
-    fn merge(&mut self, _round: u64, _lines: &[String]) {}
+    fn merge(&mut self, _round: u64, _lines: &[String], _quiet: bool) {}
 
     fn interrupt(&mut self, round: u64, _heard: &Heard) {
         note(&self.0, format!("打断 {round}"));

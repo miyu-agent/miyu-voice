@@ -49,7 +49,8 @@ fn while_working_people_can_talk_and_the_answer_waits_for_a_gap() {
             6_050,
             Action::Merge {
                 round: 1,
-                line: "l2".to_string()
+                line: "l2".to_string(),
+                quiet: false,
             }
         )]
     );

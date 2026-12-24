@@ -93,10 +93,11 @@ fn no_picture_is_asked_for_without_a_scene_that_gives_one_or_when_joining() {
             round: 7,
             seqs: vec![61],
             direct: false,
+            quiet: false,
         },
     );
     assert_eq!(responds(&out), [(vec![61], None, vec![])]);
-    assert_eq!(out.len(), 1);
+    assert_eq!(out.len(), 2, "并进去了，再去说");
 }
 
 /// 核心照序号排，画面是触发条：照样认得是哪一件的轮，写的话报给它的单位，说完了照样收尾。只带事实开的轮带上画面以后也一样。

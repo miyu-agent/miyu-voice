@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::super::rng::Rng;
-use crate::{Action, Event, Floor, FloorConfig, Judged, Kind, Mode, Sentence, To, Written};
+use crate::{Action, Event, Floor, FloorConfig, Judged, Kind, Mode, Sentence, To, Took, Written};
 
 /// 排着的事件的位置：时间和先后。
 type Key = (u64, u64);
@@ -358,6 +358,21 @@ impl World {
             }
             Action::Invite { ids } => self.settle(at, &ids[0]),
             Action::Start(start) => self.answer(at, start.round),
+            // 施工 LV-83：后端说那一句怎么接，照先后；并进去的过一会儿说以前写的还要不要。两样都有时不说。
+            Action::Merge { round, quiet, .. } if self.chance(96) => {
+                let round = *round;
+                let how = match self.range(0, 99) {
+                    0..=39 => Took::In,
+                    40..=89 if *quiet => Took::Restart,
+                    _ => Took::Later,
+                };
+                self.schedule(at + 7, Event::Took { round, how });
+                if *quiet && how == Took::In && self.chance(85) {
+                    let keep = self.chance(40);
+                    let when = at + 7 + self.range(0, 9_000);
+                    self.schedule(when, Event::Revise { round, keep });
+                }
+            }
             Action::Interrupt { round, .. } if self.chance(50) => {
                 for key in self.round_keys.remove(round).unwrap_or_default() {
                     self.scheduled.remove(&key);

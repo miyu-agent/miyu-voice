@@ -102,10 +102,11 @@ impl Brain for TalkBrain {
         self.send(Work::Start(start.clone()));
     }
 
-    fn merge(&mut self, round: u64, lines: &[String]) {
+    fn merge(&mut self, round: u64, lines: &[String], quiet: bool) {
         self.send(Work::Merge {
             round,
             lines: lines.to_vec(),
+            quiet,
         });
     }
 

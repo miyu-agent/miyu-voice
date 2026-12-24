@@ -113,7 +113,7 @@ impl Floor {
         let pending = &self.pending;
         self.round.is_none()
             && self.playing.is_none()
-            && self.parked.is_empty()
+            && self.parked.iter().all(|round| round.waits.is_some())
             && !pending.has_addressed()
             && pending.owed.is_empty()
             && pending.owners.is_empty()

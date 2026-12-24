@@ -8,7 +8,6 @@ impl Job {
     /// 开着的段收尾：半句切出来；没有一句的撤掉（文字的头一段）或者丢掉（场控还不知道的后续）；报好了的等开轮时补
     /// `Ended`；开了轮的交 `Ended`（手里的播完就收尾）。
     pub(super) fn close_open(&mut self, out: &mut Vec<Do>) {
-        let class = self.class;
         let Some(seg) = self
             .segments
             .last_mut()
@@ -20,10 +19,16 @@ impl Job {
         if matches!(seg.play, Play::Held) {
             let rest = seg.splitter.finish();
             if rest.iter().any(|sentence| speaks(sentence)) {
-                self.reported |= report(seg, class, out);
+                self.speakable(out);
             }
         }
+        let latest = self.latest();
+        let Some(seg) = self.segments.last_mut() else {
+            return;
+        };
         match seg.play {
+            // 等着换不换（施工 LV-83）。
+            Play::Held if seg.heard < latest => {}
             Play::Held => {
                 if seg.born == Born::Written {
                     out.push(Do::Withdraw { id: seg.id.clone() });

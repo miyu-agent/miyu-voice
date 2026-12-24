@@ -69,6 +69,10 @@ impl Writing {
     fn feed(&mut self, now: u64, session: &str, event: &Value, out: &mut Vec<Do>) {
         let kind = event["kind"].as_str().unwrap_or_default();
         let turns = &mut self.turns;
+        // 结束了的这时还认得是哪件活的。
+        let of = event["turn"]
+            .as_u64()
+            .and_then(|turn| turns.round_for(turn));
         let thoughts = turns.event(session, event);
         let voices = turns.take_voices();
         let turn = event["turn"].as_u64();
@@ -76,6 +80,24 @@ impl Writing {
         let assistant = (kind == "message.assistant")
             .then(|| turn.and_then(|turn| turns.round_for(turn)))
             .flatten();
+        // 那一轮是哪件活的：请求开始、写完、有话并进来（施工 LV-83）。
+        let id = of.or_else(|| turn.and_then(|turn| turns.round_for(turn)));
+        if let Some(job) = id.and_then(|id| self.job_mut(id)) {
+            let body = &event["body"];
+            match kind {
+                "turn.started" => job.request(&triggers(body)),
+                "tool.result" => job.request(&[]),
+                "turn.ended" => job.turn_over(now),
+                "message.assistant" => {
+                    job.answered(now, body["seen"].as_u64().unwrap_or(0), out);
+                }
+                "turn.joined" => {
+                    let seq = event["seq"].as_u64().unwrap_or(0);
+                    job.turn_joined(now, seq, &triggers(body));
+                }
+                _ => {}
+            }
+        }
         if unmatched && let Some(turn) = turn {
             self.started_unmatched(now, turn, event, out);
         }
@@ -109,8 +131,12 @@ impl Writing {
                 {
                     job.stopped_outside(out);
                 }
-                Thought::Ended { .. } => job.ended(out),
-                Thought::Direct { .. } | Thought::Stopped { .. } | Thought::Next { .. } => {}
+                Thought::Ended { .. } => job.ended(now, out),
+                Thought::Direct { .. }
+                | Thought::Stopped { .. }
+                | Thought::Next { .. }
+                | Thought::Took { .. }
+                | Thought::Revised { .. } => {}
             }
         }
         for sent in voices {
@@ -183,6 +209,7 @@ impl Writing {
         let id = job.id;
         job.turn = Some(turn);
         job.last_event = now;
+        job.request(&[]);
         job.started(out);
         self.turns.adopt(turn, id);
         true
@@ -218,6 +245,17 @@ impl Writing {
             }
         }
     }
+}
+
+/// 开这一轮的、并进来的几条的序号。
+fn triggers(body: &Value) -> Vec<u64> {
+    body["triggers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain([&body["trigger"]])
+        .filter_map(Value::as_u64)
+        .collect()
 }
 
 /// 主线上记下的人发话最多几条。

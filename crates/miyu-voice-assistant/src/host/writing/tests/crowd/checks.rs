@@ -64,6 +64,7 @@ impl World {
                 found.push(format!("{seq} was neither said nor dropped"));
             }
         }
+        found.extend(self.speech_problems());
         if !self.empty() {
             let floor = self.heart.held().floor;
             let units = self.writing.unfinished();

@@ -143,6 +143,21 @@ pub enum Thought {
         /// 哪一轮。
         round: u64,
     },
+    /// 人对 AI 说的一句怎么接的（[`crate::Brain::merge`] 的回话，施工 LV-83）：照交来的先后，一句一个。
+    Took {
+        /// 哪一轮。
+        round: u64,
+        /// 怎么接的。
+        how: voice_floor::Took,
+    },
+    /// 人的话并进了还没出声的这一轮以后（施工 LV-83）：听过它又写了新的，以前写的不要了（`keep` 是假，新写的跟着来）；或者
+    /// 不会再写了，以前写的照常说（`keep` 是真）。那时已经出声的不管它。
+    Revised {
+        /// 哪一轮。
+        round: u64,
+        /// 以前写的还要不要。
+        keep: bool,
+    },
     /// 开始用工具。
     ToolStarted {
         /// 哪一轮。
@@ -184,6 +199,8 @@ impl Thought {
             | Thought::Ended { round }
             | Thought::Direct { round }
             | Thought::Next { round }
+            | Thought::Took { round, .. }
+            | Thought::Revised { round, .. }
             | Thought::Stopped { round } => *round,
         }
     }

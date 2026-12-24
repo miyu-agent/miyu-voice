@@ -1,7 +1,7 @@
 //! 什么时候开始一轮（施工单第三节的先后）。
 //!
-//! 1. 有人用语音对 AI 说话：判断一到就开始；正有一轮在跑时交「并进这一轮」。那一轮的后端已经说完、只剩没播完的句子时，
-//!    等它播完立刻开始（不并进一个已经结束的轮）。
+//! 1. 有人用语音对 AI 说话：判断一到就开始；正有一轮在跑、还没出声的，重来或者并进去，由后端说（施工 LV-83，`revise.rs`）；已经
+//!    出声的并进去，后端已经说完、只剩没播完的句子时，等它播完立刻开始。
 //!    正在跑的是文字单位的轮或者补上名字的轮时不并进（它播的是宿主存好的句子，那一轮模型往往早写完了），排着等它播完
 //!    （施工 LV-36）。
 //!
@@ -31,8 +31,8 @@ use super::ask::Waiting;
 use super::cutoff::CutOff;
 use super::round::{Round, slot};
 use super::units::Unit;
-use super::{DONE_MAX, Floor, Held, POSTS_MAX, clip, note, push_capped};
-use crate::{Action, ID_MAX, Judged, Kind, Mode, Odd, Reason, Situation, Start, To, What, Why};
+use super::{Floor, Held, clip, note};
+use crate::{Action, ID_MAX, Judged, Kind, Mode, Reason, Situation, Start, To, What, Why};
 
 /// 最短间隔最多翻几次倍（再多也会被 [`crate::FloorConfig::silent_cap`] 截住）。
 pub(super) const DOUBLE_MAX: u32 = 20;
@@ -59,7 +59,9 @@ pub(super) struct PaidPost {
 #[derive(Debug, Clone, Default)]
 pub(super) struct Pending {
     /// 等这一轮播完再开始的「人对 AI 说的话」：行的编号和时间。
-    addressed: VecDeque<(String, u64)>,
+    pub(super) addressed: VecDeque<(String, u64)>,
+    /// 交给后端并进哪一轮的几句，还没说怎么接的（施工 LV-83）。
+    pub(super) joins: VecDeque<(u64, String)>,
     /// 要补上名字的付费文字。
     pub(super) owed: VecDeque<PaidPost>,
     /// 付费的单位（含它们的后续），照交来的先后（施工 LV-36）。
@@ -97,8 +99,8 @@ impl Pending {
 }
 
 impl Floor {
-    /// 一句话判断完了。对 AI 说的：正在跑的一轮还没到头、并且不是文字单位或者补上名字的轮，并进它；别的有轮在跑时排着等它
-    /// 播完（施工 LV-36）；没有轮就开始。
+    /// 一句话判断完了。对 AI 说的：正在跑的一轮还没出声的重来，能并的并进去，别的有轮在跑时排着等它播完，没有轮就开始
+    /// （`revise.rs`）。
     pub(super) fn judged(&mut self, now: u64, judged: &Judged, out: &mut Vec<Action>) {
         let line = clip(&judged.line, ID_MAX);
         let end = judged.end.min(now);
@@ -111,24 +113,7 @@ impl Floor {
             To::Ai => {
                 self.hot_mark = Some(self.hot_mark.map_or(end, |mark| mark.max(end)));
                 self.pending.unsure = None;
-                match self.round.as_mut() {
-                    Some(round) if round.merges() => {
-                        round.to_person = true;
-                        if round.lines.len() < DONE_MAX {
-                            round.lines.push(line.clone());
-                        }
-                        let id = round.id;
-                        out.push(Action::Merge { round: id, line });
-                        note(out, What::Merge(id), Why::Running, 0);
-                    }
-                    Some(_) => {
-                        if push_capped(&mut self.pending.addressed, (line, now), POSTS_MAX) {
-                            note(out, What::Ignore, Why::Odd(Odd::TooMany), 0);
-                        }
-                        note(out, What::Defer, Why::Running, 0);
-                    }
-                    None => self.open(now, Reason::Addressed, vec![line], Vec::new(), 0, out),
-                }
+                self.addressed(now, line, out);
             }
             To::Unsure => self.pending.unsure = Some((line, end)),
             To::Post { .. } | To::Other => self.pending.unsure = None,

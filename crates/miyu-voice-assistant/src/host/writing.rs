@@ -11,6 +11,8 @@
 //! - 模型写出来的字存在这一段里，切出第一句（去掉括号旁白还有字、念得出来）就报好；场控开了轮再照先后交给引擎。
 //! - 写的时候进了工具调用就让出场：开了轮的手里的播完就收尾，没开轮的撤掉；之后又写出来的话是后续（`<编号>+<n>`）。
 //!   让出场以后只防乱转（批数、时长的上限），主人直接说的不管。
+//! - 人对 AI 说的话打断前面的进行（施工 LV-83，`lines.rs` 的 `merge`）：那一轮还没出声的重来，由场控另开一轮；在调工具的并
+//!   进去，工具不停，以前写好没出声的等着换（`job/joined.rs`）。
 //! - 先后在场控（LV-36）：这里只管报好、撤掉、建后续。
 //! - 主线上不是宿主开的轮（外来的轮）：主线算忙，写出来的话是一段「主人」的话。
 //!
@@ -136,7 +138,9 @@ impl Writing {
                     Reason::Paid | Reason::Named | Reason::Plain | Reason::Owner
                 ) {
                     self.bind(round, lines.first().map(String::as_str), &mut out);
-                } else {
+                } else if reason != Reason::Addressed
+                    || !self.join_work(now, round, &seqs, direct, &mut out)
+                {
                     let id = self.take_id();
                     let origin = Origin::Floor {
                         reason,
@@ -151,7 +155,8 @@ impl Writing {
                 round,
                 seqs,
                 direct,
-            } => self.merge(round, seqs, direct, &mut out),
+                quiet,
+            } => self.merge(now, round, seqs, direct, quiet, &mut out),
             In::Invite { ids } => self.invite(now, &ids, &mut out),
             In::Recall { id } => self.recall(now, &id, &mut out),
             In::Late { ids } => self.waits.late(&ids, &mut out),
@@ -281,6 +286,13 @@ impl Writing {
         }
         self.waits.lost(now, self.limits.lost_ms, out);
         self.look_lost(now);
+        for job in &mut self.jobs {
+            if job.join_lost(now) {
+                // 之后又开了的算外来的一轮，照样念。
+                self.turns.forget(job.id);
+                job.finish(out);
+            }
+        }
     }
 
     /// 收住一件活：还在跑的打断，没开轮的段撤掉，开了轮的段收尾；文字的推 `dropped`。
@@ -333,6 +345,7 @@ impl Writing {
     /// 主线换了：以前的全部收掉（不设「让它停」以后的那段时间），主线缓存、认轮清空。
     fn switch(&mut self, main: Option<String>, out: &mut Vec<Do>) {
         self.stop_all(Why::Switched, out);
+        self.waits.forget_used();
         self.facts.clear();
         self.past.clear();
         self.heard = heard::Cache::new(self.limits.heard_max);
@@ -346,7 +359,11 @@ impl Writing {
     /// 每件事做完：拿掉做完了的活，主线空着时记攒着的事实，再分派。
     fn settle(&mut self, now: u64, out: &mut Vec<Do>) {
         let mut kept = Vec::new();
-        for job in std::mem::take(&mut self.jobs) {
+        for mut job in std::mem::take(&mut self.jobs) {
+            if !job.lost.is_empty() {
+                self.facts
+                    .push_back(Fact::Unsaid(std::mem::take(&mut job.lost)));
+            }
             if job.finished() {
                 if job.write == Write::Ended && !job.reported {
                     job.drop_texts(Why::Silent, out);

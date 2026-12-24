@@ -7,10 +7,13 @@ use super::{Class, Do, Text, Why};
 
 mod bind;
 mod close;
+mod joined;
 mod segment;
 mod stop;
 
-use close::{report, speaks};
+use close::speaks;
+pub(super) use joined::Before;
+use joined::Joined;
 use segment::{Born, Segment};
 pub(super) use segment::{Item, Play};
 
@@ -65,6 +68,13 @@ enum Tools {
     Open,
 }
 
+/// 有没有一次模型请求在路上（施工 LV-83：并进来的那一句它听没听到）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Model {
+    Idle,
+    Asked,
+}
+
 /// 一件活。
 #[derive(Debug, Clone)]
 pub(super) struct Job {
@@ -96,6 +106,14 @@ pub(super) struct Job {
     /// 开轮以前要过画面了没有、要到的那张的序号（施工 LV-79）。
     pub(super) looked: bool,
     pub(super) look: Option<u64>,
+    model: Model,
+    /// 并进来了一句，还没有下文；一共并进来几句（施工 LV-83）。
+    joined: Option<Joined>,
+    joins: u32,
+    /// 不要了、还没记「没说出来」的字（施工 LV-83）。
+    pub(super) lost: Vec<String>,
+    /// 场控开的轮：开轮时放进 `to` 的几条（施工 LV-83：核心收下以后就当过触发了）。
+    pub(super) sent: Vec<u64>,
     /// 开轮失败了几次。
     pub(super) retries: u32,
     /// 开轮回应的 `events`（认只带事实的那一轮，施工 LV-43）。
@@ -149,8 +167,13 @@ impl Job {
             last_event: now,
             reported: false,
             turn: None,
+            model: Model::Idle,
+            joined: None,
+            joins: 0,
+            lost: Vec::new(),
             looked: false,
             look: None,
+            sent: Vec::new(),
             retries: 0,
             answer: Vec::new(),
             tools: Tools::Idle,
@@ -297,21 +320,14 @@ impl Job {
         self.segments
             .iter()
             .filter(|seg| matches!(seg.play, Play::Held | Play::Reported))
-            .map(|seg| {
-                seg.items
-                    .iter()
-                    .map(|item| match item {
-                        Item::Text(text) | Item::Voice(text, _) => text.as_str(),
-                        Item::Next => "",
-                    })
-                    .collect::<String>()
-            })
+            .map(Segment::words)
             .filter(|text| !text.trim().is_empty())
             .collect()
     }
 
     /// 开着的段；没有的（让出场以后、外来的轮还没写字）建一个后续（外来的轮的头一段是 `M<turn>`）。
-    fn open(&mut self) -> Option<&mut Segment> {
+    /// `heard`：要写的听过并进来的头几句（施工 LV-83）。
+    fn open(&mut self, heard: u32) -> Option<&mut Segment> {
         if self
             .segments
             .last()
@@ -325,6 +341,7 @@ impl Job {
             };
             let mut seg = Segment::new(id, Born::Fresh);
             seg.splitter = self.splitter.clone();
+            seg.heard = heard;
             self.segments.push(seg);
         }
         self.segments.last_mut()
@@ -350,8 +367,8 @@ impl Job {
         if self.cut {
             return;
         }
-        let class = self.class;
-        let Some(seg) = self.open() else {
+        let heard = self.turn_page(false, out);
+        let Some(seg) = self.open(heard) else {
             return;
         };
         if let Play::Bound(round) = seg.play {
@@ -364,15 +381,14 @@ impl Job {
             _ => seg.items.push(Item::Text(text)),
         }
         if sentences.iter().any(|sentence| speaks(sentence)) {
-            let reported = report(seg, class, out);
-            self.reported |= reported;
+            self.speakable(out);
         }
     }
 
     /// 一条回答（一次 `message.assistant`）写完了，这一段还开着（调了朗读工具、有话并进来接着写）：下一条从头看，场景里又从它的
     /// 头一段念起（施工 LV-81）。不在场景里的照旧接着切。
     pub(super) fn written(&mut self, out: &mut Vec<Do>) {
-        let (brief, cut, class) = (self.splitter.is_brief(), self.cut, self.class);
+        let (brief, cut) = (self.splitter.is_brief(), self.cut);
         let Some(seg) = self
             .segments
             .last_mut()
@@ -387,8 +403,7 @@ impl Job {
         let rest = seg.splitter.finish();
         seg.items.push(Item::Next);
         if rest.iter().any(|sentence| speaks(sentence)) {
-            let reported = report(seg, class, out);
-            self.reported |= reported;
+            self.speakable(out);
         }
     }
 
@@ -397,8 +412,8 @@ impl Job {
         if self.cut {
             return;
         }
-        let class = self.class;
-        let Some(seg) = self.open() else {
+        let heard = self.turn_page(true, out);
+        let Some(seg) = self.open(heard) else {
             return;
         };
         if let Play::Bound(round) = seg.play {
@@ -406,8 +421,7 @@ impl Job {
             return;
         }
         seg.items.push(Item::Voice(text, clip));
-        let reported = report(seg, class, out);
-        self.reported |= reported;
+        self.speakable(out);
     }
 
     /// 一批工具开始了：还不知道调的是什么，先记下（施工 LV-43：朗读工具 `say` 不算让出场，要等这一批的 `message.assistant`）。
@@ -451,12 +465,21 @@ impl Job {
         self.tools = Tools::Idle;
     }
 
-    /// 核心那一轮结束了：开着的段收尾。
-    pub(super) fn ended(&mut self, out: &mut Vec<Do>) {
+    /// 核心那一轮结束了：开着的段收尾。人的话正要并进去的（施工 LV-83），等核心为它另开的那一轮。
+    pub(super) fn ended(&mut self, now: u64, out: &mut Vec<Do>) {
+        self.tools = Tools::Idle;
+        self.turn_over(now);
+        if !self.wait_for_next() {
+            self.finish(out);
+        }
+    }
+
+    /// 不会再写了：开着的段收尾。
+    pub(super) fn finish(&mut self, out: &mut Vec<Do>) {
         if !matches!(self.write, Write::Failed(_)) {
             self.write = Write::Ended;
         }
-        self.tools = Tools::Idle;
         self.close_open(out);
+        self.settle_joined(out);
     }
 }

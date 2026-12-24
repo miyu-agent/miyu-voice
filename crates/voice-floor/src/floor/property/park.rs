@@ -30,16 +30,6 @@ pub(super) fn check_parked(record: &[(u64, Item)], before: u64) -> Vec<String> {
                 reasons.insert(start.round, start.reason);
             }
             Action::Park { round } => {
-                let reason = reasons.get(round).copied();
-                match reason {
-                    Some(Reason::Unsure | Reason::Silence) | None => {
-                        problems.push(format!("{at}: parked round {round} ({reason:?})"));
-                    }
-                    Some(Reason::Addressed | Reason::CutOff) => {}
-                    Some(_) => {
-                        open.entry(*round).or_insert(*at);
-                    }
-                }
                 parked.insert(*round, true);
             }
             Action::Resume { round } => {
@@ -52,6 +42,19 @@ pub(super) fn check_parked(record: &[(u64, Item)], before: u64) -> Vec<String> {
                 }
             }
             Action::Log(note) => match note.what {
+                // 调工具的时候挪到一边的（施工 LV-83）另有检查（`revise.rs`）。
+                What::Park(round) if note.why == Why::Revised => {
+                    open.remove(&round);
+                }
+                What::Park(round) => match reasons.get(&round).copied() {
+                    reason @ (Some(Reason::Unsure | Reason::Silence) | None) => {
+                        problems.push(format!("{at}: parked round {round} ({reason:?})"));
+                    }
+                    Some(Reason::Addressed | Reason::CutOff) => {}
+                    Some(_) => {
+                        open.entry(round).or_insert(*at);
+                    }
+                },
                 What::Finish(round) => {
                     open.remove(&round);
                 }
@@ -59,6 +62,7 @@ pub(super) fn check_parked(record: &[(u64, Item)], before: u64) -> Vec<String> {
                     if matches!(
                         note.why,
                         Why::Hush
+                            | Why::Revised
                             | Why::Switch
                             | Why::Cancel
                             | Why::Capped

@@ -17,6 +17,8 @@ impl Floor {
         };
         round.ending = Ending::Timeout;
         round.activity = now;
+        // 扣着的也不等了（施工 LV-83）。
+        round.waits = None;
         note(out, What::Ignore, Why::Odd(Odd::RoundTimeout), 0);
         if !round.queue.is_empty() {
             let ids: Vec<u64> = round.queue.drain(..).map(|queued| queued.id).collect();
@@ -47,7 +49,7 @@ impl Floor {
         let Some(round) = self.round.as_mut() else {
             return false;
         };
-        if playing == Some(round.id) || round.keeps() {
+        if playing == Some(round.id) || round.keeps() || round.waits.is_some() {
             return false;
         }
         let late = |since: u64| now >= since.saturating_add(limit);
@@ -70,6 +72,7 @@ impl Floor {
     pub(in crate::floor) fn expire_due(&self) -> Option<u64> {
         let round = self.round.as_ref()?;
         if round.keeps()
+            || round.waits.is_some()
             || self
                 .playing
                 .as_ref()

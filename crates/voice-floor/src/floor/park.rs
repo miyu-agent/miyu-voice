@@ -14,7 +14,7 @@
 
 use super::round::{Closing, Ending, Queued, Round};
 use super::{AiEnd, Floor, Playing, note};
-use crate::{Action, Previous, Reason, What, Why};
+use crate::{Action, FloorConfig, Previous, Reason, What, Why};
 
 /// 在等打断它的那句话的结果。
 #[derive(Debug, Clone, Copy)]
@@ -54,6 +54,19 @@ pub(super) fn class(reason: Reason) -> u8 {
 /// 留得太久要作废的：普通的、点名的（施工 LV-70）；还没出过声的不算（施工 LV-76：没有旧话可重说，作废了那几条就没有回）。
 fn expires(round: &Round) -> bool {
     round.sounded.is_some() && matches!(round.place, Reason::Named | Reason::Plain)
+}
+
+/// 留到什么时候作废。调工具的时候扣着的（施工 LV-83）由后端说还要不要，多半比 `park_keep` 久；另有一个长得多的期限，只防事
+/// 情在路上丢了。
+fn expiry(round: &Round, config: &FloorConfig) -> Option<u64> {
+    let keep = if round.waits.is_some() {
+        config.merge_keep
+    } else if expires(round) {
+        config.park_keep
+    } else {
+        return None;
+    };
+    Some(round.parked_at.saturating_add(keep))
 }
 
 /// 停下正在播的这一句、留着（施工 LV-47、LV-62）：交 [`Action::Hold`]、记一笔，这一句整句放回 `round` 排着的句子的最前面，
@@ -124,7 +137,7 @@ impl Floor {
         if let Some(index) = self
             .parked
             .iter()
-            .position(|old| class(old.place) == class(round.place))
+            .position(|old| old.waits.is_none() && class(old.place) == class(round.place))
         {
             let old = self.parked.remove(index);
             self.discard(now, &old, Why::Persisted, out);
@@ -168,11 +181,10 @@ impl Floor {
     /// 普通的、点名的一轮（含后续）留着超过 `park_keep` 还没轮到接着说（施工 LV-70）：作废，免得隔了很久又把旧话说一遍。
     /// 付费的、主人的、补谢、人对 AI 说话的不设这个期限。
     pub(super) fn expire_parked(&mut self, now: u64, out: &mut Vec<Action>) -> bool {
-        let keep = self.config.park_keep;
         let Some(id) = self
             .parked
             .iter()
-            .find(|round| expires(round) && round.parked_at.saturating_add(keep) <= now)
+            .find(|round| expiry(round, &self.config).is_some_and(|at| at <= now))
             .map(|round| round.id)
         else {
             return false;
@@ -183,8 +195,7 @@ impl Floor {
     pub(super) fn expire_parked_due(&self) -> Option<u64> {
         self.parked
             .iter()
-            .filter(|round| expires(round))
-            .map(|round| round.parked_at.saturating_add(self.config.park_keep))
+            .filter_map(|round| expiry(round, &self.config))
             .min()
     }
 
@@ -213,7 +224,10 @@ impl Floor {
     pub(super) fn settle_parked(&mut self, now: u64, out: &mut Vec<Action>) -> bool {
         let playing = self.playing.as_ref().map(|playing| playing.round);
         let Some(index) = self.parked.iter().position(|round| {
-            round.ending != Ending::No && round.queue.is_empty() && playing != Some(round.id)
+            round.ending != Ending::No
+                && round.queue.is_empty()
+                && round.waits.is_none()
+                && playing != Some(round.id)
         }) else {
             return false;
         };
@@ -261,11 +275,11 @@ impl Floor {
         Some(end.saturating_add(self.config.resume_wait))
     }
 
-    /// 这一类留着的轮在 `parked` 里的位置。
+    /// 这一类留着的轮在 `parked` 里的位置；扣着的（施工 LV-83）还轮不到。
     pub(super) fn parked_index(&self, reason: Reason) -> Option<usize> {
         self.parked
             .iter()
-            .position(|round| class(round.place) == class(reason))
+            .position(|round| round.waits.is_none() && class(round.place) == class(reason))
     }
 
     /// 这一类留着的轮（ORDER 里看队头用）：占的位置要和问的一样（点名和普通同一类，但规则不同）。

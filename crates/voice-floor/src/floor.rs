@@ -30,6 +30,7 @@ mod cutoff;
 mod gap;
 mod onset;
 mod park;
+mod revise;
 mod rng;
 mod round;
 mod start;
@@ -51,7 +52,7 @@ use std::collections::VecDeque;
 pub use config::{FloorConfig, Span};
 pub use types::{
     Action, Event, Judged, Kind, Mode, Note, Odd, Previous, Reached, Reason, Row, Sentence,
-    Situation, Start, State, What, Why, Written,
+    Situation, Start, State, Took, What, Why, Written,
 };
 
 use cutoff::Said;
@@ -309,6 +310,7 @@ impl Floor {
             self.begin_due(),
             self.gate_due(),
             self.expire_parked_due(),
+            self.hold_due(),
             self.expire_cutoff_due(),
             self.expire_waiting_due(),
             self.ask_due(),
@@ -408,6 +410,8 @@ impl Floor {
             } => self.switch(now, plain_after, speak_max, out),
             Event::Direct { round } => self.direct(round, out),
             Event::Cancel { round } => self.cancel(now, round, out),
+            Event::Revise { round, keep } => self.revise(now, round, keep, out),
+            Event::Took { round, how } => self.took(now, round, how, out),
             Event::Proactive { on } => self.reserved = !on,
             Event::Tick => {}
         }
@@ -425,6 +429,7 @@ impl Floor {
                 || self.cap(now, out)
                 || self.settle_parked(now, out)
                 || self.expire_parked(now, out)
+                || self.hold_lost(now, out)
                 || self.expire_cutoff(now, out)
                 || self.expire_waiting(now, out)
                 || self.finish(now, out)

@@ -44,6 +44,8 @@ pub(super) struct Queues {
     /// 正在跑的一轮：编号、它的单位、出过声没有。
     round: Option<(u64, Unit, bool)>,
     parked: BTreeSet<u64>,
+    /// 留着的里面，调工具的时候挪到一边的（施工 LV-83）：不挡着请文字。
+    aside: BTreeSet<u64>,
     /// 被打断以后要再开一轮（施工 LV-76）。
     cutoff: bool,
     playing: bool,
@@ -147,6 +149,9 @@ impl Queues {
                 self.withdrawn += before - (self.paid.len() + self.texts.len() + self.owners.len());
             }
             Event::Address { on: true } => self.cutoff = false,
+            Event::Revise { round, .. } => {
+                self.aside.remove(round);
+            }
             Event::Hush | Event::Switch { .. } => {
                 self.cutoff = false;
                 if let Event::Switch { plain_after, .. } = event {
@@ -172,7 +177,7 @@ impl Queues {
         let mut problems = Vec::new();
         if self.round.is_some()
             || self.playing
-            || !self.parked.is_empty()
+            || self.parked.iter().any(|round| !self.aside.contains(round))
             || self.cutoff
             || !self.owners.is_empty()
             || self.asked()
@@ -397,6 +402,9 @@ impl Queues {
                 self.round = Some((*round, Unit::default(), true));
             }
             Action::Log(note) => match note.what {
+                What::Park(round) if note.why == Why::Revised => {
+                    self.aside.insert(round);
+                }
                 What::CutOff(_) => self.cutoff = note.why == Why::Heard,
                 What::Interrupt(round) | What::Finish(round) => {
                     self.parked.remove(&round);

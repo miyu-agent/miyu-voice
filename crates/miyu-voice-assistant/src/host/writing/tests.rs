@@ -8,6 +8,7 @@ mod crowd;
 mod dispatch;
 mod foreign;
 mod interleave;
+mod joined;
 mod links;
 mod look;
 mod one_line;

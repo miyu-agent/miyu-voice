@@ -21,7 +21,8 @@ struct Book {
     /// 留着的轮，各是哪一次人声打断的（开口的时刻）；最近一次留下的那一次人声。
     parked: BTreeSet<u64>,
     gate: u64,
-    /// 那一次人声的结果到了没有。
+    /// 有没有留着的轮在等那一次人声的结果；结果到了没有。
+    gated: bool,
     known: bool,
     /// 每一轮最近一次留下的时刻、连着第几次。
     parked_at: BTreeMap<u64, u64>,
@@ -115,18 +116,13 @@ impl Book {
             Action::Merge { line, .. } => self.lines.retain(|(known, _, _)| known != line),
             Action::Park { round } => {
                 self.parked.insert(*round);
-                self.parked_at.insert(*round, at);
-                self.gate = self.onset;
-                self.known = false;
-                if self.words().next().is_some() {
-                    self.cut();
-                }
             }
             Action::Resume { round } => {
                 self.parked.remove(round);
-                if !self.known {
+                if !self.known && self.gated {
                     self.late.insert(*round, (self.gate, at));
                 }
+                self.gated &= !self.parked.is_empty();
                 self.resumed += 1;
                 if self.dead.contains(round) {
                     self.problems.push(format!(
@@ -145,8 +141,19 @@ impl Book {
             }
             Action::Start(start) if start.reason == Reason::CutOff => self.start(at, start),
             Action::Log(note) => match (note.what, note.why) {
+                // 被人声打断留着的（为后来一句话留着的不算，施工 LV-83）。
+                (What::Park(round), Why::Persisted) => {
+                    self.parked_at.insert(round, at);
+                    self.gate = self.onset;
+                    self.gated = true;
+                    self.known = false;
+                    if self.words().next().is_some() {
+                        self.cut();
+                    }
+                }
                 (What::Interrupt(round), why) => {
                     self.parked.remove(&round);
+                    self.gated &= !self.parked.is_empty();
                     if why == Why::Heard {
                         if !self.dead.contains(&round) {
                             self.problems
@@ -158,6 +165,7 @@ impl Book {
                 }
                 (What::Finish(round), _) => {
                     self.parked.remove(&round);
+                    self.gated &= !self.parked.is_empty();
                 }
                 (What::Ignore, Why::Odd(crate::Odd::PlayTimeout)) => {
                     let round = self.playing.take().and_then(|id| self.rounds.get(&id));

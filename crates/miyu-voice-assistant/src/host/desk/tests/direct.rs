@@ -157,10 +157,12 @@ fn a_merge_follows_the_same_rule() {
     desk.handle(Work::Merge {
         round: 1,
         lines: vec!["L2".to_string()],
+        quiet: false,
     });
     desk.handle(Work::Merge {
         round: 1,
         lines: vec!["L3".to_string()],
+        quiet: false,
     });
     let directs: Vec<Option<Value>> = calls(&core)
         .into_iter()
@@ -188,9 +190,17 @@ fn a_direct_respond_tells_the_engine() {
     desk.handle(Work::Merge {
         round: 1,
         lines: vec!["L2".to_string()],
+        quiet: false,
     });
     desk.handle(Work::Start(start(2, Reason::Addressed, &["L2"])));
-    assert_eq!(*thoughts.lock().unwrap(), [Thought::Direct { round: 1 }]);
+    let how = voice_floor::Took::In;
+    assert_eq!(
+        *thoughts.lock().unwrap(),
+        [
+            Thought::Took { round: 1, how },
+            Thought::Direct { round: 1 }
+        ]
+    );
     super::push(
         &mut desk,
         &shared,
@@ -203,6 +213,13 @@ fn a_direct_respond_tells_the_engine() {
         "s1",
         json!({"kind": "turn.ended", "seq": 60, "turn": 50, "body": {"reason": "completed"}}),
     );
+    // 正要并进去的 L2 没赶上那一轮：核心为它另开一轮，那一轮也结束了主线才空（施工 LV-83）。
+    for event in [
+        json!({"kind": "turn.started", "seq": 61, "turn": 61, "body": {"triggers": [11]}}),
+        json!({"kind": "turn.ended", "seq": 70, "turn": 61, "body": {"reason": "completed"}}),
+    ] {
+        super::push(&mut desk, &shared, "s1", event);
+    }
     let directs: Vec<Thought> = thoughts
         .lock()
         .unwrap()

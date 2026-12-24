@@ -20,7 +20,7 @@ impl Brain for Rounds {
     fn start(&mut self, start: &Start) {
         self.0.lock().unwrap().push(start.round);
     }
-    fn merge(&mut self, _round: u64, _lines: &[String]) {}
+    fn merge(&mut self, _round: u64, _lines: &[String], _quiet: bool) {}
     fn interrupt(&mut self, _round: u64, _heard: &Heard) {}
     fn cancel(&mut self, _round: u64) {}
     fn unsaid(&mut self, _round: u64, _texts: &[String]) {}

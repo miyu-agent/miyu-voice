@@ -67,10 +67,16 @@ impl Desk {
             })
     }
 
-    /// 并进正在跑的一轮（不带 `tail`：核心留着这一轮原来那一句）。
-    pub(super) fn merge(&mut self, round: u64, ids: &[String]) {
+    /// 正有一轮在跑时人又对 AI 说了几行：怎么接由在写的回答定（施工 LV-83；并进去的不带 `tail`：核心留着这一轮原来那一句）。
+    pub(super) fn merge(&mut self, round: u64, ids: &[String], quiet: bool) {
         let (seqs, _, _) = self.seqs(ids);
         if seqs.is_empty() {
+            // 换了会话，那一句不在了：场控不用为它扣着。
+            let how = voice_floor::Took::In;
+            self.shared.apply(vec![
+                crate::host::writing::Do::Think(Thought::Took { round, how }),
+                crate::host::writing::Do::Think(Thought::Revised { round, keep: true }),
+            ]);
             return;
         }
         let direct = self.direct(ids);
@@ -78,6 +84,7 @@ impl Desk {
             round,
             seqs,
             direct,
+            quiet,
         });
     }
 

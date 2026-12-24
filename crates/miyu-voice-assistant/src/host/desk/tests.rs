@@ -278,6 +278,7 @@ fn a_round_without_lines_starts_from_a_fact_and_a_merge_has_no_tail() {
     desk.handle(Work::Merge {
         round: 4,
         lines: vec!["L7".to_string(), "L404".to_string()],
+        quiet: false,
     });
     let responds: Vec<Value> = calls(&core)
         .into_iter()

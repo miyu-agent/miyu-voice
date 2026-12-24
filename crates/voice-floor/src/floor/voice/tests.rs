@@ -1,7 +1,7 @@
 //! 施工单 LV-3 第六节：压低和打断、「让它停」、「对它说」。
 
-use crate::floor::stage::{Stage, sentence, to_ai, written};
-use crate::{Action, Event, Kind, Reason, State, What, Why};
+use crate::floor::stage::{Stage, judged, sentence, to_ai, written};
+use crate::{Action, Event, Kind, Reason, State, To, What, Why};
 
 /// AI 在回甲的话：三句各 2 秒排着。交回舞台和第一句开播的时间。
 fn speaking(seed: u64) -> (Stage, u64) {
@@ -153,6 +153,7 @@ fn while_preparing_a_voice_holds_the_sentences_and_more_than_8_seconds_expires_t
     stage.at(100, Event::Onset { at: 100 });
     stage.at(300, sentence(1, 1, 1_000));
     stage.at(2_000, Event::Quiet { at: 2_000 });
+    stage.at(2_100, judged("l2", To::Other, 2_000));
     stage.until(10_000);
     assert!(
         stage

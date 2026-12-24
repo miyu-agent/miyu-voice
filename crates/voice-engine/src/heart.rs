@@ -285,7 +285,10 @@ impl Heart {
     fn act(&mut self, action: Action) {
         match action {
             Action::Start(start) => self.started(&start),
-            Action::Merge { round, line } => self.brain.merge(round, &[line]),
+            Action::Merge { round, line, quiet } => self.brain.merge(round, &[line], quiet),
+            Action::Drop { round } => {
+                push_capped(&mut self.stopping, round, crate::STOPPED_MAX);
+            }
             Action::Play { id } => self.play(id),
             Action::Duck => self.mouth.set_volume(self.config.duck.clamp(0.0, 1.0)),
             Action::Unduck => self.mouth.set_volume(1.0),

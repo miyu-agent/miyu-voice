@@ -265,7 +265,9 @@ pub(super) fn check_rounds(record: &[(u64, Item)], before: u64) -> Vec<String> {
                 Event::RoundStarted { round }
                 | Event::ToolStarted { round }
                 | Event::ToolReturned { round }
-                | Event::RoundEnded { round },
+                | Event::RoundEnded { round }
+                | Event::Took { round, .. }
+                | Event::Revise { round, .. },
             ) => Some(*round),
             Item::In(
                 Event::PlayStarted { id } | Event::PlayEnded { id } | Event::PlayStopped { id, .. },

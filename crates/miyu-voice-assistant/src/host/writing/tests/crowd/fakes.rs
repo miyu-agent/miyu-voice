@@ -34,7 +34,13 @@ impl Rng {
 #[derive(Debug, Clone)]
 pub(super) enum Order {
     Start(Start),
-    Merge(u64),
+    /// 台本记下了一行。
+    Record(String),
+    Merge {
+        round: u64,
+        lines: Vec<String>,
+        quiet: bool,
+    },
     Interrupt(u64, Heard),
     Cancel(u64),
     Unsaid(u64, Vec<String>),
@@ -61,13 +67,20 @@ impl Head {
 impl Brain for Head {
     fn record(&mut self, _line: &Line) -> String {
         self.lines += 1;
-        format!("L{}", self.lines)
+        let line = format!("L{}", self.lines);
+        self.send(Order::Record(line.clone()));
+        line
     }
     fn start(&mut self, start: &Start) {
         self.send(Order::Start(start.clone()));
     }
-    fn merge(&mut self, round: u64, _lines: &[String]) {
-        self.send(Order::Merge(round));
+    fn merge(&mut self, round: u64, lines: &[String], quiet: bool) {
+        let lines = lines.to_vec();
+        self.send(Order::Merge {
+            round,
+            lines,
+            quiet,
+        });
     }
     fn interrupt(&mut self, round: u64, heard: &Heard) {
         self.send(Order::Interrupt(round, heard.clone()));
@@ -95,7 +108,7 @@ impl Brain for Head {
 /// 记录：一轮到头交给调核心的那一头；开始播的句子是哪一轮的。
 pub(super) struct Records {
     pub(super) orders: Orders,
-    pub(super) saying: Arc<Mutex<Vec<u64>>>,
+    pub(super) saying: Arc<Mutex<Vec<(u64, String)>>>,
 }
 
 impl Log for Records {
@@ -105,7 +118,9 @@ impl Log for Records {
                 let cut = *state == RoundState::Interrupted;
                 self.orders.lock().unwrap().push(Order::Over(*round, cut));
             }
-            Entry::Saying { round, .. } => self.saying.lock().unwrap().push(*round),
+            Entry::Saying { round, text, .. } => {
+                self.saying.lock().unwrap().push((*round, text.clone()));
+            }
             _ => {}
         }
     }

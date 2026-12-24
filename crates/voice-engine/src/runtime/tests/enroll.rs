@@ -21,7 +21,7 @@ impl Brain for Speakers {
 
     fn start(&mut self, _start: &Start) {}
 
-    fn merge(&mut self, _round: u64, _lines: &[String]) {}
+    fn merge(&mut self, _round: u64, _lines: &[String], _quiet: bool) {}
 
     fn interrupt(&mut self, _round: u64, _heard: &Heard) {}
 
