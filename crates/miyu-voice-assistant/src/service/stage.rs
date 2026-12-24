@@ -36,7 +36,10 @@ impl Service {
                     });
                 }
             }
-            Some("said") => self.switches.speaking.store(false, Ordering::SeqCst),
+            Some("said") => {
+                self.switches.speaking.store(false, Ordering::SeqCst);
+                self.press.stopped(event["outcome"] == "held");
+            }
             Some("round") => match event["state"].as_str() {
                 Some("started") => {
                     self.window
@@ -45,8 +48,12 @@ impl Service {
                         .turn_started();
                     self.sign();
                 }
-                Some(_) => {
+                Some(state) => {
                     self.switches.speaking.store(false, Ordering::SeqCst);
+                    if state == "interrupted" {
+                        // 留着的那一轮作废了：没有要停的了（施工 LV-69）。
+                        self.press.stopped(false);
+                    }
                     self.window
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)

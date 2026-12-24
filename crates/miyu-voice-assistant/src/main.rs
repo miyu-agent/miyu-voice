@@ -32,7 +32,8 @@ use miyu_voice_assistant::host::{enroll, words};
 use serde_json::{Value, json};
 use voice_common::client::Client;
 
-const USAGE: &str = "usage: miyu listen [on|off]                               start or end a conversation (no argument: toggle)
+const USAGE: &str = "usage: miyu listen [on|off]                               start or end a conversation (no argument: toggle; while it
+                                                      listens all the time: make it stop if it is speaking)
        miyu listen stop                               make it stop speaking
        miyu listen status                             the people enrolled, the session, the scene, the latest records
        miyu listen enroll NAME [--note TEXT] [--owner] [--wav FILE]
@@ -206,6 +207,10 @@ fn enroll(params: &Value) -> Result<(), String> {
 /// 给人看的回答。
 fn print(method: &str, answer: &Value) {
     match method {
+        // 一直在听、场景里切一下是让它停了（施工 LV-69）：那一句照人的语言写好了。
+        "listen" if answer["stopped"] == true => {
+            println!("{}", answer["text"].as_str().unwrap_or("stopped"));
+        }
         "listen" => println!(
             "{}",
             if answer["listening"] == true {

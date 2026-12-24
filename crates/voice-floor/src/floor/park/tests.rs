@@ -265,3 +265,29 @@ fn unspoken_counts_rounds_parked_rounds_and_queued_units() {
     stage.until(quiet + 30_000);
     assert!(!stage.floor.unspoken(), "都说完了");
 }
+
+/// 施工 LV-69：没有在播、留着一轮的时候打开「对它说」：留着的作废（听到了哪里是完整播完的那几句），之后不再接着说。
+#[test]
+fn turning_address_on_drops_the_parked_round_even_when_nothing_is_playing() {
+    let (mut stage, first) = plain_speaking(12);
+    let (_, quiet) = interrupt(&mut stage, first);
+    let pressed = quiet + 100;
+    stage.at(pressed, Event::Address { on: true });
+    assert_eq!(
+        stage.find(|action| matches!(action, Action::Interrupt { .. })),
+        [(
+            pressed,
+            Action::Interrupt {
+                round: 1,
+                reached: Reached {
+                    done: vec![1],
+                    cut: None,
+                },
+            }
+        )]
+    );
+    assert_eq!(stage.floor.held().parked, 0);
+    stage.until(quiet + 60_000);
+    assert!(resumes(&stage).is_empty());
+    assert_eq!(ids(&stage), [1, 2], "被停下的第 2 句不再说");
+}

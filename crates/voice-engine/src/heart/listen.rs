@@ -141,6 +141,7 @@ impl Heart {
             // 口头让它停（施工 LV-47 乙）：照「让它停」，这一句不交场控判断，不为它开一轮。
             self.log.record(&Entry::HushHeard { line });
             self.brain.hushed();
+            self.whom.hush();
             self.feed_floor(Event::Hush);
             return;
         }
@@ -190,14 +191,18 @@ impl Heart {
             .map(|(_, speaker)| speaker.clone())
     }
 
-    /// 人的控制：「对它说」的开关交给「对谁说」和场控；「让它停」交给场控。
+    /// 人的控制：「对它说」的开关、「让它停」交给「对谁说」和场控。
     pub(super) fn control(&mut self, control: Control) {
         match control {
             Control::Address(on) => {
                 self.whom.feed(Input::Address { on, at: self.now });
                 self.feed_floor(Event::Address { on });
             }
-            Control::Hush => self.feed_floor(Event::Hush),
+            Control::Hush => {
+                // 让它停以后说的话不算接它的话（施工 LV-69）。
+                self.whom.hush();
+                self.feed_floor(Event::Hush);
+            }
             Control::Proactive(on) => self.feed_floor(Event::Proactive { on }),
             Control::Switch {
                 plain_after,

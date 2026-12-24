@@ -179,6 +179,8 @@ pub struct Service {
     pub(crate) applied_listening: Mutex<Option<bool>>,
     /// 连着的核心（起来以后才有）。
     pub(crate) core: std::sync::OnceLock<Core>,
+    /// 按一下 `miyu listen` 是什么意思要看的（施工 LV-69）。
+    press: press::Press,
 }
 
 impl Service {
@@ -227,6 +229,7 @@ impl Service {
             turn: Mutex::new((String::new(), TurnFailure::default())),
             applied_listening: Mutex::new(None),
             core: std::sync::OnceLock::new(),
+            press: press::Press::default(),
         })
     }
 
@@ -382,10 +385,15 @@ impl Service {
     }
 
     /// `listen {to: on|off|toggle}`（`miyu listen`、绑它的热键）：开、关对话，交回现在开没开。开了同喊了唤醒词（响一声，
-    /// 等 30 秒你开口）；在对话里切一下是关：收掉窗口，她还在想、在说的让她停。
+    /// 等 30 秒你开口）；在对话里切一下是关：收掉窗口，她还在想、在说的让她停。一直在听、场景里没有「对话」这回事：切一下是让
+    /// 正在说的停下，没在说的打开「对它说」（施工 LV-69，`press.rs`）。
     fn switch(&self, params: &Value, core: &Core) -> Result<Value, MethodError> {
         let switches = &self.switches;
-        let now = switches.open.load(Ordering::SeqCst);
+        let pressed = matches!(params["to"].as_str(), None | Some("toggle")) && self.always();
+        if pressed && let Some(stopped) = self.cut_in(&core.language())? {
+            return Ok(stopped);
+        }
+        let now = !pressed && switches.open.load(Ordering::SeqCst);
         let on = match params["to"].as_str() {
             None | Some("toggle") => !now,
             Some("on") => true,
@@ -401,7 +409,7 @@ impl Service {
             switches.wake.store(true, Ordering::SeqCst);
             switches.open.store(true, Ordering::SeqCst);
             self.woken(core);
-            let _ = self.host.control(Control::Address(true));
+            self.address(true);
             self.notifier.show(Notice::ConversationOn);
         } else if !on && now {
             switches.silenced.store(true, Ordering::SeqCst);
@@ -415,7 +423,7 @@ impl Service {
             if in_turn || switches.speaking.load(Ordering::SeqCst) {
                 let _ = self.host.hush();
             }
-            let _ = self.host.control(Control::Address(false));
+            self.address(false);
             self.cue(Moment::Ended);
             self.notifier.show(Notice::ConversationOff);
         }
@@ -445,7 +453,7 @@ impl Service {
             .unwrap_or_else(PoisonError::into_inner)
             .close();
         self.switches.ended.store(true, Ordering::SeqCst);
-        let _ = self.host.control(Control::Address(false));
+        self.address(false);
         finish::ended()
     }
 }
@@ -472,6 +480,7 @@ fn warm_up(core: &Core) {
 }
 
 mod frames;
+mod press;
 mod stage;
 #[cfg(test)]
 mod tests;

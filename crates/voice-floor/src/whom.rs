@@ -112,6 +112,12 @@ impl Whom {
         self.posts.clear();
     }
 
+    /// 「让它停」（施工 LV-69）：忘掉 AI 刚说完的那一段。人刚让它停，接着说的多半是对别人说的，不算接它的话；叫名字、打开
+    /// 「对它说」照旧。
+    pub fn hush(&mut self) {
+        self.reply = None;
+    }
+
     /// 现在留着多少条文字。
     #[must_use]
     pub fn held_posts(&self) -> usize {

@@ -290,9 +290,11 @@ impl Floor {
         }
     }
 
-    /// 「对它说」：打开时 AI 正在说就停下、打断这一轮；在人说话中途被关掉就让听的那一头就地结束这一句。
+    /// 「对它说」：打开时留着的轮一律作废（施工 LV-69：不管 AI 此刻在不在播，不然人说完以后它又把旧话说一遍），AI 正在说就
+    /// 停下、打断这一轮；在人说话中途被关掉就让听的那一头就地结束这一句。
     pub(super) fn address(&mut self, now: u64, on: bool, out: &mut Vec<Action>) {
         if on {
+            self.drop_parked(now, None, Why::AddressOn, out);
             if self.ai_speaking() {
                 self.cut_off(now, Cause::Address, out);
             }

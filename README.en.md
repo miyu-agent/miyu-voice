@@ -51,6 +51,11 @@ If you delete the voice session in the terminal UI or the web UI, the next time 
 - Starting a conversation works the same as saying the wake word: you can speak after the sound plays;
 - Ending a conversation plays a different sound, and if the AI is still speaking, it stops too.
 
+With `Always`, and during a live stream, a conversation has no start or end, and `miyu listen` without `on` or `off` does this:
+
+- If the AI is speaking, or your voice interrupted it less than 3 seconds ago, the AI stops: it does not say the interrupted sentence or the replies it has already prepared, and it does not answer ordinary live comments for the next 30 seconds;
+- Otherwise, the AI treats what you say next as spoken to it.
+
 A conversation also ends on its own: if you do not start speaking within 30 seconds after waking it, or do not speak again within 30 seconds after the AI finishes, the voice assistant plays the ending sound and shows a `Conversation ended` notification. Until the conversation ends, you can simply keep talking without saying the wake word again.
 
 During a conversation, the voice assistant shows its current state in system notifications: listening, what it recognized, thinking, how far the AI has got in speaking, did not catch that, and which step went wrong. On Linux these states are shown in one notification that keeps updating. Windows and macOS cannot replace a notification that has already been shown, so only the recognition result, the finished answer and errors are shown there.
@@ -61,6 +66,8 @@ How you set up a shortcut depends on the system:
 
 - Windows and macOS: the system tray program registers the shortcut.
 - Linux: Wayland does not let programs register global shortcuts themselves, so you need to add a shortcut that runs `miyu listen` in your desktop environment's shortcut settings.
+
+Pressing the shortcut does the same as running `miyu listen`: with `Always`, and during a live stream, pressing it while the AI is speaking makes the AI stop.
 
 ## Choosing a microphone
 

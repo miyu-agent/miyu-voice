@@ -1,10 +1,11 @@
 //! 施工 LV-47 乙：口头让它停。AI 在说、或者有留着的、排着的时，麦克风这一头的一句是那几种说法：照「让它停」（场控停下、
 //! 头脑收拾），这一句照旧记进台本，但不为它开一轮；AI 没在说也没有排着的不认；名单不空时只认名单里的人。
 
+use voice_floor::To;
 use voice_hear::{Confidence, Who};
 
 use super::stage::{Call, Stage, named_config};
-use crate::{Entry, Msg, Thought};
+use crate::{Control, Entry, Msg, Thought};
 
 /// 阿青叫了小满，小满回两句（各 3 秒）、第一句开播。交回舞台和轮。
 fn speaking() -> (Stage, u64) {
@@ -112,4 +113,79 @@ fn with_owners_only_a_sure_owner_can_hush() {
     assert_eq!(hushed(&stage), 0, "把握不确定");
     stage.say(4_000, "闭嘴");
     assert_eq!(hushed(&stage), 1);
+}
+
+/// 阿青叫了小满，小满说完了第一句（3 秒）、第二句播了一秒：这时阿青接话算对它说的。交回舞台和现在的时刻。
+fn one_sentence_finished() -> (Stage, u64) {
+    let (mut stage, _) = speaking();
+    let second = stage.plays()[0].0 + 3_000;
+    stage.advance(second + 1_000);
+    assert_eq!(stage.plays().len(), 2);
+    (stage, second + 1_000)
+}
+
+/// 施工 LV-69：它说完了一整句以后让它停，接着说的一句不算接它的话（只有一个人在说话、离那一句说完不到 8 秒）：判成不确定，
+/// 30 秒里不开轮，30 秒过了也不算。快捷键、`miyu listen stop` 是同一个控制，口头的走 [`Entry::HushHeard`]，都一样。
+#[test]
+fn after_a_hush_the_next_words_are_not_taken_as_a_reply_to_the_ai() {
+    let said_to_ai = |stage: &Stage| {
+        stage.logged(
+            |e| matches!(e, Entry::Judged { text, verdict, .. } if text.starts_with("大家") && verdict.to == To::Ai),
+        )
+    };
+    // 对照：没有让它停，同样的一句算接话。
+    let (mut stage, now) = one_sentence_finished();
+    stage.advance(now + 2_000);
+    stage.say(now + 3_000, "大家看这里");
+    assert_eq!(said_to_ai(&stage), 1);
+
+    let (mut stage, now) = one_sentence_finished();
+    stage.at(now, Msg::Control(Control::Hush));
+    stage.say(now + 6_000, "大家看这里");
+    stage.advance(now + 29_000);
+    assert_eq!((said_to_ai(&stage), starts(&stage)), (0, 1));
+    stage.say(now + 31_000, "大家再看这里");
+    assert_eq!(said_to_ai(&stage), 0);
+
+    let (mut stage, now) = one_sentence_finished();
+    stage.say(now, "别说了");
+    assert_eq!(hushed(&stage), 1);
+    stage.say(now + 4_000, "大家看这里");
+    stage.advance(now + 30_000);
+    assert_eq!((said_to_ai(&stage), starts(&stage)), (0, 1));
+
+    // 叫名字、打开「对它说」：照样回。
+    let (mut stage, now) = one_sentence_finished();
+    stage.at(now, Msg::Control(Control::Hush));
+    stage.say(now + 6_000, "小满，你接着说");
+    assert_eq!(starts(&stage), 2);
+    let (mut stage, now) = one_sentence_finished();
+    stage.at(now, Msg::Control(Control::Hush));
+    stage.at(now + 5_000, Msg::Control(Control::Address(true)));
+    stage.say(now + 6_000, "你接着说");
+    assert_eq!(starts(&stage), 2);
+}
+
+/// 施工 LV-69：「让它停」以后的 30 秒里，一句没说清对谁说的不开轮；叫了 AI 的名字、按 `miyu listen` 打开「对它说」以后说的
+/// 照样回。
+#[test]
+fn after_a_hush_only_the_name_or_the_address_switch_gets_an_answer() {
+    let hushed = || {
+        let (mut stage, _) = speaking();
+        stage.at(2_500, Msg::Control(Control::Hush));
+        stage
+    };
+    let mut stage = hushed();
+    stage.say(4_000, "今天天气不错");
+    stage.advance(32_000);
+    assert_eq!(starts(&stage), 1, "不确定的不开");
+
+    let mut stage = hushed();
+    stage.say(4_000, "小满，今天天气怎么样");
+    assert_eq!(starts(&stage), 2, "叫了名字");
+
+    let mut stage = hushed();
+    stage.at(3_500, Msg::Control(Control::Address(true)));
+    stage.say(4_000, "今天天气怎么样");
+    assert_eq!(starts(&stage), 2, "打开了「对它说」");
 }

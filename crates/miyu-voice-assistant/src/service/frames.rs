@@ -7,8 +7,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use voice_engine::Control;
-
 use super::Service;
 use crate::capture;
 use crate::cues::Moment;
@@ -84,7 +82,7 @@ impl Gate {
                 service.cue(Moment::Ended);
                 service.notifier.show(Notice::ConversationOff);
             }
-            let _ = service.host.control(Control::Address(false));
+            service.address(false);
             service.session_between_conversations();
         }
         self.was_open = open;
@@ -98,7 +96,7 @@ impl Gate {
         for event in listener.feed(frame) {
             match event {
                 Event::Wake { rest, .. } => {
-                    let _ = service.host.control(Control::Address(true));
+                    service.address(true);
                     if always {
                         continue;
                     }
@@ -118,7 +116,7 @@ impl Gate {
                 // 截断），由引擎照人声压低、停下、被打断以后接着说。
                 Event::Onset => {
                     if open && !switches.speaking.load(Ordering::SeqCst) {
-                        let _ = service.host.control(Control::Address(true));
+                        service.address(true);
                     }
                 }
             }

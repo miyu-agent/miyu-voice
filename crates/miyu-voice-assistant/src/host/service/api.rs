@@ -120,6 +120,12 @@ impl Service {
         });
     }
 
+    /// 只给测试用：当成引擎已经起来了，之后的控制都交给 `handle`（不下模型、不连核心）。
+    #[doc(hidden)]
+    pub fn pretend_engine(&self, handle: voice_engine::Handle) {
+        let _ = self.handle.set(handle);
+    }
+
     /// 麦克风的状态（施工 LV-68）：收麦在语音助手自己那一头做，它照实写进来，`status` 报。
     #[must_use]
     pub fn mic(&self) -> &crate::host::MicStatus {
