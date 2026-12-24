@@ -41,6 +41,10 @@ pub(crate) enum Call {
         round: u64,
         texts: Vec<String>,
     },
+    /// 请头脑写、收回、不回了（施工 LV-70）。
+    Invite(Vec<String>),
+    Recall(String),
+    Late(Vec<String>),
     Synthesize {
         round: u64,
         id: u64,
@@ -116,6 +120,18 @@ impl Brain for FakeBrain {
         });
     }
 
+    fn invite(&mut self, ids: &[String]) {
+        self.book.add(Call::Invite(ids.to_vec()));
+    }
+
+    fn recall(&mut self, id: &str) {
+        self.book.add(Call::Recall(id.to_string()));
+    }
+
+    fn late(&mut self, ids: &[String]) {
+        self.book.add(Call::Late(ids.to_vec()));
+    }
+
     fn hushed(&mut self) {
         self.book.add(Call::Hushed);
     }
@@ -172,8 +188,10 @@ pub(crate) struct Stage {
     auto_mouth: bool,
     /// 自动扮演的嘴排好的事件：时间、消息。
     scheduled: Vec<(u64, Msg)>,
-    /// 账上看到第几笔了（找新的「停下」）。
+    /// 账上看到第几笔了（找新的「停下」、新的「请头脑写」）。
     stops_seen: usize,
+    /// 引擎一请就报好的（[`Stage::post`] 交来的，施工 LV-70）。
+    prompt: Vec<String>,
     playing: Option<u64>,
     /// 最近一次播的活带着的「停下」次数。
     pub(crate) last_stops: Option<u64>,
@@ -186,12 +204,15 @@ pub(crate) fn plain() -> Speakable {
     Box::new(|text: &str| Some(text.to_string()))
 }
 
-/// 配置里 AI 的名字是「小满」。
+/// 配置里 AI 的名字是「小满」。普通的文字不用先让主播一步（施工 LV-70 的 `give_way`，默认 4 秒；这里是 0）：别的规则照原来的
+/// 时刻看，让多久在场控里测。
 pub(crate) fn named_config() -> EngineConfig {
-    EngineConfig {
+    let mut config = EngineConfig {
         names: vec!["小满".to_string()],
         ..EngineConfig::default()
-    }
+    };
+    config.floor.give_way = 0;
+    config
 }
 
 impl Stage {
@@ -230,6 +251,7 @@ impl Stage {
             auto_mouth: true,
             scheduled: Vec::new(),
             stops_seen: 0,
+            prompt: Vec::new(),
             playing: None,
             last_stops: None,
             clips: Vec::new(),
@@ -249,15 +271,14 @@ impl Stage {
         self.deliver(at, msg);
     }
 
-    /// 走到 `at`，交一条文字（`Msg::Written`）并马上报好（`Msg::Ready`，同一个编号）：宿主那一头已经写出了第一句（施工
-    /// LV-43 起引擎不再替宿主报好）。
+    /// 走到 `at`，交一条文字（`Msg::Written`），引擎一请头脑写就报好（`Msg::Ready`）：宿主那一头当场写出了第一句（施工 LV-43
+    /// 起引擎不再替宿主报好；施工 LV-70 起请了才写，原来是一交来就报好）。
     pub(crate) fn post(&mut self, at: u64, msg: Msg) {
-        let id = match &msg {
-            Msg::Written(written) => written.id.clone(),
-            _ => String::new(),
-        };
+        if let Msg::Written(written) = &msg {
+            self.prompt.push(written.id.clone());
+        }
         self.at(at, msg);
-        self.deliver(at, Msg::Ready { id });
+        self.advance(at);
     }
 
     /// 走到 `until`。
@@ -299,17 +320,30 @@ impl Stage {
         self.scheduled.insert(index, (at, msg));
     }
 
-    /// 自动扮演的嘴被叫停了：撤掉排好的播完，报被停了。
+    /// 自动扮演的嘴被叫停了：撤掉排好的播完，报被停了。请头脑写的是 [`Stage::post`] 交来的：当场报好。
     fn watch_stops(&mut self) {
-        let (stopped, seen) = {
+        let (stopped, invited, seen) = {
             let calls = self.book.calls.lock().unwrap();
             let fresh = calls.get(self.stops_seen..).unwrap_or_default();
+            let invited: Vec<Vec<String>> = fresh
+                .iter()
+                .filter_map(|(_, call)| match call {
+                    Call::Invite(ids) => Some(ids.clone()),
+                    _ => None,
+                })
+                .collect();
             (
                 fresh.iter().any(|(_, call)| *call == Call::Stop),
+                invited,
                 calls.len(),
             )
         };
         self.stops_seen = seen;
+        for ids in invited {
+            if ids.iter().all(|id| self.prompt.contains(id)) {
+                self.schedule(self.now, Msg::Ready { id: ids[0].clone() });
+            }
+        }
         if stopped
             && self.auto_mouth
             && let Some(id) = self.playing.take()

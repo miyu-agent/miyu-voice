@@ -166,7 +166,8 @@ impl Heart {
 
     /// 文字参与者来了一条（施工 LV-9）：记进行号的本子（说话人是发的人），交给「对谁说」（判断念没念这一条），再交给场控。
     ///
-    /// 施工 LV-36 起场控收到文字只建一个「还没好」的单位；宿主写出第一句以后报好（`crate::Handle::ready`，施工 LV-43）才开轮。
+    /// 施工 LV-70 起场控收到文字先等着，场上空了才请头脑写（`crate::Brain::invite`）；写出第一句以后报好
+    /// （`crate::Handle::ready`，施工 LV-43）才开轮。
     pub(super) fn written(&mut self, written: Written) {
         push_capped(
             &mut self.lines,

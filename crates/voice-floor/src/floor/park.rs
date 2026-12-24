@@ -8,7 +8,8 @@
 //! 接着说（[`Action::Resume`]）要两样：打断它的那句话有了结果（收到一个结束不早于那一次人声开口的判断，或者人声结束以后过了
 //! `resume_wait` 还没有，当成不是对 AI 说的），等的时候不开别的轮（那句话是对 AI 说的，判断一到场控就为它开一轮，不在这里
 //! 拦）；再照它那一类平常开一轮的条件。留着的轮后端说结束了、排着的也空了，就地按正常结束收尾。「让它停」、换会话、收住、
-//! 打开「对它说」（施工 LV-69）时作废（照旧交「打断这一轮」，听到了哪里是完整播完的那几句）。
+//! 打开「对它说」（施工 LV-69）、普通的和点名的留着超过 `park_keep`（施工 LV-70）时作废（照旧交「打断这一轮」，听到了哪里是
+//! 完整播完的那几句）。
 //!
 //! 施工 LV-62 起正在播的那一句多半在人开口时已经停下、放回去了（`onset.rs`）：攒够 `cut_after` 时这里只留着这一轮，不再停。
 
@@ -48,6 +49,11 @@ fn class(reason: Reason) -> u8 {
         Reason::Addressed => 4,
         Reason::Unsure | Reason::Silence => 5,
     }
+}
+
+/// 留得太久要作废的：普通的、点名的（施工 LV-70）。
+fn expires(round: &Round) -> bool {
+    matches!(round.reason, Reason::Named | Reason::Plain)
 }
 
 /// 停下正在播的这一句、留着（施工 LV-47、LV-62）：交 [`Action::Hold`]、记一笔，这一句整句放回 `round` 排着的句子的最前面，
@@ -106,6 +112,7 @@ impl Floor {
         // 开口时停下的那一句（施工 LV-62）跟着这一轮留着；之后再播它不再受「只因为短的一声重来一次」管。
         self.stopped = None;
         round.activity = now;
+        round.parked_at = now;
         let id = round.id;
         if self.resumed == Some(id) {
             self.resumed = None;
@@ -130,7 +137,8 @@ impl Floor {
         note(out, What::Park(id), Why::Persisted, heard);
     }
 
-    /// 作废留着的轮：`which` 是 `None` 的全部（「让它停」、换会话、打开「对它说」），`Some` 的只那一轮（收住）。交回作废了几轮。
+    /// 作废留着的轮：`which` 是 `None` 的全部（「让它停」、换会话、打开「对它说」），`Some` 的只那一轮（收住）。交回作废了
+    /// 几轮。
     pub(super) fn drop_parked(
         &mut self,
         now: u64,
@@ -150,6 +158,29 @@ impl Floor {
             self.gate = None;
         }
         count
+    }
+
+    /// 普通的、点名的一轮（含后续）留着超过 `park_keep` 还没轮到接着说（施工 LV-70）：作废，免得隔了很久又把旧话说一遍。
+    /// 付费的、主人的、补谢、人对 AI 说话的不设这个期限。
+    pub(super) fn expire_parked(&mut self, now: u64, out: &mut Vec<Action>) -> bool {
+        let keep = self.config.park_keep;
+        let Some(id) = self
+            .parked
+            .iter()
+            .find(|round| expires(round) && round.parked_at.saturating_add(keep) <= now)
+            .map(|round| round.id)
+        else {
+            return false;
+        };
+        self.drop_parked(now, Some(id), Why::Late, out) > 0
+    }
+
+    pub(super) fn expire_parked_due(&self) -> Option<u64> {
+        self.parked
+            .iter()
+            .filter(|round| expires(round))
+            .map(|round| round.parked_at.saturating_add(self.config.park_keep))
+            .min()
     }
 
     /// 一轮留着的作废：交「打断这一轮」，听到了哪里是它完整播完的那几句。

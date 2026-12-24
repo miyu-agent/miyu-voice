@@ -6,7 +6,7 @@ use voice_engine::Thought;
 use voice_floor::Reason;
 
 use super::{MAIN, ended, event, post, respond, say, started, started_by, writing};
-use crate::host::writing::{Ask, Class, Do, In};
+use crate::host::writing::{Ask, Class, Do, In, Over};
 
 fn ok(job: u64, events: Vec<u64>) -> In {
     In::Responded {
@@ -111,6 +111,17 @@ fn a_floor_round_goes_before_waiting_texts() {
         [Do::Think(Thought::Started { round: 1 })]
     );
     let out = event(&mut writing, 7, MAIN, ended(41));
+    assert!(
+        respond(&out).is_none(),
+        "施工 LV-70：场控那一轮还没说完，不写文字的 {out:?}"
+    );
+    let out = writing.handle(
+        8,
+        In::Over {
+            round: 1,
+            how: Over::Ended,
+        },
+    );
     assert_eq!(respond(&out), Some((2, MAIN.to_string(), vec![11])));
 }
 
@@ -143,6 +154,7 @@ fn speech_merged_into_a_floor_round_on_the_main_line_joins_it() {
             session: MAIN.to_string(),
             to: vec![31],
             msgs: Vec::new(),
+            first: None,
             ask: Ask::Floor(Reason::Addressed),
             round: Some(1),
             direct: true,

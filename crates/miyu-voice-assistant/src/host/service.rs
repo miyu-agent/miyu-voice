@@ -198,16 +198,23 @@ impl Service {
         self.shared.queue(rest);
     }
 
-    /// 「让它停」：先在在写的回答里全部收掉（之后推来的都对不上、不会再报好），再交引擎（场控清队、打断正在播的）。
+    /// 「让它停」：先在在写的回答里全部收掉（之后推来的都对不上、不会再报好），再交引擎（场控清队、打断正在播的）。两样拿着
+    /// 在写的回答的锁做：中间交来的文字不会夹在当中（场控清掉了、宿主还等着它来请，施工 LV-70）。
     ///
     /// # Errors
     ///
     /// 引擎还没起来：`not_ready`。
     pub fn hush(&self) -> Result<(), MethodError> {
         self.handle()?;
-        let core_todos = self.shared.input(crate::host::desk::now_ms(), In::Hush);
+        let core_todos = {
+            let mut writing = lock(&self.shared.writing);
+            let todos = writing.handle(crate::host::desk::now_ms(), In::Hush);
+            let core_todos = self.shared.apply(todos);
+            self.control(Control::Hush)?;
+            core_todos
+        };
         self.shared.queue(core_todos);
-        self.control(Control::Hush)
+        Ok(())
     }
 
     /// 起来以后：读配置、查测试的麦克风、下模型、开会话、起引擎、收音。起不来的说一声，留着不动（方法照常回）。

@@ -12,8 +12,10 @@ pub const INTRO: &str = "Replies in this session are spoken aloud through text-t
 
 /// 当前情况：有人对它说话。`{name}` 是说话人。
 const ADDRESSED: &str = "{name} just spoke to you.";
-/// 当前情况：文字参与者的消息（这一步用不到）。
+/// 当前情况：文字参与者的消息。
 const TEXT: &str = "Text messages arrived.";
+/// 当前情况：普通的文字，从最早那一条交来以后有人说过话（施工 LV-70）。
+const TEXT_AFTER_SPEECH: &str = "Text messages arrived, and people have spoken since. Calling stay_silent keeps you silent this turn.";
 /// 当前情况：不确定是对谁说的。
 const UNSURE: &str = "It is unclear whether the last speech was meant for you. Calling stay_silent keeps you silent this turn.";
 /// 当前情况：安静了很久。`{n}` 是秒数。
@@ -75,11 +77,11 @@ pub fn another_line(msgs: &[String]) -> Option<String> {
     (!ids.is_empty()).then(|| ANOTHER_LINE.replace("{msgs}", &ids.join(", ")))
 }
 
-/// 文字引起的一轮的「当前情况」（`tail`）：同 [`tail`] 给文字的那一句（施工 LV-43：文字的单位一交来就开轮，那时还没有场控的
-/// 一轮）。
+/// 文字引起的一轮的「当前情况」（`tail`）：同 [`tail`] 给文字的那一句（施工 LV-43：写的时候还没有场控的一轮）；`spoken`：普通的
+/// 文字，从最早那一条交来以后有人说过话（施工 LV-70）。
 #[must_use]
-pub fn text_arrived() -> &'static str {
-    TEXT
+pub fn text_arrived(spoken: bool) -> &'static str {
+    if spoken { TEXT_AFTER_SPEECH } else { TEXT }
 }
 
 /// 打断以后记的那一句：听到的最后一截是完整播完的最后一句，后面接上被停的那一句播到的地方；什么都没听到的写 `nothing.`

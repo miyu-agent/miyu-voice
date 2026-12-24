@@ -1,7 +1,7 @@
 //! 施工单 LV-3 第六节：同一个种子、同一份剧本动作完全相同；每个开始一轮、每个停下都有记一笔，里面有原因；
 //! 一万条文字、一万个句子灌进来以后留着的不超过上限；`deadline()` 总是晚于现在；五个状态。
 
-use super::stage::{Stage, paid, ready, sentence, to_ai, written};
+use super::stage::{Stage, follow, paid, ready, sentence, to_ai, written};
 use crate::{
     Action, DONE_MAX, Event, Floor, FloorConfig, Kind, POSTS_MAX, QUEUE_MAX, State, What, Why,
 };
@@ -94,6 +94,11 @@ fn ten_thousand_posts_and_sentences_stay_within_the_limits() {
             ),
         );
         floor.handle(1, ready(&format!("m{id}")));
+        floor.handle(1, follow(&format!("n{id}+1"), Kind::Named));
+        floor.handle(
+            1,
+            follow(&format!("m{id}+1"), Kind::Paid { words: Vec::new() }),
+        );
     }
     // 第 1 种开始的一轮，交一万句。
     floor.handle(2, to_ai("l1", 2));
@@ -102,7 +107,12 @@ fn ten_thousand_posts_and_sentences_stay_within_the_limits() {
         floor.handle(3, to_ai(&format!("m{id}"), 3));
     }
     let held = floor.held();
-    // 施工 LV-36：两类队各留 64 个（原来普通的文字留最新的 20 条、点名和付费各 64 条）。
+    // 施工 LV-36：两类队各留 64 个（施工 LV-70 起文字先等着、不进队，把队塞满的是后续）；等着请的点名、付费各 64 条，普通的
+    // 6 条。
+    assert_eq!(
+        held.waiting,
+        2 * POSTS_MAX + FloorConfig::default().plain_max
+    );
     assert_eq!(held.texts, POSTS_MAX);
     assert_eq!(held.paid, POSTS_MAX);
     assert_eq!(held.queued, QUEUE_MAX);

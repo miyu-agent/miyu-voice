@@ -77,6 +77,14 @@ pub trait Brain {
     fn cancel(&mut self, round: u64);
     /// 这一轮里这几句没说出来（照先后）。
     fn unsaid(&mut self, round: u64, texts: &[String]);
+    /// 场上空了，请写这几条文字的回答（施工 LV-70）：合成一个单位，编号是头一条的；写出话来照它报好（[`Handle::ready`]），
+    /// 写不出来的撤掉（[`Handle::withdraw`]）。`ids` 是 [`Handle::write`] 给的编号，照交来的先后，不会是空的。
+    fn invite(&mut self, _ids: &[String]) {}
+    /// 请了的这个单位收回（施工 LV-70）：还没播出第一句，有人说话了。停下在写的、扔掉写好的，这几条之后会再请或者交
+    /// [`Brain::late`]。已经为它开了轮的，接着会 [`Brain::cancel`] 那一轮。
+    fn recall(&mut self, _id: &str) {}
+    /// 这几条文字不回了（施工 LV-70）：等得太久、等着的太多，或者收回的次数到了。
+    fn late(&mut self, _ids: &[String]) {}
     /// 麦克风这一头有人口头让它停（施工 LV-47 乙）：引擎已经交场控「让它停」，头脑照「让它停」收拾它那一头（在写的回答）。
     fn hushed(&mut self) {}
     /// 主人的名字（施工 LV-47 乙：口头让它停时，名单不空只认名单里的人；空的谁说都认）。和说话人的标签照原样比。

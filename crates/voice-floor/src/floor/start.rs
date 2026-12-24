@@ -5,9 +5,10 @@
 //!    正在跑的是文字单位的轮或者补上名字的轮时不并进（它播的是宿主存好的句子，那一轮模型往往早写完了），排着等它播完
 //!    （施工 LV-36）。
 //!
-//! 文字是一个个单位（施工 LV-36，`units.rs`）：交来时排进它那一类的队尾，宿主报好了才能开，一个单位一轮。各类各自只看队头，
-//! 队头没好就等，不越过它开同一类后面的；不过期。主人的单位（施工 LV-43，宿主建的后续）一个队，排在补谢和所有文字单位前面，
-//! 队头好了就开（不看人声静够、聊得正热、「让它停」以后那段时间）。
+//! 文字先等着，场上空了才请宿主写（施工 LV-70，`ask.rs`）；请了的、宿主建的后续是一个个单位（施工 LV-36，`units.rs`），宿主
+//! 报好了才能开，一个单位一轮。各类各自只看队头，队头没好就等，不越过它开同一类后面的；不过期。请了还没说的那个单位先说：别的
+//! 文字单位（后续）、不确定的语音、安静了很久都等它，所以念着的时候没有别的文字在写。主人的单位（施工 LV-43，宿主建的后续）
+//! 一个队，排在补谢和所有文字单位前面，队头好了就开（不看人声静够、聊得正热、「让它停」以后那段时间）。
 //!
 //! 2. 付费队的队头：下一个空档；聊得正热时等着，最多等到它报好以后 20 秒（这个上限不压过「人声静够」）。
 //! 3. 文字队（点名和普通照交来的先后）的队头：下一个空档、不在聊得正热。队头是普通的，另外要离 AI 上次说完已经过了
@@ -23,6 +24,7 @@
 
 use std::collections::VecDeque;
 
+use super::ask::Waiting;
 use super::round::{Round, slot};
 use super::units::Unit;
 use super::{DONE_MAX, Floor, Held, POSTS_MAX, clip, note, push_capped};
@@ -62,13 +64,21 @@ pub(super) struct Pending {
     pub(super) texts: VecDeque<Unit>,
     /// 主人的单位，照交来的先后（施工 LV-43）。
     pub(super) owners: VecDeque<Unit>,
+    /// 等着请宿主写的文字，照交来的先后（施工 LV-70）。
+    pub(super) waiting: VecDeque<Waiting>,
     /// 最近一句不确定是对谁说的语音：行的编号和结束的时间。
     pub(super) unsure: Option<(String, u64)>,
 }
 
 impl Pending {
+    /// 有没有等着开始的「人对 AI 说的话」。
+    pub(super) fn has_addressed(&self) -> bool {
+        !self.addressed.is_empty()
+    }
+
     pub(super) fn held(&self) -> Held {
         Held {
+            waiting: self.waiting.len(),
             paid: self.paid.len(),
             texts: self.texts.len(),
             owners: self.owners.len(),
@@ -85,6 +95,7 @@ impl Floor {
     pub(super) fn judged(&mut self, now: u64, judged: &Judged, out: &mut Vec<Action>) {
         let line = clip(&judged.line, ID_MAX);
         let end = judged.end.min(now);
+        self.judged_to = self.judged_to.max(judged.end);
         // 留着的轮在等的那句话的结果（施工 LV-47）。
         self.gate_judged(judged.end);
         match &judged.to {
@@ -153,6 +164,10 @@ impl Floor {
         else {
             return false;
         };
+        // 先后照 `ORDER`：能请宿主写文字的时候，排在文字后面的两种让它先（施工 LV-70：那句话认得慢，两样会同时到点）。
+        if matches!(reason, Reason::Unsure | Reason::Silence) && self.can_ask(now) {
+            return false;
+        }
         self.take(now, reason, out);
         true
     }
@@ -192,6 +207,10 @@ impl Floor {
             return None;
         }
         let class_parked = self.parked_index(reason).is_some();
+        // 请了宿主写、还没说的那个单位先说（施工 LV-70）：别的文字单位（[`Pending::head`]）、自己开口的两种等它。
+        if matches!(reason, Reason::Unsure | Reason::Silence) && self.pending.asked().is_some() {
+            return None;
+        }
         match reason {
             // 主人的单位：队头好了就开，不等人声静够、聊得正热、「让它停」以后那段时间（它就是主人的话，施工 LV-43）。
             Reason::Owner if parked.is_some() => Some(0),
@@ -203,7 +222,7 @@ impl Floor {
                 // 队头没好就等，不越过它（施工 LV-36）；聊得正热最多等到报好以后 `paid_wait`。
                 let ready = match parked {
                     Some(at) => at,
-                    None => self.pending.paid.front()?.ready?,
+                    None => self.pending.paid.get(self.pending.head(reason)?)?.ready?,
                 };
                 let waited = hot_end.min(ready.saturating_add(config.paid_wait));
                 Some(waited.max(settled))
@@ -214,7 +233,7 @@ impl Floor {
                     if class_parked {
                         return None;
                     }
-                    let head = self.pending.texts.front()?;
+                    let head = self.pending.texts.get(self.pending.head(reason)?)?;
                     head.ready?;
                     if !matches!(head.kind, Kind::Named) {
                         return None;
@@ -227,18 +246,13 @@ impl Floor {
                     if class_parked {
                         return None;
                     }
-                    let head = self.pending.texts.front()?;
+                    let head = self.pending.texts.get(self.pending.head(reason)?)?;
                     head.ready?;
                     if !matches!(head.kind, Kind::Plain) {
                         return None;
                     }
                 }
-                // 离 AI 上次说完要过 `plain_after`（场景给的，施工 LV-17）；AI 还没说过话时不用等。
-                let plain_after = self.plain_after.unwrap_or(config.plain_after);
-                let after = self
-                    .ai_end
-                    .map_or(0, |ai| ai.at.saturating_add(plain_after));
-                Some(hot_end.max(after).max(hush).max(settled))
+                Some(self.plain_from())
             }
             Reason::Unsure => {
                 let (_, end) = self.pending.unsure.as_ref()?;
@@ -267,6 +281,19 @@ impl Floor {
             }
             Reason::Addressed => None,
         }
+    }
+
+    /// 普通的文字最早什么时候可以开（假定一直是空档、宿主报好了）；请宿主写普通的也照它（施工 LV-70）：不在聊得正热、离 AI 上次
+    /// 说完过了 `plain_after`（场景给的，施工 LV-17；AI 还没说过话时不用等）、不在「让它停」以后那段时间里、人声静够。
+    pub(super) fn plain_from(&self) -> u64 {
+        let plain_after = self.plain_after.unwrap_or(self.config.plain_after);
+        let after = self
+            .ai_end
+            .map_or(0, |ai| ai.at.saturating_add(plain_after));
+        self.hot_end()
+            .max(after)
+            .max(self.hush_until.unwrap_or(0))
+            .max(self.settled_at())
     }
 
     /// 不确定、安静了很久现在的最短间隔（翻过倍的，最多 [`crate::FloorConfig::silent_cap`]）。
@@ -304,32 +331,37 @@ impl Floor {
             return;
         }
         let pending = &mut self.pending;
+        let head = pending.head(reason).unwrap_or(0);
+        let mut asked = Vec::new();
         let (lines, owed, first): (Vec<String>, Vec<PaidPost>, Option<u64>) = match reason {
             Reason::Thanks => {
                 let posts: Vec<PaidPost> = pending.owed.drain(..).collect();
                 let lines = posts.iter().map(|post| post.id.clone()).collect();
                 (lines, Vec::new(), None)
             }
-            // 一个单位一轮（施工 LV-36）：只拿队头。付费单位自己那一轮查致谢；后续建的时候就没留词，查了也一定算说到。
-            Reason::Paid => match pending.paid.pop_front() {
+            // 一个单位一轮（施工 LV-36）：只拿队头（有请了的是请了的那个，施工 LV-70）。付费单位自己那一轮查致谢；后续建的
+            // 时候就没留词，查了也一定算说到。
+            Reason::Paid => match pending.paid.remove(head) {
                 Some(unit) => {
+                    let lines = unit.lines();
                     let owed = match unit.kind {
-                        Kind::Paid { words } => vec![PaidPost {
-                            id: unit.id.clone(),
-                            words,
-                        }],
+                        Kind::Paid { words } => vec![PaidPost { id: unit.id, words }],
                         _ => Vec::new(),
                     };
-                    (vec![unit.id], owed, unit.ready)
+                    (lines, owed, unit.ready)
                 }
                 None => (Vec::new(), Vec::new(), None),
             },
             Reason::Owner => match pending.owners.pop_front() {
-                Some(unit) => (vec![unit.id], Vec::new(), unit.ready),
+                Some(unit) => (unit.lines(), Vec::new(), unit.ready),
                 None => (Vec::new(), Vec::new(), None),
             },
-            Reason::Named | Reason::Plain => match pending.texts.pop_front() {
-                Some(unit) => (vec![unit.id], Vec::new(), unit.ready),
+            Reason::Named | Reason::Plain => match pending.texts.remove(head) {
+                Some(unit) => {
+                    let lines = unit.lines();
+                    asked = unit.asked;
+                    (lines, Vec::new(), unit.ready)
+                }
                 None => (Vec::new(), Vec::new(), None),
             },
             Reason::Unsure => match pending.unsure.take() {
@@ -340,6 +372,10 @@ impl Floor {
         };
         let waited = first.map_or(0, |first| now.saturating_sub(first));
         self.open(now, reason, lines, owed, waited, out);
+        if let Some(round) = self.round.as_mut() {
+            // 播出第一句以前有人说话要收回的（施工 LV-70）。
+            round.asked = asked;
+        }
     }
 
     /// 开始一轮：编号加一，带着原因、回的行、当前情况交出去，记一笔。
@@ -385,7 +421,10 @@ impl Floor {
                 self.voice_end
                     .map(|end| now.saturating_sub(end.max(self.switched_at.unwrap_or(0))))
             },
-            waiting: self.pending.paid.len() + self.pending.texts.len() + self.pending.owners.len(),
+            waiting: self.pending.paid.len()
+                + self.pending.texts.len()
+                + self.pending.owners.len()
+                + self.pending.waiting.len(),
             quiet: self.silent_for(now),
         }
     }

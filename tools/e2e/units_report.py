@@ -5,7 +5,9 @@
 #     2000～4000，不然 1000～2500；主人的轮回刚说完话的人是 200～600），落不进的标出来（不改判定）；
 #   - 字幕先后：一段的 saying 有没有排在上一段的 said 前面；
 #   - 同时在写的条数（会话日志里各条线 turn.started 到 turn.ended 的区间最多叠几层）、分叉了几条支线、主线里 venue.delivered 的几行；
-#   - conversation.write 回 busy 的是第几条。
+#   - conversation.write 回 busy 的是第几条；
+#   - 施工 LV-70：每一条文字交来、开始写（`session.respond`）、开口各在什么时候，交来的时候 AI 在播的离那一轮播完多久才写；AI 在播的
+#     时候开始写别的文字的标出来（一条都不该有）；收回、不回了的。
 #   python3 -I units_report.py <记录目录> <数据根>
 import datetime, glob, json, sys
 
@@ -112,3 +114,40 @@ for c in lines(d + "/live/calls.jsonl"):
             data = json.dumps(err.get("data"), ensure_ascii=False)[:160]
             print(f"write #{n} (seq {p['params'].get('seq')}, {p['params'].get('text')}): {err.get('reason')} data={data}")
 print(f"writes: {n}")
+
+print("=== LV-70: when each text came, was written, was spoken")
+log = lines(home + "/var/lib/voice-assistant/talk.log")
+came = {r["seq"]: (r["at"], r["kind"]) for r in log if r.get("kind") in ("plain", "named", "paid") and "seq" in r}
+responds = [r for r in log if r.get("kind") == "respond" and not r.get("join")]
+seqs_of = {e["round"]: e.get("seqs") or [] for e in events if e["kind"] == "round"}
+# 播着的一段段：哪一轮、从开播到播完（停下）。
+spans, begun = [], {}
+for e in events:
+    if e["kind"] == "saying":
+        begun[e["id"]] = (e["at"], e["round"])
+    elif e["kind"] == "said" and e["id"] in begun:
+        start, rnd = begun.pop(e["id"])
+        spans.append((start, e["at"], rnd))
+for seq, (at, kind) in sorted(came.items()):
+    wrote = [r["at"] for r in responds if seq in (r.get("to") or [])]
+    spoke = [s for s, _, rnd in spans if seq in seqs_of.get(rnd, [])]
+    ends = [end for _, end, rnd in spans if spoke and end <= spoke[0] and seq not in seqs_of.get(rnd, [])]
+    gone = [e["why"] for e in events if e["kind"] == "dropped" and e["seq"] == seq]
+    since = f"; {spoke[0] - max(ends)} ms after the last sentence before it" if ends else ""
+    if ends and wrote:
+        since += f" (written {wrote[-1] - max(ends)} ms after that sentence)"
+    print(f"seq {seq} {kind}: written after {[w - at for w in wrote]} ms, spoken after {spoke[0] - at if spoke else None} ms{since}; dropped {gone}")
+texts = set(came)
+clash = 0
+for r in responds:
+    to = set(r.get("to") or [])
+    if not to & texts or r.get("direct"):
+        continue
+    for start, end, rnd in spans:
+        if start <= r["at"] < end and not to & set(seqs_of.get(rnd, [])):
+            clash += 1
+            print(f"!! wrote {sorted(to)} at {r['at']} while round {rnd} was speaking ({start}-{end})")
+print(f"texts written while another round was speaking: {clash}")
+for r in log:
+    if r.get("kind") in ("invite", "recall", "late"):
+        print(r["at"], r["kind"], r.get("ids") or r.get("id"))

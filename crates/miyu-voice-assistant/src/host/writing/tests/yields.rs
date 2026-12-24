@@ -317,7 +317,8 @@ fn busy_does_not_count_a_yielded_unit_with_nothing_to_play() {
     assert!(writing.text(5, text(18, Class::Plain)).is_ok());
     // 让出场以后又写出一句（后续报好了）：又算上。
     say(&mut writing, 6, MAIN, 20, "好了。嗯");
-    assert_eq!(writing.unfinished(), 9);
+    // 施工 LV-70：第 18 条场控还没请写，不算（原来一交来就算，是 9）。
+    assert_eq!(writing.unfinished(), 8);
 }
 
 #[test]

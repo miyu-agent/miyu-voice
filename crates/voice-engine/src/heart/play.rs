@@ -142,7 +142,8 @@ impl Heart {
             None => false,
         };
         if capped.is_some() || stopped {
-            // 说够了（施工 LV-23）、头脑叫停的（施工 LV-51，人从外面打断了那一轮）：没有人声打断它，不报听到了哪里。
+            // 说够了（施工 LV-23）、头脑叫停的（施工 LV-51，人从外面打断了那一轮）、还没播就收回的（施工 LV-70）：没有人声打断
+            // 它说的话，不报听到了哪里。
             self.brain.cancel(round);
         } else {
             self.brain.interrupt(round, &Heard { done, cut });

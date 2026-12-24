@@ -16,6 +16,7 @@ use crate::host::engine::EngineSide;
 use crate::host::journal::Journal;
 use crate::host::writing::{Class, In, Text};
 
+mod ask;
 mod direct;
 mod home;
 mod lines;
@@ -80,8 +81,18 @@ pub(super) fn push(desk: &mut Desk, shared: &Shared, session: &str, event: Value
     }
 }
 
-/// 直播包交来一条文字（`conversation.write` 那一路）：行号对上，交给在写的回答，交回的调核心的事照先后做掉。
+/// 直播包交来一条文字（`conversation.write` 那一路），场控当场请写（施工 LV-70：原来一交来就写；主人自己打的不用请）。
 pub(super) fn post(desk: &mut Desk, shared: &Shared, seq: u64, class: Class) {
+    arrive(desk, shared, seq, class);
+    if class != Class::Owner {
+        desk.handle(Work::Invite {
+            ids: vec![format!("T{seq}")],
+        });
+    }
+}
+
+/// 直播包交来一条文字，场控还没请写：行号对上，交给在写的回答，交回的调核心的事照先后做掉。
+pub(super) fn arrive(desk: &mut Desk, shared: &Shared, seq: u64, class: Class) {
     desk.handle(Work::Text {
         id: format!("T{seq}"),
         seq,

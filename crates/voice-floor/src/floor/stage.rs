@@ -2,7 +2,7 @@
 //! 播放收到「播这一句」立刻报开始播，过了这一句的时长报播完，收到「停下」报被停下；后端收到「开始一轮」立刻报开始，
 //! 过 `first` 毫秒出第一句，以后每隔 `every` 毫秒出一句，一共 `count` 句，最后一句以后报结束；收到「打断这一轮」就不再出。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     Action, Event, Floor, FloorConfig, Judged, Kind, Note, Sentence, Start, To, What, Written,
@@ -33,11 +33,19 @@ pub(crate) struct Stage {
     playing: Option<(u64, u64, (u64, u64))>,
     /// 每一轮自动出的事件排在哪里（打断时撤掉）。
     round_keys: BTreeMap<u64, Vec<(u64, u64)>>,
+    /// 宿主自动扮演（施工 LV-70）：这几条场控一请就报好（[`Stage::post`] 交来的）。
+    prompt: BTreeSet<String>,
 }
 
 impl Stage {
+    /// 默认的配置，只有「普通的文字先让主播一步」是 0（施工 LV-70 加的，默认 4 秒）：别的规则的测试照原来的时刻看。让多久、
+    /// 收回、过期用默认的配置测（`ask/tests.rs`、性质测试）。
     pub(crate) fn new(seed: u64) -> Stage {
-        Stage::with(FloorConfig::default(), seed)
+        let config = FloorConfig {
+            give_way: 0,
+            ..FloorConfig::default()
+        };
+        Stage::with(config, seed)
     }
 
     pub(crate) fn with(config: FloorConfig, seed: u64) -> Stage {
@@ -53,6 +61,7 @@ impl Stage {
             next_sentence: 1,
             playing: None,
             round_keys: BTreeMap::new(),
+            prompt: BTreeSet::new(),
         }
     }
 
@@ -88,15 +97,27 @@ impl Stage {
         self.until(at);
     }
 
-    /// 在 `at` 交一条文字并马上报好（施工 LV-36：宿主那一头已经有话可播）：`event` 是 [`written`]、[`paid`] 造的。
+    /// 在 `at` 交一条文字，场控一请宿主写就报好（施工 LV-70；原来是一交来就报好）；主人的不用请，当场报好。`event` 是
+    /// [`written`]、[`paid`] 造的。
     pub(crate) fn post(&mut self, at: u64, event: Event) {
-        let id = match &event {
-            Event::Written(written) => written.id.clone(),
-            _ => String::new(),
-        };
-        self.schedule(at, event);
-        self.schedule(at, ready(&id));
+        self.plan_post(at, event);
         self.until(at);
+    }
+
+    /// 同 [`Stage::post`]，先排着，不往前推。
+    pub(crate) fn plan_post(&mut self, at: u64, event: Event) {
+        let mut owner = None;
+        if let Event::Written(written) = &event {
+            if written.kind == Kind::Owner {
+                owner = Some(written.id.clone());
+            } else {
+                self.prompt.insert(written.id.clone());
+            }
+        }
+        self.schedule(at, event);
+        if let Some(id) = owner {
+            self.schedule(at, ready(&id));
+        }
     }
 
     /// 在 `at` 交一个事件，先排着，不往前推（推的时候按时间先后交）。
@@ -164,6 +185,11 @@ impl Stage {
             Action::Hold { .. } if self.player => {
                 if let Some((_, _, key)) = self.playing.take() {
                     self.scheduled.remove(&key);
+                }
+            }
+            Action::Invite { ids } => {
+                if ids.iter().all(|id| self.prompt.contains(id)) {
+                    self.schedule(at, ready(&ids[0]));
                 }
             }
             Action::Start(start) => self.answer(at, start),

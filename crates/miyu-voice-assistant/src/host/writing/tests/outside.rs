@@ -96,11 +96,16 @@ fn an_outside_interrupt_of_a_text_turn_stops_it_too() {
     say(&mut writing, 5, MAIN, 40, "这一句。还");
     start(&mut writing, 3, Reason::Plain, "T10");
     let out = event(&mut writing, 6, MAIN, interrupted(40));
-    assert_eq!(out[0], Do::Think(Thought::Stopped { round: 3 }));
-    assert_eq!(
-        super::respond(&out[1..]),
-        Some((2, MAIN.to_string(), vec![11]))
+    assert_eq!(out, [Do::Think(Thought::Stopped { round: 3 })]);
+    // 施工 LV-70：引擎说那一轮停下了才写下一条。
+    let out = writing.handle(
+        7,
+        In::Over {
+            round: 3,
+            how: Over::Cancelled,
+        },
     );
+    assert_eq!(super::respond(&out), Some((2, MAIN.to_string(), vec![11])));
 }
 
 /// 文字的一轮还没开轮就被人从外面打断：撤掉、推 `dropped`（`stopped`）。

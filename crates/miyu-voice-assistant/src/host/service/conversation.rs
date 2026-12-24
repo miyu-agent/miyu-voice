@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use voice_engine::Control;
 use voice_floor::{Kind, Written};
 
-use crate::host::writing::{Class, Text};
+use crate::host::writing::{Class, In, Text};
 
 use super::{Service, lock};
 use crate::host::desk::{SceneRequest, Work};
@@ -213,10 +213,10 @@ impl Service {
         answer
             .recv_timeout(SCENE_WAIT)
             .map_err(|_| MethodError::new("timeout", "Switching took too long."))??;
-        // 切成了：引擎换会话（打断、丢掉排着的、关掉「对它说」，施工 LV-11），普通的文字要等多久跟着一起换（关场景、没给的
-        // 回到默认，施工 LV-17），一轮最多说多久也一起换（关场景、没给的没有闸，施工 LV-23）；禁词换成这一份，关场景的作废
-        // （施工 LV-14）。
-        self.control(Control::Switch {
+        // 切成了（[`Service::switched`]）：引擎换会话（打断、丢掉排着的、关掉「对它说」，施工 LV-11），普通的文字要等多久跟
+        // 着一起换（关场景、没给的回到默认，施工 LV-17），一轮最多说多久也一起换（关场景、没给的没有闸，施工 LV-23）；禁词
+        // 换成这一份，关场景的作废（施工 LV-14）。
+        self.switched(Control::Switch {
             plain_after: Some(pace.unwrap_or_else(plain_after_default)),
             speak_max: cap,
         })?;
@@ -239,19 +239,35 @@ impl Service {
         }
     }
 
-    /// `conversation.write`：交给在写的回答（施工 LV-43）。收不下（不付费的、没播完的太多或者在「让它停」以后的那段时间里）回
-    /// `busy`，什么都不建；收下了先把行号和序号交给调核心的那一头、交给引擎（场控建单位，「对谁说」记下），再做在写的回答交回的事
-    /// （主线空着就开轮，忙着就等）。`external` 照旧检查、收下，现在用不到（施工 LV-60：直播包 0.1.0 还在交，不能拒）。
+    /// 告诉引擎换了会话。换会话以后、引擎知道以前交来的文字，引擎换会话时会忘掉：在写的回答跟着再清一次（各推 `dropped`），不然
+    /// 宿主一直等着场控来请它、播它（施工 LV-70）。拿着锁交：这以后交来的文字一定排在「换会话」后面到引擎。
+    fn switched(&self, control: Control) -> Result<(), MethodError> {
+        let main = lock(&self.shared.session).clone();
+        let core = {
+            let mut writing = lock(&self.shared.writing);
+            self.control(control)?;
+            let todos = writing.handle(crate::host::desk::now_ms(), In::Switch { main });
+            self.shared.apply(todos)
+        };
+        self.shared.queue(core);
+        Ok(())
+    }
+
+    /// `conversation.write`：交给在写的回答（施工 LV-43）。收不下（普通的、点名的，没播完的太多或者在「让它停」以后的那段时
+    /// 间里）回 `busy`，什么都不建；收下了先把行号和序号交给调核心的那一头、交给引擎（场控记下、「对谁说」记下）：场上空了
+    /// 场控才请写（施工 LV-70）。`external` 和场景的 `owner` 一样的是主播自己打的字：算主人直接说的，不等，当场去写（付费的
+    /// 照付费的算）。
     fn write(&self, params: &Value, from: Option<&str>) -> Result<Value, MethodError> {
-        let opened = lock(&self.shared.scene)
+        let owner = lock(&self.shared.scene)
             .as_ref()
-            .is_some_and(|scene| scene.from.as_deref() == from);
-        if !opened {
+            .filter(|scene| scene.from.as_deref() == from)
+            .map(|scene| scene.owner.clone());
+        let Some(owner) = owner else {
             return Err(MethodError::new(
                 "no_scene",
                 "There is no scene opened by this package.",
             ));
-        }
+        };
         let seq = params["seq"]
             .as_u64()
             .ok_or_else(|| bad("seq must be the message's sequence number."))?;
@@ -264,9 +280,13 @@ impl Service {
             .filter(|text| !text.trim().is_empty())
             .ok_or_else(|| bad("text must not be empty."))?
             .to_string();
-        let kind = kind(params)?;
+        let mut kind = kind(params)?;
         let msg = optional_id(&params["msg"], "msg")?;
-        optional_id(&params["external"], "external")?;
+        let external = optional_id(&params["external"], "external")?;
+        if external.is_some_and(|external| external == owner) && !matches!(kind, Kind::Paid { .. })
+        {
+            kind = Kind::Owner;
+        }
         let words = match &kind {
             Kind::Paid { words } => words.clone(),
             _ => Vec::new(),
@@ -274,7 +294,8 @@ impl Service {
         let class = match kind {
             Kind::Paid { .. } => Class::Paid,
             Kind::Named => Class::Named,
-            Kind::Plain | Kind::Owner => Class::Plain,
+            Kind::Plain => Class::Plain,
+            Kind::Owner => Class::Owner,
         };
         let handle = self.handle()?.clone();
         let work = self
@@ -293,7 +314,7 @@ impl Service {
                         "Too many replies are waiting; this text was not taken.",
                     )
                 })?;
-            // 行号的表在调核心的那一头先对上（补谢时要它带的词），再交引擎：场控先有这个单位，之后的报好才认得出。
+            // 行号的表在调核心的那一头先对上（补谢时要它带的词），再交引擎：主人的场控先有这个单位，之后的报好才认得出。
             let booked = Work::Text {
                 id: id.clone(),
                 seq,

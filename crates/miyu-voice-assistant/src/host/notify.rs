@@ -206,6 +206,7 @@ pub fn why(why: Why) -> &'static str {
         Why::Preempted => "preempted",
         Why::Stopped => "stopped",
         Why::Switched => "switched",
+        Why::Late => "late",
     }
 }
 

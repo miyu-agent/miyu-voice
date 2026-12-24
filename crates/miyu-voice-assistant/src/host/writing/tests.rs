@@ -1,7 +1,9 @@
 //! 在写的回答的测试（施工 LV-37）：每一行状态机的转移至少一条（施工单「结果」里对上）。这里是共用的造事件的小函数和一条
 //! 小的；分派、只有主线（施工 LV-60）、主人说的轮打断让出场的、让出场、到头、让它停、外来的轮各在 `tests/` 下一个文件。
 
+mod ask;
 mod claim;
+mod crowd;
 mod dispatch;
 mod foreign;
 mod interleave;
@@ -49,12 +51,27 @@ pub(super) fn text(seq: u64, class: Class) -> Text {
     }
 }
 
-/// 交一条文字，交回要做的事（收下了的）。
+/// 交一条文字（收下了的），场控当场请写（施工 LV-70：原来一交来就写；主人自己打的不用请），交回要做的事。
 pub(super) fn post(writing: &mut Writing, now: u64, seq: u64, class: Class) -> Vec<Do> {
+    let mut out = arrive(writing, now, seq, class);
+    if class != Class::Owner {
+        out.extend(invite(writing, now, &[seq]));
+    }
+    out
+}
+
+/// 交一条文字（收下了的），场控还没请写。
+pub(super) fn arrive(writing: &mut Writing, now: u64, seq: u64, class: Class) -> Vec<Do> {
     match writing.text(now, text(seq, class)) {
         Ok(out) => out,
         Err(refused) => panic!("text {seq} refused: {refused:?}"),
     }
+}
+
+/// 场控请写这几条。
+pub(super) fn invite(writing: &mut Writing, now: u64, seqs: &[u64]) -> Vec<Do> {
+    let ids = seqs.iter().map(|seq| format!("T{seq}")).collect();
+    writing.handle(now, In::Invite { ids })
 }
 
 pub(super) fn event(writing: &mut Writing, now: u64, session: &str, event: Value) -> Vec<Do> {

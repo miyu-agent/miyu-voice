@@ -21,6 +21,7 @@ use crate::host::settings::Settings;
 mod busy;
 mod plain_after;
 mod speak_max;
+mod switched;
 
 struct Silent;
 impl Vad for Silent {

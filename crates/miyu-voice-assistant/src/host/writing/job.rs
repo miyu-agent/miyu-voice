@@ -14,8 +14,8 @@ use close::{report, speaks};
 /// 一件活是从哪来的。
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Origin {
-    /// 一条文字。
-    Text(Text),
+    /// 文字：场控请写的那几条（付费的、点名的一条，普通的可以有几条，施工 LV-70），或者主人自己打的一条。收回了的是空的。
+    Text(Vec<Text>),
     /// 场控开的一轮。
     Floor {
         reason: Reason,
@@ -159,10 +159,11 @@ pub(super) struct Job {
 impl Job {
     pub(super) fn new(id: u64, now: u64, origin: Origin) -> Job {
         let (base, class, segments, place, write) = match &origin {
-            Origin::Text(text) => {
-                let base = format!("T{}", text.seq);
+            Origin::Text(texts) => {
+                let base = texts.first().map(Text::unit).unwrap_or_default();
+                let class = texts.first().map_or(Class::Plain, |text| text.class);
                 let first = Segment::new(base.clone(), Born::Written);
-                (base, text.class, vec![first], Place::None, Write::Waiting)
+                (base, class, vec![first], Place::None, Write::Waiting)
             }
             Origin::Floor { reason, round, .. } => {
                 let base = format!("R{round}");
@@ -205,6 +206,54 @@ impl Job {
         }
     }
 
+    /// 场控请写的（施工 LV-70）：`unit` 是场控给这个单位的编号。
+    pub(super) fn invited(id: u64, now: u64, unit: &str, texts: Vec<Text>) -> Job {
+        let mut job = Job::new(id, now, Origin::Text(texts));
+        job.base = unit.to_string();
+        job.segments = vec![Segment::new(unit.to_string(), Born::Written)];
+        job
+    }
+
+    /// 是场控的单位 `unit` 的那一件（收回了的、收住了的不算）。
+    pub(super) fn is_unit(&self, unit: &str) -> bool {
+        matches!(self.origin, Origin::Text(_)) && !self.cut && self.base == unit
+    }
+
+    /// 主人自己打的一条文字（施工 LV-70）。
+    pub(super) fn typed_text(&self) -> bool {
+        self.class == Class::Owner && !self.texts().is_empty()
+    }
+
+    /// 头一段在场控里的编号。
+    pub(super) fn unit(&self) -> String {
+        self.base.clone()
+    }
+
+    /// 回的是哪几条文字；不是文字的活、收回了的是空的。
+    pub(super) fn texts(&self) -> &[Text] {
+        match &self.origin {
+            Origin::Text(texts) => texts,
+            Origin::Floor { .. } | Origin::Foreign { .. } => &[],
+        }
+    }
+
+    /// 它的这几条文字没回成、不会再回：各推一条 `dropped`。
+    pub(super) fn drop_texts(&self, why: Why, out: &mut Vec<Do>) {
+        for text in self.texts() {
+            out.push(Do::Dropped { seq: text.seq, why });
+        }
+    }
+
+    /// 有没有占着场、场控轮到就会说的：开了轮的段，或者报好了的主人那一类的段（场控不等别的，马上就开）。有的时候请来的文字先
+    /// 不写（施工 LV-70：AI 说着的时候不写别的）。
+    pub(super) fn on_stage(&self) -> bool {
+        self.segments.iter().any(|seg| match seg.play {
+            Play::Bound(_) => true,
+            Play::Reported => self.class == Class::Owner,
+            Play::Held | Play::Done => false,
+        })
+    }
+
     /// 外来的轮：头一段的编号照核心那一轮的序号（`M<turn>`）。
     pub(super) fn foreign(id: u64, now: u64, turn: u64, typed: bool) -> Job {
         let mut job = Job::new(id, now, Origin::Foreign { typed });
@@ -213,12 +262,12 @@ impl Job {
         job
     }
 
-    /// 主人直接说的（场控开的轮里担保了的、外来的轮）：闸不管它。
+    /// 主人直接说的（场控开的轮里担保了的、外来的轮、主人自己打的字）：闸不管它。
     pub(super) fn direct(&self) -> bool {
         match &self.origin {
             Origin::Floor { direct, .. } => *direct,
             Origin::Foreign { typed } => *typed,
-            Origin::Text(_) => false,
+            Origin::Text(_) => self.class == Class::Owner,
         }
     }
 

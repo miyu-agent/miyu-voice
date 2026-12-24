@@ -2,10 +2,12 @@
 //! 纯逻辑：不看钟、不连网、不调核心；进来的是事件和此刻（[`Writing::handle`]、[`Writing::text`]），出去的是要做的事
 //! （[`Do`]），由调用者（D 步的 `desk`、`service`）照先后去做、把结果再交回来。
 //!
-//! - 只有一条线（主线：语音会话、场景的会话，施工 LV-60）：一条文字一交来就分派，主线空着在主线上开轮，忙着就等，那一轮
-//!   结束就算空（不等写的话播完，写可以比播超前）。场控开的轮（主人说的、不确定、安静太久、补谢）同样分派，排在文字的前面。
-//!   主人说的轮来了而主线上那一件让出场了、手里没有待播的句子、不是主人直接说的：打断它（`dropped` 的 `why` 是 `preempted`），
-//!   先开主人的轮；在写字的、主人直接说的照旧等。长的活由主会话自己派给后台的子代理，回报开的轮是外来的轮。
+//! - 一条文字交来先等着，场控请了才写（施工 LV-70，`waits.rs`）：场上空了才请，所以写一条、说一条；普通的一次可以请几条，写
+//!   的时候主播说话了会收回。主人自己打的字不等，一到就写。
+//! - 只有一条线（主线：语音会话、场景的会话，施工 LV-60）：请来的文字主线空着就在主线上开轮，忙着就等。场控开的轮（主人说
+//!   的、不确定、安静太久、补谢）同样分派，排在文字的前面。主人说的轮来了而主线上那一件让出场了、手里没有待播的句子、不是主
+//!   人直接说的：打断它（`dropped` 的 `why` 是 `preempted`），先开主人的轮；在写字的、主人直接说的照旧等。长的活由主会话自
+//!   己派给后台的子代理，回报开的轮是外来的轮。
 //! - 模型写出来的字存在这一段里，切出第一句（去掉括号旁白还有字、念得出来）就报好；场控开了轮再照先后交给引擎。
 //! - 写的时候进了工具调用就让出场：开了轮的手里的播完就收尾，没开轮的撤掉；之后又写出来的话是后续（`<编号>+<n>`）。
 //!   让出场以后只防乱转（批数、时长的上限），主人直接说的不管。
@@ -19,6 +21,7 @@ mod heard;
 mod job;
 mod lines;
 mod types;
+mod waits;
 
 #[cfg(test)]
 mod tests;
@@ -39,6 +42,8 @@ pub struct Writing {
     main: Option<String>,
     /// 主线的认轮。
     turns: Turns,
+    /// 交来了、场控还没请写的文字（施工 LV-70）。
+    waits: waits::Waits,
     heard: heard::Cache,
     jobs: Vec<Job>,
     next: u64,
@@ -65,6 +70,7 @@ impl Writing {
             limits,
             main: None,
             turns: Turns::default(),
+            waits: waits::Waits::default(),
             jobs: Vec::new(),
             next: 0,
             facts: VecDeque::new(),
@@ -74,20 +80,25 @@ impl Writing {
         }
     }
 
-    /// 交来一条文字：收下就建一件活、接着分派；不付费的、没播完的太多或者在「让它停」以后的那段时间里，回 [`Refused::Busy`]。
+    /// 交来一条文字：收下的先等着，场控请了（[`In::Invite`]）才写；主人自己打的收下就建一件活、接着分派（施工 LV-70）。普通的、
+    /// 点名的，没播完的太多或者在「让它停」以后的那段时间里，回 [`Refused::Busy`]。
     ///
     /// # Errors
     ///
     /// 收不下：[`Refused::Busy`]。
     pub fn text(&mut self, now: u64, text: Text) -> Result<Vec<Do>, Refused> {
-        if text.class != Class::Paid
+        if !matches!(text.class, Class::Paid | Class::Owner)
             && (self.hush_until.is_some_and(|until| now < until)
                 || self.unfinished() >= self.limits.busy)
         {
             return Err(Refused::Busy);
         }
-        let id = self.take_id();
-        self.jobs.push(Job::new(id, now, Origin::Text(text)));
+        if text.class == Class::Owner {
+            let id = self.take_id();
+            self.jobs.push(Job::new(id, now, Origin::Text(vec![text])));
+        } else {
+            self.waits.push(now, text);
+        }
         let mut out = Vec::new();
         self.settle(now, &mut out);
         Ok(out)
@@ -128,6 +139,9 @@ impl Writing {
                 seqs,
                 direct,
             } => self.merge(round, seqs, direct, &mut out),
+            In::Invite { ids } => self.invite(now, &ids, &mut out),
+            In::Recall { id } => self.recall(now, &id, &mut out),
+            In::Late { ids } => self.waits.late(&ids, &mut out),
             In::Event { session, event } => self.event(now, &session, &event, &mut out),
             In::Responded { job, ok, events } => self.responded(now, job, ok, events, &mut out),
             In::Voice { job, text, clip } => {
@@ -158,19 +172,20 @@ impl Writing {
         usize::from(self.main_busy())
     }
 
-    /// 没播完的文字单位有几件：还没让出场的，或者手里有报好了、开了轮的段的（让出场、手里没有待播句子的不算）。
+    /// 没播完的文字单位有几件：还没让出场的，或者手里有报好了、开了轮的段的（让出场、手里没有待播句子的不算）；付费的、点名
+    /// 的还没请写的也算，普通的还没请写的不算（施工 LV-70）。
     #[must_use]
     pub fn unfinished(&self) -> usize {
-        self.jobs
+        let units = self
+            .jobs
             .iter()
             .filter(|job| {
-                // 不是人发话开的外来的轮照普通的文字单位算一个（施工 LV-51）。
-                matches!(
-                    job.origin,
-                    Origin::Text(_) | Origin::Foreign { typed: false }
-                ) && job.counts()
+                // 不是人发话开的外来的轮照普通的文字单位算一个（施工 LV-51）；收回了的不算（施工 LV-70）。
+                let text = !job.texts().is_empty();
+                (text || job.origin == Origin::Foreign { typed: false }) && job.counts()
             })
-            .count()
+            .count();
+        units + self.waits.named_or_paid()
     }
 
     fn take_id(&mut self) -> u64 {
@@ -239,6 +254,7 @@ impl Writing {
         for id in late {
             self.cancel(id, Why::Timeout, out);
         }
+        self.waits.lost(now, self.limits.lost_ms, out);
     }
 
     /// 收住一件活：还在跑的打断，没开轮的段撤掉，开了轮的段收尾；文字的推 `dropped`。
@@ -271,12 +287,16 @@ impl Writing {
                 }
             }
             // 推 `dropped` 的：还没开过轮的、在后台跑的（让出场以后）；正在播的那一段被打断，字幕上有它那一轮的 `interrupted`。
-            if let Origin::Text(text) = &job.origin
-                && (!job.had_round() || job.yielded.is_some())
-            {
-                out.push(Do::Dropped { seq: text.seq, why });
+            if !job.had_round() || job.yielded.is_some() {
+                job.drop_texts(why, out);
+            }
+            // 主人自己打的（施工 LV-70）一交来场控就有它的单位，可能这时才在路上：撤掉，不然场控一直等它写好、什么都不请。
+            if job.typed_text() && !job.had_round() {
+                out.push(Do::Withdraw { id: job.unit() });
             }
         }
+        // 还没请写的也不会再回了（施工 LV-70）。
+        self.waits.clear(why, out);
         self.parked.clear();
         // 认轮也重来：打断的那几轮推来的结束不再对上任何一件活。
         if let Some(main) = &self.main {
@@ -301,13 +321,8 @@ impl Writing {
         let mut kept = Vec::new();
         for job in std::mem::take(&mut self.jobs) {
             if job.finished() {
-                if let (Origin::Text(text), Write::Ended, false) =
-                    (&job.origin, job.write, job.reported)
-                {
-                    out.push(Do::Dropped {
-                        seq: text.seq,
-                        why: Why::Silent,
-                    });
+                if job.write == Write::Ended && !job.reported {
+                    job.drop_texts(Why::Silent, out);
                 }
             } else {
                 kept.push(job);

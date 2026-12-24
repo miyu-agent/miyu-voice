@@ -23,6 +23,9 @@ pub struct Limits {
     pub heard_max: usize,
     /// 开轮失败最多重试几次：3。
     pub retries: u32,
+    /// 普通的文字交来（收回来）以后多久场控都没有来请、也没有说不回了，就当成事情在路上丢了、不回了：90 秒（施工 LV-70；场
+    /// 控自己 60 秒就会说不回了，这一道平常用不到。没有量过）。
+    pub lost_ms: u64,
 }
 
 impl Default for Limits {
@@ -35,6 +38,7 @@ impl Default for Limits {
             time_after_yield_ms: 120_000,
             heard_max: 512,
             retries: 3,
+            lost_ms: 90_000,
         }
     }
 }
@@ -48,7 +52,7 @@ pub enum Class {
     Named,
     /// 普通的。
     Plain,
-    /// 主人的（主人说的轮、外来的轮的后续）。场控现在没有这一类，D 步加。
+    /// 主人的（主人说的轮、外来的轮的后续；施工 LV-70：主人自己在文字参与者那一头打的字）。
     Owner,
 }
 
@@ -57,7 +61,7 @@ pub enum Class {
 pub struct Text {
     /// 在主线里的序号。
     pub seq: u64,
-    /// 种类（付费、点名、普通）。
+    /// 种类（付费、点名、普通；主人自己打的是「主人」，一到就写、算主人直接说的，施工 LV-70）。
     pub class: Class,
     /// 记进会话时的 `venue.msg`（可以没有，那时照主线缓存）。
     pub msg: Option<String>,
@@ -106,6 +110,21 @@ pub enum In {
         seqs: Vec<u64>,
         /// 是不是主人直接对它说的。
         direct: bool,
+    },
+    /// 场控请写这几条文字的回答（施工 LV-70）：合成一件活，单位的编号是头一条的。
+    Invite {
+        /// 这几条的行号。
+        ids: Vec<String>,
+    },
+    /// 场控收回请了的一个单位（施工 LV-70）：还没播出第一句，有人说话了。
+    Recall {
+        /// 单位的编号。
+        id: String,
+    },
+    /// 场控说这几条不回了（施工 LV-70）。
+    Late {
+        /// 这几条的行号。
+        ids: Vec<String>,
     },
     /// 核心推来的一条事件（`event` 推送的 `session`、`event`）。
     Event {
@@ -187,6 +206,8 @@ pub enum Why {
     Stopped,
     /// 换了场景。
     Switched,
+    /// 普通的文字等得太久、等着的太多，或者写了几次都被人说话打断（施工 LV-70）。
+    Late,
 }
 
 /// 收不下这条文字。
@@ -206,10 +227,13 @@ pub enum Do {
         job: u64,
         /// 哪个会话。
         session: String,
-        /// 回的序号（那个会话里的）。
+        /// 回的序号（那个会话里的）。收回以前写过的几条不在里面（施工 LV-70：当过触发的核心不让再放进 `to`，回
+        /// `already_answered`），只写在 `msgs` 里；一条都没剩就是空的，照事实开。
         to: Vec<u64>,
-        /// 平台编号。
+        /// 平台编号：这一轮回的每一条都在，含不在 `to` 里的。
         msgs: Vec<String>,
+        /// 回的文字里最早那一条的序号（不在 `to` 里的也算）；不是文字的是 `None`。
+        first: Option<u64>,
         /// 为什么开。
         ask: Ask,
         /// 场控开的轮的编号（调用者照它找回这一轮的当前情况）；文字的活没有。

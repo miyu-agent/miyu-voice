@@ -1,7 +1,8 @@
 //! 照在写的回答交回的事调核心（施工 LV-43），做完把结果再交回去。
 //!
 //! - 开轮（`session.respond`）：文字的带「只回这几条」（kind `another-line`，有平台编号才带）和 `tail` 文字来了那一句；主人说的
-//!   带 `tail` 那一句、`direct` 照旧；补谢、安静太久、不确定只带事实（当前情况那一句，kind `voice`）；并进的只带 `to`。结果交回
+//!   带 `tail` 那一句、`direct` 照旧；补谢、安静太久、不确定，还有几条都是收回来重新写的文字（施工 LV-70），只带事实（当前情况
+//!   那一句，kind `voice`）；并进的只带 `to`。结果交回
 //!   `In::Responded`（带回应的 `events`：认只带事实的那一轮用）。主线的会话没了的照旧重开或者回到自己的会话。
 //! - 打断（`session.interrupt`）：只调、不交回。
 //! - 主线的事实（打断、没说出来）照 `words.rs` 原样拼，记在主线（`session.note`）。
@@ -13,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{Desk, gone, lock};
 use crate::host::words;
-use crate::host::writing::{Ask, Do, Fact, In};
+use crate::host::writing::{Ask, Class, Do, Fact, In};
 
 impl Desk {
     /// 做一件调核心的事。
@@ -69,6 +70,7 @@ impl Desk {
             session,
             to,
             msgs,
+            first,
             ask,
             round,
             direct,
@@ -90,7 +92,7 @@ impl Desk {
             if let Some(text) = words::another_line(&msgs) {
                 facts.push(json!({"kind": words::ANOTHER_LINE_KIND, "text": text}));
             }
-            match self.tail(ask, round) {
+            match self.tail(ask, round, first) {
                 Some(tail) if to.is_empty() => facts.push(json!({"kind": "voice", "text": tail})),
                 Some(tail) => params["tail"] = tail.into(),
                 None => {}
@@ -140,11 +142,15 @@ impl Desk {
         }
     }
 
-    /// 这一轮的「当前情况」：文字的是文字来了那一句；场控开的照它开轮时记下的当前情况（`words::tail` 原样；主人私聊里对它说的
-    /// 不写）。
-    fn tail(&self, ask: Ask, round: Option<u64>) -> Option<String> {
+    /// 这一轮的「当前情况」：文字的是文字来了那一句（普通的、回的最早那一条 `first` 交来以后有人说过话的另有一句，施工
+    /// LV-70）；场控开的照它开轮时记下的当前情况（`words::tail` 原样；主人私聊里对它说的不写）。
+    fn tail(&self, ask: Ask, round: Option<u64>, first: Option<u64>) -> Option<String> {
         match ask {
-            Ask::Text(_) => Some(words::text_arrived().to_string()),
+            Ask::Text(class) => {
+                let spoken =
+                    class == Class::Plain && first.is_some_and(|seq| self.spoken_since(seq));
+                Some(words::text_arrived(spoken).to_string())
+            }
             Ask::Floor(_) => {
                 let begun = round.and_then(|round| self.begun(round))?;
                 // 主人私聊（施工 LV-55，语音助手）：对它说的不写是谁说的（私聊只有主人，说话人的写法在这里没有意思，原来的
@@ -157,6 +163,13 @@ impl Desk {
                 words::tail(&begun.start, begun.speaker.as_deref(), &begun.words)
             }
         }
+    }
+
+    /// 序号 `seq` 以后有没有人说过话（主线上有不是文字的行，施工 LV-70）。
+    fn spoken_since(&self, seq: u64) -> bool {
+        self.lines
+            .iter()
+            .any(|booked| booked.seq > seq && !booked.id.starts_with('T'))
     }
 
     /// 主线被清空、压缩了：重新记开会话时的那几块事实，告诉打开场景的那个包（`why` 是 `context.compacted` 的 `trigger`）。

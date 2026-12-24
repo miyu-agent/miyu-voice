@@ -49,8 +49,11 @@ impl Log for Entries {
 fn answer(reply: &str) -> (Vec<String>, usize, Vec<Entry>) {
     let rounds = Arc::new(Mutex::new(Vec::new()));
     let entries = Arc::new(Mutex::new(Vec::new()));
+    let mut config = EngineConfig::default();
+    // 来了就请写（施工 LV-70 的 `give_way`，默认 4 秒）：这里只看念不念。
+    config.floor.give_way = 0;
     let mut heart = Heart::new(
-        EngineConfig::default(),
+        config,
         Box::new(Rounds(Arc::clone(&rounds))),
         Arc::new(Quiet),
         Box::new(Entries(Arc::clone(&entries))),

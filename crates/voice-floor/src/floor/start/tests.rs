@@ -3,7 +3,7 @@
 //! 语音 2 秒后给一次机会、20 秒（保守 60 秒）内不给第二次；安静了很久；它选择不说时间隔翻倍、说过话以后恢复、最多 5 分钟；
 //! 正有一轮时并进去。施工 LV-36 的单位（报好、撤掉、后续、队头没好就等）另在 `units/tests.rs`。
 
-use crate::floor::stage::{Stage, judged, paid, ready, sentence, to_ai, written};
+use crate::floor::stage::{Stage, judged, paid, ready, sentence, to_ai, withdraw, written};
 use crate::{Action, Event, Floor, FloorConfig, Kind, Mode, Reason, To, What, Why};
 
 /// 一直推到下一次「开始一轮」。
@@ -115,24 +115,32 @@ fn named_and_plain_text_wait_while_the_chat_is_hot() {
 }
 
 #[test]
-fn every_text_gets_its_own_round_in_the_order_it_came_and_none_expire() {
-    // 施工 LV-36（原来的「普通的文字回最近 30 秒、最多 20 条」）：一直聊到第 40 秒，其间来四条普通的文字；冷下来以后
-    // 四条一条一轮、照交来的先后开，第 5 秒来的那一条等了四十多秒也照样回。
-    let mut stage = Stage::new(4).player().backend(200, 1_000, 1);
-    chat(&mut stage, 0, 40_000, 3_000);
-    let posts = [5_000, 15_000, 25_000, 35_000];
-    for at in posts {
-        stage.post(at, written(&format!("p{at}"), Kind::Plain));
-    }
-    stage.until(120_000);
-    let plain: Vec<Vec<String>> = stage
-        .starts()
-        .into_iter()
-        .filter(|(_, start)| start.reason == Reason::Plain)
-        .map(|(_, start)| start.lines)
-        .collect();
-    let expected: Vec<Vec<String>> = posts.iter().map(|at| vec![format!("p{at}")]).collect();
-    assert_eq!(plain, expected);
+fn named_texts_get_a_round_each_and_plain_texts_that_waited_together_share_one() {
+    // 一直聊到第 40 秒，其间来四条文字；冷下来以后开。点名的一条一轮、照交来的先后（施工 LV-36）；普通的等在一起的合成一轮
+    // （施工 LV-70，原来也是一条一轮）。第 5 秒来的那一条等了四十多秒也照样回。
+    let run = |kind: Kind, reason: Reason| {
+        let mut stage = Stage::new(4).player().backend(200, 1_000, 1);
+        chat(&mut stage, 0, 40_000, 3_000);
+        for at in [5_000, 15_000, 25_000, 35_000] {
+            stage.post(at, written(&format!("p{at}"), kind.clone()));
+        }
+        stage.until(120_000);
+        stage
+            .starts()
+            .into_iter()
+            .filter(|(_, start)| start.reason == reason)
+            .map(|(_, start)| start.lines)
+            .collect::<Vec<Vec<String>>>()
+    };
+    let posts = ["p5000", "p15000", "p25000", "p35000"];
+    assert_eq!(
+        run(Kind::Named, Reason::Named),
+        posts.map(|id| vec![id.to_string()])
+    );
+    assert_eq!(
+        run(Kind::Plain, Reason::Plain),
+        [posts.map(String::from).to_vec()]
+    );
 }
 
 #[test]
@@ -192,8 +200,10 @@ fn a_long_silence_starts_a_round_after_40_or_90_seconds() {
     stage.at(0, Event::Mode(Mode::Cautious));
     stage.at(0, Event::Onset { at: 0 });
     stage.at(1_000, Event::Quiet { at: 1_000 });
-    // 文字来了但还没好（施工 LV-36）：不开轮，「安静了很久」照样从它来的时刻算。
+    // 文字来了、宿主没写出来（施工 LV-36；施工 LV-70 起请了还没说的时候安静了很久也不开，所以这里撤掉）：不开轮，「安静了
+    // 很久」照样从它来的时刻算。
     stage.at(30_000, written("p1", Kind::Plain));
+    stage.at(30_000, withdraw("p1"));
     stage.at(30_000, Event::RoundEnded { round: 1 });
     stage.until(200_000);
     let silence: Vec<u64> = reasons(&stage)
@@ -275,11 +285,13 @@ fn speaking_to_the_ai_during_a_round_merges_into_it() {
     );
 }
 
-/// 甲在 0 到 1000 毫秒说了一句话（没有判断出对谁说），之后没有别的声音：交回舞台。人声结束在 1000，静够在 2500。
+/// 甲在 0 到 1000 毫秒说了一句话（不是对 AI 说的，1100 判断到了；施工 LV-70 起请普通的要等它），之后没有别的声音：交回舞
+/// 台。人声结束在 1000，静够在 2500。
 fn spoke_once() -> Stage {
     let mut stage = Stage::new(9).player().backend(200, 1_000, 1);
     stage.at(0, Event::Onset { at: 0 });
     stage.at(1_000, Event::Quiet { at: 1_000 });
+    stage.at(1_100, judged("o1", To::Other, 1_000));
     stage
 }
 
@@ -322,8 +334,7 @@ fn the_paid_20_second_cap_overrides_a_hot_chat_but_not_the_settle_time() {
     // 第 21 秒付费的 20 秒上限到了，但人声才结束 500 毫秒：不开始；静够了（第 22 秒）才开始，那时仍然聊得正热。
     let mut stage = Stage::new(2).player().backend(200, 1_000, 1);
     chat(&mut stage, 0, 18_000, 3_000);
-    stage.plan(1_000, paid("m1", &["阿青"]));
-    stage.plan(1_000, ready("m1"));
+    stage.plan_post(1_000, paid("m1", &["阿青"]));
     stage.plan(20_000, Event::Onset { at: 20_000 });
     stage.plan(20_500, Event::Quiet { at: 20_500 });
     stage.until(21_999);

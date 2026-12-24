@@ -10,15 +10,20 @@
 //! 一轮最多说多久的闸（施工 LV-23、LV-25，`cap.rs`）也在交出下一句以前看：一句播完、这一轮说够了，或者下一句播了会超，
 //! 排着的不再播。
 //!
-//! 文字是一个个单位（施工 LV-36，`units.rs`）：交来时就排进它那一类的队（付费的一个队，点名和普通的一个队），宿主报好了
-//! 才能开，一个单位一轮；同一类照交来的先后，队头没好就等；排着的单位、文字单位的轮里排着的句子都不因为等久了丢掉。
+//! 文字交来先等着，场上空了（AI 说完了、没有别的在排）才请宿主写（施工 LV-70，`ask.rs`）：写一条、说一条，不先写好存着；普通的
+//! 另外先让主播一步，写的时候、播以前主播又说话了就收回，等太久的不回。
+//!
+//! 请了的、宿主建的后续是一个个单位（施工 LV-36，`units.rs`）：排进它那一类的队（付费的一个队，点名和普通的一个队），宿主报好了
+//! 才能开，一个单位一轮；同一类照进队的先后，队头没好就等；排着的单位、文字单位的轮里排着的句子都不因为等久了丢掉。
 //!
 //! 被人声打断的轮（施工 LV-47，`park.rs`）：文字单位、补上名字、人对 AI 说话的轮不作废，留着（被打断的那一句和后面的都在），
-//! 等打断它的那句话有了结果、照平常开一轮的条件再接着说；「让它停」、换会话、收住、打开「对它说」（施工 LV-69）才作废。
+//! 等打断它的那句话有了结果、照平常开一轮的条件再接着说；「让它停」、换会话、收住、打开「对它说」（施工 LV-69）、普通的
+//! 和点名的留得太久（施工 LV-70）才作废。
 //!
 //! 人一开口就停（施工 LV-62，`onset.rs`）：能留着的轮正在播一句、剩下的不少于 500 毫秒时，开口的那一刻就停下这一句（放回排着的
 //! 最前面），不再压低着接着播；人声攒够 `cut_after` 再留着这一轮，没攒够（短的一声）就在人声结束以后从这一句的开头接着播。
 
+mod ask;
 mod cap;
 mod config;
 mod gap;
@@ -86,6 +91,8 @@ pub struct Floor {
     voice: Option<Voice>,
     /// 人声上一次结束的时刻（人声真实的，施工 LV-6）。
     voice_end: Option<u64>,
+    /// 判断到了的话里结束得最晚的那一句的结束时刻（施工 LV-70）：请宿主写普通的文字以前，最近那次人声的话要有结果。
+    judged_to: u64,
     /// 压低着音量没有。
     ducked: bool,
     /// 正在播的那一句。
@@ -198,6 +205,8 @@ struct Wait {
 /// 场控里留着的东西各有多少（量上限用）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Held {
+    /// 等着请宿主写的文字（施工 LV-70）。
+    pub waiting: usize,
     /// 队里的付费单位（好没好都算，施工 LV-36）。
     pub paid: usize,
     /// 队里的点名和普通单位（好没好都算，施工 LV-36）。
@@ -234,6 +243,7 @@ impl Floor {
             mode: Mode::default(),
             voice: None,
             voice_end: None,
+            judged_to: 0,
             ducked: false,
             playing: None,
             ai_end: None,
@@ -290,6 +300,9 @@ impl Floor {
             self.release_due(),
             self.begin_due(),
             self.gate_due(),
+            self.expire_parked_due(),
+            self.expire_waiting_due(),
+            self.ask_due(),
         ]
         .into_iter()
         .flatten()
@@ -329,7 +342,8 @@ impl Floor {
         held
     }
 
-    /// 还有没说完的（施工 LV-47：口头让它停只在这时认）：正在播、有正在跑的一轮、有留着的轮、队里有单位或者欠着补谢。
+    /// 还有没说完的（施工 LV-47：口头让它停只在这时认）：正在播、有正在跑的一轮、有留着的轮、队里有单位、欠着补谢，或者有等着请
+    /// 宿主写的文字（施工 LV-70）。
     #[must_use]
     pub fn unspoken(&self) -> bool {
         let pending = &self.pending;
@@ -340,6 +354,7 @@ impl Floor {
             || !pending.texts.is_empty()
             || !pending.owners.is_empty()
             || !pending.owed.is_empty()
+            || !pending.waiting.is_empty()
     }
 
     /// 时间往前走；往回走的按上一次算。
@@ -389,7 +404,8 @@ impl Floor {
     }
 
     /// 到了时候的事按先后推下去，直到没有变化：播放超时、人声攒够 `cut_after` 和开口 8 秒、一轮超时、句子过期、一轮说够了
-    /// （施工 LV-23）、留着的轮写完了就收尾（施工 LV-47）、一轮收尾、播下一句、开始下一轮（或者接着说留着的）。
+    /// （施工 LV-23）、留着的轮写完了就收尾（施工 LV-47）或者留得太久作废、等着的普通的文字等太久不回了（施工 LV-70）、一轮
+    /// 收尾、播下一句、开始下一轮（或者接着说留着的）、没有别的能开就请宿主写下一条（施工 LV-70）。
     fn pump(&mut self, now: u64, out: &mut Vec<Action>) {
         for _ in 0..PUMP_MAX {
             let changed = self.watch_play(now, out)
@@ -398,9 +414,12 @@ impl Floor {
                 || self.expire(now, out)
                 || self.cap(now, out)
                 || self.settle_parked(now, out)
+                || self.expire_parked(now, out)
+                || self.expire_waiting(now, out)
                 || self.finish(now, out)
                 || self.release(now, out)
-                || self.begin(now, out);
+                || self.begin(now, out)
+                || self.ask(now, out);
             if !changed {
                 break;
             }

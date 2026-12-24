@@ -213,7 +213,8 @@ impl Handle {
     }
 
     /// 文字参与者来了一条（施工 LV-9）：心脏把它记进行号的本子（说话人是 `from`）、交给「对谁说」和场控。`id` 由调用者定，
-    /// 不能和头脑 [`crate::Brain::record`] 交回的行号撞。
+    /// 不能和头脑 [`crate::Brain::record`] 交回的行号撞。场上空了引擎才请头脑写它（[`crate::Brain::invite`]，施工 LV-70）；
+    /// 主人的（`Kind::Owner`）不请，宿主一到就写。
     pub fn write(&self, written: Written) {
         self.shared.inbox.send(Msg::Written(written));
     }

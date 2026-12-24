@@ -145,6 +145,10 @@ impl Floor {
                 decided: true,
                 ..voice
             });
+            if self.recallable() {
+                // 普通的请了、还没播出第一句：收回，等人说完再请（施工 LV-70，`ask.rs`）。
+                self.recall(now, heard, out);
+            }
             if self.ai_speaking() || self.holding().is_some() {
                 self.cut_off(now, Cause::Voice(heard), out);
             }
@@ -176,7 +180,10 @@ impl Floor {
         let voice = self.voice?;
         let cut = voice
             .since
-            .filter(|_| !voice.decided && (self.ai_speaking() || self.holding().is_some()))
+            .filter(|_| {
+                !voice.decided
+                    && (self.ai_speaking() || self.holding().is_some() || self.recallable())
+            })
             .map(|since| {
                 let left = self.config.cut_after.saturating_sub(voice.heard);
                 since.saturating_add(left)
@@ -259,8 +266,8 @@ impl Floor {
         self.wait = None;
     }
 
-    /// 「让它停」：立刻停下、打断这一轮；留着的轮作废（施工 LV-47）；队里排着的单位和欠的补谢都清掉（施工 LV-36）；之后一段
-    /// 时间不开始普通的文字单位、不确定、安静了很久。
+    /// 「让它停」：立刻停下、打断这一轮；留着的轮作废（施工 LV-47）；等着的文字、队里排着的单位和欠的补谢都清掉（施工
+    /// LV-36）；之后一段时间不开始普通的文字单位、不确定、安静了很久。
     pub(super) fn hush(&mut self, now: u64, out: &mut Vec<Action>) {
         self.hush_until = Some(now.saturating_add(self.config.hush));
         let parked = self.drop_parked(now, None, Why::Hush, out);

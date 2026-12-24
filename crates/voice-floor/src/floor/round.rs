@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 
+use super::ask::Waiting;
 use super::start::PaidPost;
 use super::{
     AiEnd, DONE_MAX, Floor, QUEUE_MAX, RECENT_MAX, SENTENCE_TEXT_MAX, SPOKEN_TEXT_MAX, clip, note,
@@ -47,6 +48,10 @@ pub(super) struct Round {
     pub(super) text: String,
     /// 主人直接对 AI 说的（施工 LV-23）：不受一轮最多说多久的闸管。
     pub(super) direct: bool,
+    /// 请宿主写的那几条（施工 LV-70）：普通的，播出第一句以前有人说话要收回。
+    pub(super) asked: Vec<Waiting>,
+    /// 最近一次被人声打断、留下的时刻（施工 LV-70）：普通的、点名的留得太久作废。
+    pub(super) parked_at: u64,
 }
 
 /// 排着的一句。
@@ -109,6 +114,8 @@ impl Round {
             owed,
             text: String::new(),
             direct: false,
+            asked: Vec::new(),
+            parked_at: 0,
         }
     }
 }

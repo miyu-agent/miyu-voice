@@ -3,7 +3,7 @@
 
 use voice_engine::Thought;
 
-use super::{Born, Job, Origin, Play, Write};
+use super::{Born, Job, Play, Write};
 use crate::host::writing::{Do, Why};
 
 impl Job {
@@ -32,13 +32,8 @@ impl Job {
             }
             seg.closed = true;
         }
-        if let Origin::Text(text) = &self.origin
-            && !self.had_round()
-        {
-            out.push(Do::Dropped {
-                seq: text.seq,
-                why: Why::Stopped,
-            });
+        if !self.had_round() {
+            self.drop_texts(Why::Stopped, out);
         }
         // 记成失败（`stopped`）：收尾时不再当成「它选择不说」推一次 `dropped`。
         self.write = Write::Failed(Why::Stopped);

@@ -1,6 +1,7 @@
 //! 主线（施工 LV-37，LV-60 起只有这一条）：忙不忙、分派、开轮、并进、开轮的结果和重来。
 //!
-//! 所有的活都在主线上一个接一个地开轮：主线忙（有活在开轮、在跑，含外来的轮）就等，那一轮结束就算空（不等它写的话播完）。
+//! 所有的活都在主线上一个接一个地开轮：主线忙（有活在开轮、在跑，含外来的轮）就等，那一轮结束就算空（不等它写的话播完）。场
+//! 控请来的文字另外要等场上没有别的在说、马上要说的（施工 LV-70：写和念一前一后）；主人自己打的字不等。
 //! 主人说的轮来了而主线上那一件让出场了、手里没有待播的句子、又不是主人直接说的，打断它（施工 LV-60 乙）。
 //!
 //! 认轮看推来的 `turn.started` 的 `triggers`；只带事实的一轮没有 `triggers`，照开轮回应的 `events` 认（施工 LV-43，探针第 4 条，
@@ -10,12 +11,12 @@ use voice_engine::Thought;
 use voice_floor::Reason;
 
 use super::job::{Job, Origin, Place, Write};
-use super::{Ask, Do, Fact, Why, Writing};
+use super::{Ask, Class, Do, Fact, Why, Writing};
 
 /// 一件活要回的主线序号。
 fn targets(job: &Job) -> Vec<u64> {
     match &job.origin {
-        Origin::Text(text) => vec![text.seq],
+        Origin::Text(texts) => texts.iter().map(|text| text.seq).collect(),
         Origin::Floor { seqs, .. } => seqs.clone(),
         Origin::Foreign { .. } => Vec::new(),
     }
@@ -23,7 +24,7 @@ fn targets(job: &Job) -> Vec<u64> {
 
 fn ask(job: &Job) -> Ask {
     match &job.origin {
-        Origin::Text(text) => Ask::Text(text.class),
+        Origin::Text(texts) => Ask::Text(texts.first().map_or(Class::Plain, |text| text.class)),
         Origin::Floor { reason, .. } => Ask::Floor(*reason),
         Origin::Foreign { .. } => Ask::Floor(Reason::Addressed),
     }
@@ -47,15 +48,18 @@ impl Writing {
     }
 
     /// 分派：场控开的活先（照先后），再文字的活（照先后，排在前面的没开轮后面的也等）。主线空着就在主线上开轮；忙着的等，
-    /// 只有下一个是主人说的轮、占着主线的都能打断（`preemptible`）时打断它们再开。
+    /// 只有下一个是主人说的轮、占着主线的都能打断（`preemptible`）时打断它们再开。场上有别的在说（`on_stage`）的时候请来的文字
+    /// 也等（施工 LV-70）：多半是请的那一刻主线还被后台的活占着，主线空出来时场上又有人在说了。
     pub(super) fn dispatch(&mut self, now: u64, out: &mut Vec<Do>) {
         if self.main.is_none() {
             return;
         }
+        let busy_stage = self.jobs.iter().any(Job::on_stage);
         let waiting = |floor: bool| {
             self.jobs
                 .iter()
                 .filter(|job| job.write == Write::Waiting)
+                .filter(|job| floor || job.direct() || !busy_stage)
                 .find(|job| matches!(job.origin, Origin::Floor { .. }) == floor)
         };
         let Some(next) = waiting(true).or_else(|| waiting(false)) else {
@@ -95,13 +99,10 @@ impl Writing {
     fn msgs(&self, job: &Job, seqs: &[u64]) -> Vec<String> {
         seqs.iter()
             .filter_map(|seq| {
-                self.heard
-                    .get(*seq)
-                    .map(str::to_string)
-                    .or_else(|| match &job.origin {
-                        Origin::Text(text) if text.seq == *seq => text.msg.clone(),
-                        _ => None,
-                    })
+                self.heard.get(*seq).map(str::to_string).or_else(|| {
+                    let text = job.texts().iter().find(|text| text.seq == *seq)?;
+                    text.msg.clone()
+                })
             })
             .collect()
     }
@@ -114,8 +115,11 @@ impl Writing {
         let Some(job) = self.jobs.iter().find(|job| job.id == id) else {
             return;
         };
-        let to = targets(job);
+        let mut to = targets(job);
         let msgs = self.msgs(job, &to);
+        let first = job.texts().iter().map(|text| text.seq).min();
+        // 收回以前写过的当过触发了，不能再放进 `to`（施工 LV-70）。
+        to.retain(|seq| !self.waits.used(*seq));
         let (ask, direct) = (ask(job), job.direct());
         let round = match &job.origin {
             Origin::Floor { round, .. } => Some(*round),
@@ -135,6 +139,7 @@ impl Writing {
             session: main,
             to,
             msgs,
+            first,
             ask,
             round,
             direct,
@@ -175,6 +180,7 @@ impl Writing {
             session: main,
             to: seqs,
             msgs,
+            first: None,
             ask,
             round: Some(round),
             direct,

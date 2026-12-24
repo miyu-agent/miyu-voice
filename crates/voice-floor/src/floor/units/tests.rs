@@ -97,16 +97,32 @@ fn paid_goes_before_texts_when_both_are_ready_even_if_it_came_later() {
     assert_eq!(lines(&stage), ["l1", "m1", "t1", "t2"]);
 }
 
+/// 施工 LV-70：一次只写一条，付费的在写的时候点名的等着、不请（原来各写各的，付费的没好时点名的先开）。
 #[test]
-fn a_paid_head_that_is_not_ready_does_not_hold_back_the_texts() {
+fn a_paid_text_being_written_holds_back_the_texts() {
     let mut stage = Stage::new(4).player().backend(200, 1_000, 1);
     stage.at(0, paid("m1", &["阿青"]));
     stage.post(100, written("t1", Kind::Named));
     stage.until(5_000);
-    assert_eq!(lines(&stage), ["t1"]);
+    assert!(stage.starts().is_empty());
+    assert_eq!(
+        stage.find(|action| matches!(action, Action::Invite { .. })),
+        [(
+            0,
+            Action::Invite {
+                ids: vec!["m1".to_string()]
+            }
+        )]
+    );
     stage.at(5_000, ready("m1"));
     stage.until(60_000);
-    assert_eq!(lines(&stage)[..2], ["t1", "m1"]);
+    let texts: Vec<String> = stage
+        .starts()
+        .into_iter()
+        .filter(|(_, start)| start.reason != Reason::Thanks)
+        .flat_map(|(_, start)| start.lines)
+        .collect();
+    assert_eq!(texts, ["m1", "t1"]);
 }
 
 #[test]
@@ -137,7 +153,7 @@ fn unknown_and_repeated_ids_are_only_noted() {
     stage.at(10, written("a", Kind::Plain));
     stage.at(20, written("a", Kind::Named));
     assert!(noted_odd(&stage, Odd::SameUnit));
-    assert_eq!(stage.floor.held().texts, 1);
+    assert_eq!(stage.floor.held().waiting, 1, "施工 LV-70：没请以前等着");
     // 已经开了轮的单位不在队里：撤它只记一笔，那一轮照跑。
     let mut stage = Stage::new(6).player();
     stage.post(0, written("a", Kind::Named));
@@ -152,12 +168,16 @@ fn unknown_and_repeated_ids_are_only_noted() {
 
 #[test]
 fn a_follow_up_goes_to_the_back_of_its_line() {
+    // 施工 LV-70：a 说完了才请 b（原来 b 一到就排在队里），所以后续在请了 b 以后来。
     let mut stage = Stage::new(7).player().backend(200, 1_000, 1);
-    stage.at(0, written("a", Kind::Named));
-    stage.post(100, written("b", Kind::Named));
-    stage.at(200, follow("a+1", Kind::Named));
-    stage.at(200, ready("a+1"));
-    stage.at(300, ready("a"));
+    stage.post(0, written("a", Kind::Named));
+    stage.at(100, written("b", Kind::Named));
+    stage.until(1_200);
+    stage.at(1_300, follow("a+1", Kind::Named));
+    stage.at(1_300, ready("a+1"));
+    stage.until(5_000);
+    assert_eq!(lines(&stage), ["a"], "请了的 b 先说，后续等它");
+    stage.at(5_000, ready("b"));
     stage.until(60_000);
     assert_eq!(lines(&stage), ["a", "b", "a+1"]);
 }
@@ -188,6 +208,8 @@ fn a_paid_follow_up_is_not_checked_for_thanks_and_does_not_count_as_text() {
         let mut stage = Stage::new(8);
         stage.at(0, Event::Mode(crate::Mode::Active));
         stage.at(10_000, event);
+        // 宿主没写出来，撤掉（施工 LV-70：请了还没说的时候安静了很久不开）。
+        stage.at(10_000, withdraw("x"));
         stage.until(100_000);
         starts(&stage)
             .iter()

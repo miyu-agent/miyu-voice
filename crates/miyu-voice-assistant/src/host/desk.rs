@@ -78,6 +78,21 @@ pub enum Work {
     },
     /// 场控开了一轮。
     Start(Start),
+    /// 场控请写这几条文字的回答（施工 LV-70）。
+    Invite {
+        /// 行号。
+        ids: Vec<String>,
+    },
+    /// 场控收回请了的一个单位（施工 LV-70）。
+    Recall {
+        /// 单位的编号。
+        id: String,
+    },
+    /// 场控说这几条文字不回了（施工 LV-70）。
+    Late {
+        /// 行号。
+        ids: Vec<String>,
+    },
     /// 并进几行。
     Merge {
         /// 哪一轮。
@@ -279,6 +294,18 @@ impl Desk {
             Work::Record { id, line } => self.record(id, &line),
             Work::Start(start) => self.start(start),
             Work::Merge { round, lines } => self.merge(round, &lines),
+            Work::Invite { ids } => {
+                self.journal.note("invite", json!({"ids": ids}));
+                self.feed(In::Invite { ids });
+            }
+            Work::Recall { id } => {
+                self.journal.note("recall", json!({"id": id}));
+                self.feed(In::Recall { id });
+            }
+            Work::Late { ids } => {
+                self.journal.note("late", json!({"ids": ids}));
+                self.feed(In::Late { ids });
+            }
             Work::Interrupt { round, heard } => self.interrupt(round, heard),
             Work::Cancel { round } => {
                 self.cancelled.insert(round);

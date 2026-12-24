@@ -3,11 +3,12 @@
 use crate::floor::stage::{Stage, judged, paid, sentence, to_ai, written};
 use crate::{Action, Event, FloorConfig, Kind, Reached, Reason, To, What};
 
-/// 普通文字 t1 一轮：三句各 2 秒，后端说完了。`plain_after` 是 0（离 AI 说完不用等，只看这一步的规则）。交回舞台和第一句
-/// 开播的时间。
+/// 普通文字 t1 一轮：三句各 2 秒，后端说完了。`plain_after`、`give_way`（施工 LV-70）是 0（离 AI 说完不用等、不用先让主播，只看
+/// 这一步的规则）。交回舞台和第一句开播的时间。
 fn plain_speaking(seed: u64) -> (Stage, u64) {
     let config = FloorConfig {
         plain_after: 0,
+        give_way: 0,
         ..FloorConfig::default()
     };
     let mut stage = Stage::with(config, seed).player();
@@ -101,7 +102,8 @@ fn a_judgement_that_arrives_early_lets_it_resume_after_the_usual_settle() {
     assert_eq!(ids(&stage), [1, 2, 2, 3]);
 }
 
-/// 判断到以前、人声刚停的时候不开任何别的轮：好了的付费文字也等那句话的结果。
+/// 判断到以前、人声刚停的时候不开任何别的轮，也不请宿主写：付费文字也等那句话的结果。施工 LV-70：留着的说完了才请付费的（原来
+/// 付费的先写好了，一到时候就插在留着的前面）。
 #[test]
 fn nothing_else_starts_while_waiting_for_the_judgement() {
     let (mut stage, first) = plain_speaking(3);
@@ -109,13 +111,25 @@ fn nothing_else_starts_while_waiting_for_the_judgement() {
     stage.post(onset + 900, paid("p1", &[]));
     stage.until(quiet + 2_999);
     assert_eq!(stage.starts().len(), 1, "只有 t1 那一轮");
-    stage.until(quiet + 3_000);
+    let asked = |stage: &Stage| {
+        stage
+            .find(|action| matches!(action, Action::Invite { ids } if ids == &["p1"]))
+            .iter()
+            .map(|(at, _)| *at)
+            .collect::<Vec<_>>()
+    };
+    stage.until(quiet + 30_000);
+    assert_eq!(resumes(&stage), [quiet + 3_000]);
+    let finished = stage
+        .notes()
+        .into_iter()
+        .find(|(_, note)| note.what == What::Finish(1))
+        .map(|(at, _)| at)
+        .unwrap();
+    assert_eq!(asked(&stage), [finished], "t1 说完的那一刻才请");
     let starts = stage.starts();
     assert_eq!(starts.len(), 2);
-    assert_eq!(
-        (starts[1].0, starts[1].1.reason),
-        (quiet + 3_000, Reason::Paid)
-    );
+    assert_eq!((starts[1].0, starts[1].1.reason), (finished, Reason::Paid));
 }
 
 /// 打断它的那句话是对 AI 说的：先为它开一轮回他，回完再接着说留着的。
