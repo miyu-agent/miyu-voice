@@ -97,7 +97,8 @@ impl Desk {
             Tell::Foreign { seq, owner } => {
                 let id = OUTSIDE + seq;
                 let kind = if owner { Kind::Typed } else { Kind::Report };
-                self.lines.insert(id, Booked::outside(seq, kind));
+                self.lines
+                    .insert(id, Booked::outside(seq, kind, (self.clock)()));
                 Thought::Foreign { round, id, owner }
             }
             Tell::Text(text) => Thought::Text { round, text },

@@ -44,7 +44,8 @@ def current_lines(messages):
     if "<turn-note>New since" in last:
         block = last.rsplit("<turn-note>New since", 1)[1].split("</turn-note>", 1)[0]
         listed = block.split(". ", 1)[0]
-        ids = [one.strip() for group in re.findall(r"\(msg=([^)]*)\)", listed) for one in group.split(",")]
+        # 弹幕的编号后面可能跟着来了多久：`msg=101 sent 76 s ago`。
+        ids = [one.split()[0] for group in re.findall(r"\(msg=([^)]*)\)", listed) for one in group.split(",") if one.strip()]
         rows = [row for u in users for row in u.splitlines() if any(f"[msg={i}]" in row for i in ids)]
         if rows:
             return "\n".join(rows)

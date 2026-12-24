@@ -261,7 +261,7 @@ fn an_outside_round_stopped_by_mistake_fails_and_its_trigger_is_answered_next_ti
     let respond = params(&core, "session.respond").pop().unwrap();
     let note = respond["facts"][0]["text"].as_str().unwrap();
     assert!(
-        note.contains("1 chat message (msg=m40) and 1 report from a subagent"),
+        note.contains("1 chat message (msg=m40 sent 0 s ago) and 1 report from a subagent"),
         "{note}"
     );
 }
@@ -362,4 +362,37 @@ fn the_brain_side_answers_at_once_and_hands_everything_over() {
     );
     *shared.owners.lock().unwrap() = vec!["阿青".to_string()];
     assert_eq!(brain.owners(), Some(vec!["阿青".to_string()]));
+}
+
+/// 作废以后再交给它的，写的是从来的那一刻到现在多久。
+#[test]
+fn a_chat_message_given_again_has_waited_longer() {
+    let (core, client, _) = rig();
+    let (mut desk, _, _) = desk(&client);
+    let now = Arc::new(AtomicU64::new(1_000));
+    let clock = Arc::clone(&now);
+    desk.clock = Box::new(move || clock.load(Ordering::SeqCst));
+    core.answer("session.respond", |_| Ok(json!({"events": [100]})));
+    desk.handle(Work::Open);
+    text(&mut desk, 40, Kind::Chat, false);
+    now.store(5_900, Ordering::SeqCst);
+    text(&mut desk, 41, Kind::Chat, false);
+    begin(&mut desk, 1, &[40, 41]);
+    push(&mut desk, "s1", started(100, &[40, 41]));
+    desk.handle(Work::Interrupt { round: 1 });
+    push(&mut desk, "s1", ended(100, "interrupted"));
+    now.store(77_900, Ordering::SeqCst);
+    text(&mut desk, 42, Kind::Chat, false);
+    begin(&mut desk, 2, &[40, 41, 42]);
+    let tails: Vec<Value> = params(&core, "session.respond")
+        .iter()
+        .map(|params| params["tail"].clone())
+        .collect();
+    for (tail, ages) in tails.iter().zip([
+        "(msg=m40 sent 4 s ago, m41 sent 0 s ago)",
+        "(msg=m40 sent 76 s ago, m41 sent 72 s ago, m42 sent 0 s ago)",
+    ]) {
+        assert!(tail.as_str().unwrap().contains(ages), "{tail}");
+    }
+    assert_eq!(tails.len(), 2);
 }

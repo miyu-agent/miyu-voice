@@ -9,6 +9,8 @@ const TAIL_MAX: usize = 2 * 1024;
 
 const SINCE: &str = "New since your last turn: {items}.";
 const STAY: &str = "Calling stay_silent keeps you silent this turn.";
+/// 有弹幕、又不止一条的时候：开口以后这几条都算回过了（`voice-turn` 规则 3），漏掉的不会再交给它，这件事只有这里写着。
+const ONCE: &str = "None of these chat messages has an answer from you yet. Once a reply of yours is spoken, the ones it leaves out are not handed to you again.";
 const NAMED: &str = "Your name was called in {msgs}.";
 const PRESSED: &str = "The talk key was pressed before {msgs}.";
 
@@ -52,6 +54,8 @@ pub struct Item {
     pub named: bool,
     /// 按了「对它说」以后的第一句。
     pub pressed: bool,
+    /// 来了多久（秒）。
+    pub waited: u64,
 }
 
 /// 放不下的时候省掉多少。
@@ -89,13 +93,18 @@ fn write(items: &[Item], names: &[String], silent: bool, brief: Brief) -> String
             let of: Vec<&Item> = items.iter().filter(|item| item.kind == *kind).collect();
             let what = if of.len() == 1 { one } else { many };
             let short = brief == Brief::All || (brief == Brief::Chat && *kind == Kind::Chat);
-            (!of.is_empty()).then(|| format!("{} {what}{}", of.len(), which(&of, short)))
+            // 不止一条的时候，弹幕各写来了多久。
+            let ages = *kind == Kind::Chat && items.len() > 1;
+            (!of.is_empty()).then(|| format!("{} {what}{}", of.len(), which(&of, short, ages)))
         })
         .collect();
     let mut text = vec![SINCE.replace("{items}", &list(&parts))];
     // 有付费的一定要回，不提可以不说。
     if silent && items.iter().all(|item| item.kind != Kind::Paid) {
         text.push(STAY.to_string());
+    }
+    if items.len() > 1 && items.iter().any(|item| item.kind == Kind::Chat) {
+        text.push(ONCE.to_string());
     }
     for (sentence, its) in [
         (NAMED, (|item| item.named) as fn(&Item) -> bool),
@@ -116,8 +125,8 @@ fn write(items: &[Item], names: &[String], silent: bool, brief: Brief) -> String
 }
 
 /// 条数后面写的是哪几条；都没有编号的不写。
-fn which(of: &[&Item], short: bool) -> String {
-    match msgs(&of[..if short { 1 } else { of.len() }]) {
+fn which(of: &[&Item], short: bool, ages: bool) -> String {
+    match listed(&of[..if short { 1 } else { of.len() }], ages && !short) {
         Some(first) if short && of.len() > 1 => format!(" from {first} on"),
         Some(msgs) => format!(" ({msgs})"),
         None => String::new(),
@@ -126,8 +135,22 @@ fn which(of: &[&Item], short: bool) -> String {
 
 /// `msg=a-12, a-13`；都没有编号的没有。
 fn msgs(of: &[&Item]) -> Option<String> {
-    let msgs = of.iter().map(|item| plain(&item.msg));
-    let msgs: Vec<String> = msgs.filter(|msg| !msg.is_empty()).collect();
+    listed(of, false)
+}
+
+/// 同上；`ages` 是每条后面写来了多久：`msg=101 sent 76 s ago, 102 sent 3 s ago`。
+fn listed(of: &[&Item], ages: bool) -> Option<String> {
+    let of = of.iter().filter(|item| !item.msg.is_empty());
+    let msgs: Vec<String> = of
+        .map(|item| {
+            let msg = plain(&item.msg);
+            if ages {
+                format!("{msg} sent {} s ago", item.waited)
+            } else {
+                msg
+            }
+        })
+        .collect();
     (!msgs.is_empty()).then(|| format!("msg={}", msgs.join(", ")))
 }
 

@@ -28,22 +28,26 @@ pub struct Text {
 pub(super) struct Booked {
     pub(super) seq: u64,
     item: Item,
+    /// 什么时候来的（`Desk` 的钟）。
+    came: u64,
     /// 主人说的：声音认出来的主人、把握「确定」，或者主人自己打的字（施工 LV-79：回的全是它的轮，要画面时才担保）。
     pub(super) owner: bool,
 }
 
 impl Booked {
     /// 开了外面那一轮的一条。
-    pub(super) fn outside(seq: u64, kind: Kind) -> Booked {
+    pub(super) fn outside(seq: u64, kind: Kind, came: u64) -> Booked {
         let item = Item {
             kind,
             msg: String::new(),
             named: false,
             pressed: false,
+            waited: 0,
         };
         Booked {
             seq,
             item,
+            came,
             owner: kind == Kind::Typed,
         }
     }
@@ -111,8 +115,9 @@ impl Desk {
             msg,
             named: line.named,
             pressed: line.pressed,
+            waited: 0,
         };
-        self.lines.insert(id, Booked { seq, item, owner });
+        self.book(id, seq, item, owner);
     }
 
     /// 文字参与者来了一条；换了会话以后才轮到的不要。
@@ -124,14 +129,30 @@ impl Desk {
             owner,
         } = text;
         if lock(&self.shared.session).as_deref() == Some(session.as_str()) {
-            self.lines.insert(seq, Booked { seq, item, owner });
+            self.book(seq, seq, item, owner);
         }
+    }
+
+    fn book(&mut self, id: u64, seq: u64, item: Item, owner: bool) {
+        let came = (self.clock)();
+        let line = Booked {
+            seq,
+            item,
+            came,
+            owner,
+        };
+        self.lines.insert(id, line);
     }
 
     /// 引擎开了一轮：`items` 一起交给它，`names` 是要补的名字。没记进会话的几条不算；一条都没有的开不了。
     pub(super) fn begin(&mut self, round: u64, items: &[u64], names: &[String]) {
         let lines: Vec<&Booked> = items.iter().filter_map(|id| self.lines.get(id)).collect();
-        let items: Vec<Item> = lines.iter().map(|line| line.item.clone()).collect();
+        let now = (self.clock)();
+        let items = lines.iter().map(|line| Item {
+            waited: now.saturating_sub(line.came) / 1000,
+            ..line.item.clone()
+        });
+        let items: Vec<Item> = items.collect();
         // 唤醒词对话里没有 `stay_silent`，也不写「当前情况」。
         let talk = self.shared.talk();
         let Some(note) = since(&items, if talk { &[] } else { names }, !talk) else {

@@ -63,6 +63,7 @@ fn text(desk: &mut Desk, seq: u64, kind: Kind, owner: bool) {
         msg: format!("m{seq}"),
         named: false,
         pressed: false,
+        waited: 0,
     };
     desk.handle(Work::Text(Text {
         session,
