@@ -288,7 +288,7 @@ impl Service {
         handle.write(match kind {
             Kind::Paid => Written::Paid { id, names },
             Kind::Typed => Written::Owner { id, text },
-            _ => Written::Chat { id },
+            _ => Written::Chat { id, text },
         });
         self.journal.note(
             "write",

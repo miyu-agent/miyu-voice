@@ -228,6 +228,7 @@ fn the_engine_log_feeds_the_notifier() {
         id: 1,
         owner: true,
         named: false,
+        same: false,
         stop,
     };
     let mut turn = |event| {

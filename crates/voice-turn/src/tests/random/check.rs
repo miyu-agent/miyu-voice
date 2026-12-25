@@ -136,6 +136,7 @@ impl Checks {
                 owner,
                 named,
                 stop,
+                ..
             } => {
                 self.voice(*voice, |one| one.known = true);
                 self.outcomes.insert(*id, None);
@@ -227,11 +228,15 @@ impl Checks {
         let (words, called, sounding) = match event {
             Event::Heard { stop: true, .. } => return,
             Event::Heard {
-                voice, id, named, ..
+                voice,
+                id,
+                named,
+                same,
+                ..
             } => {
                 let own = self.voices.get(voice);
                 let own = own.is_some_and(|one| one.ended.is_none());
-                (Some(*id), *named, own || sounding(*voice))
+                (Some(*id), *named || *same, own || sounding(*voice))
             }
             Event::Voice { .. } | Event::Hush { .. } | Event::Unheard { .. } | Event::Tick => {
                 (None, false, false)
@@ -336,7 +341,7 @@ impl Checks {
         let one = &self.rounds[&round];
         assert!(
             !one.is.contains(&Is::Void),
-            "第 {round} 轮听到叫它的、等了太久的，不该再念"
+            "第 {round} 轮听到叫它的、说同一件事的、等了太久的，不该再念"
         );
         let later = one.later.clone();
         if !later.is_empty() {

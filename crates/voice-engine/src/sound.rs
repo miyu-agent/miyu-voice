@@ -5,6 +5,7 @@
 //! 不到的，必须整个连续地出现在说的那句话里。
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use pinyin::ToPinyin;
 
@@ -19,6 +20,15 @@ const NAME_MAX: usize = 64;
 
 /// 一个音节：汉字的拼音（静态的字符串），或者一段字母、数字。
 type Syllable = Cow<'static, str>;
+
+/// 哪儿都有的字：两句话都有它们，不等于说的是同一件事。长的在前，去掉「什么」以前先去掉「为什么」。
+const COMMON: &str = "可不可以 什么时候 为什么 是不是 有没有 能不能 会不会 要不要 好不好 怎么样 差不多 \
+    主播 这个 那个 哪个 这些 那些 这里 那里 哪里 这样 那样 这么 那么 什么 怎么 \
+    多少 可以 没有 不是 不会 不能 不要 就是 还是 但是 所以 因为 如果 然后 现在 \
+    今天 刚才 时候 已经 一下 一点 一个 一直 有点 我们 你们 他们 它们 大家 自己 \
+    觉得 感觉 知道 问题 好看 东西 直接 应该 其实 真的 而且 还有 的话 不过 比较 \
+    特别 的 了 吗 呢 吧 啊 呀 嘛 哦 哈 是 在 我 你 他 她 它 就 都 也 还 \
+    又 很 太 不 没 有 这 那 个";
 
 /// 一段字母、数字最多留多少个字：再长的后面截掉，免得一个单元无限长。
 const RUN_MAX: usize = 64;
@@ -121,6 +131,25 @@ pub fn sounds(text: &str) -> String {
         }
         out.push_str(&one);
         out.push(' ');
+    }
+    out
+}
+
+/// `text` 说的是哪几件事：去掉哪儿都有的字以后，每两个连着的字的读音，和每一段字母、数字。两边有一个一样的就当说的是同一件
+/// 事（`voice-turn` 的规则 2）。认错了只是多想一次，所以宁可多认。
+pub(crate) fn topics(text: &str) -> BTreeSet<String> {
+    let mut text: String = text.chars().take(SPOKEN_MAX).collect();
+    for word in COMMON.split(' ') {
+        text = text.replace(word, " ");
+    }
+    let mut out = BTreeSet::new();
+    // 照标点、去掉的字断开：隔着它们的两个字不算连着。
+    for part in text.split(|ch: char| !ch.is_alphanumeric()) {
+        let units = syllables(part, SPOKEN_MAX);
+        out.extend(units.windows(2).map(|pair| pair.join(" ")));
+        // 拼音是现成的字符串，自己攒的是字母、数字。
+        let words = units.into_iter().filter(|one| matches!(one, Cow::Owned(_)));
+        out.extend(words.map(Cow::into_owned));
     }
     out
 }

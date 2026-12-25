@@ -15,7 +15,7 @@ mod speak;
 #[cfg(test)]
 mod tests;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use voice_turn::{Action, Event, State, Step, Turn};
@@ -73,11 +73,15 @@ pub struct HeartHeld {
     pub given: usize,
     /// 其中还留着声音的。
     pub clips: usize,
+    /// 还没有结局的弹幕。
+    pub chats: usize,
 }
 
 /// 手上的一轮，和它怎么了：字幕用。
 struct Hand {
     round: u64,
+    /// 开它的时候一起交的几条。
+    items: Vec<u64>,
     state: RoundState,
 }
 
@@ -109,6 +113,8 @@ pub struct Heart {
     pieces: VecDeque<listen::Waiting>,
     /// 还没有结局的付费的：编号，和它的名字，读音在前。
     owed: Vec<(u64, Vec<(String, String)>)>,
+    /// 还没有结局的弹幕：编号，和它说的事（`sound::topics`）。
+    chats: Vec<(u64, BTreeSet<String>)>,
     // 说这一头。
     /// 手上那一轮的流水线；后面可能还有外面开的一轮，等前面写好的合成完。
     speeches: Vec<speak::Speech>,
@@ -159,6 +165,7 @@ impl Heart {
             next_piece: 0,
             pieces: VecDeque::new(),
             owed: Vec::new(),
+            chats: Vec::new(),
             speeches: Vec::new(),
             next_sentence: 0,
             given: VecDeque::new(),
@@ -232,6 +239,7 @@ impl Heart {
             split: self.speeches.iter().map(speak::Speech::split).sum(),
             given: self.given.len(),
             clips: self.given.iter().filter(|one| one.clip.is_some()).count(),
+            chats: self.chats.len(),
         }
     }
 
@@ -270,7 +278,7 @@ impl Heart {
             self.act(action);
         }
         if let Some(round) = taken {
-            self.take_up(round);
+            self.take_up(round, &[]);
         }
     }
 
@@ -298,6 +306,7 @@ impl Heart {
             Action::Cut { round, line } => self.cut(round, line),
             Action::Settle { id, outcome } => {
                 self.owed.retain(|(of, _)| *of != id);
+                self.chats.retain(|(of, _)| *of != id);
                 self.brain.settle(id, outcome);
             }
         }
@@ -307,7 +316,7 @@ impl Heart {
 
     /// 开一轮：上一轮没念的先告诉头脑。
     fn open(&mut self, round: u64, items: &[u64], owner: bool, sounds: &[String]) {
-        self.take_up(round);
+        self.take_up(round, items);
         self.tell();
         self.given.clear();
         self.speeches
@@ -325,19 +334,24 @@ impl Heart {
         }
     }
 
-    /// 手上换成了 `round`。
-    fn take_up(&mut self, round: u64) {
+    /// 手上换成了 `round`，要回的是 `items`。
+    fn take_up(&mut self, round: u64, items: &[u64]) {
         self.put_down();
         let state = RoundState::Started;
         self.log.record(&Entry::Round { round, state });
         let state = RoundState::Ended;
-        self.hand = Some(Hand { round, state });
+        let items = items.to_vec();
+        self.hand = Some(Hand {
+            round,
+            items,
+            state,
+        });
     }
 
     /// 手上的放下了：都念完了，或者作废了。
     fn put_down(&mut self) {
         self.drop_unread();
-        if let Some(Hand { round, state }) = self.hand.take() {
+        if let Some(Hand { round, state, .. }) = self.hand.take() {
             self.abandon(round);
             self.log.record(&Entry::Round { round, state });
         }

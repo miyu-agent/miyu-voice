@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use super::{RUN_MAX, closeness, named, sounds, syllables};
+use super::{COMMON, RUN_MAX, closeness, named, sounds, syllables, topics};
 
 fn units(text: &str) -> Vec<String> {
     syllables(text, 512)
@@ -107,4 +107,26 @@ fn a_name_is_found_by_its_sound_in_what_was_read() {
     assert!(!read("谢谢 abc12", "abc"));
     assert_eq!(sounds("！？🎮"), "");
     assert_eq!(sounds("小满 GTA5"), " xiao man gta5 ");
+}
+
+#[test]
+fn two_lines_about_the_same_thing_share_a_topic() {
+    let same = |one: &str, other: &str| !topics(one).is_disjoint(&topics(other));
+    assert!(same("那个动画能关掉吗", "动画是可以关的，里面有个总开关"));
+    assert!(same("字体是不是太小了", "字体小事吧，我觉得还行"));
+    // 认成别的字的，读音一样就算；英文词、数字一个就够。
+    assert!(same("截图那个工具叫什么", "节图是我自己写的"));
+    assert!(same("GTA5好玩吗", "我觉得 gta5 还行"));
+    // 只有哪儿都有的字一样。
+    assert!(!same("主播这个是什么", "这个主播也不知道是什么"));
+    assert!(!same("为什么不用现成的", "为什么会这样"));
+    // 一个字一样的、隔着标点的、隔着去掉的字的，都不算。
+    assert!(!same("键盘是什么轴的", "反正不是青轴"));
+    assert!(!same("好，图多", "好图"));
+    assert!(!same("字的体", "字体"));
+    assert!(!same("", "") && !same("！？🎮", "！？🎮"));
+    let lengths: Vec<usize> = COMMON.split(' ').map(str::len).collect();
+    assert!(lengths.is_sorted_by(|one, next| one >= next && *next > 0));
+    // 再长的话也只看前面这么多。
+    assert!(topics(&"动画".repeat(10_000)).len() <= 2);
 }

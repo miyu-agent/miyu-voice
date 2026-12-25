@@ -205,16 +205,25 @@ impl Heart {
         self.log.record(&Entry::Judged {
             line,
             speaker: waiting.speaker,
-            text,
+            text: text.clone(),
             named,
             pressed,
         });
         // 按了「对它说」以后的第一句，和叫了名字一样是对它说的。
-        self.words(line, owner, named || pressed, stop);
+        self.words(line, &text, owner, named || pressed, stop);
+    }
+
+    /// 说的和手上这一轮要回的某条弹幕是不是同一件事（规则 2）。
+    fn is_same(&self, text: &str) -> bool {
+        let said = sound::topics(text);
+        let of = self.hand.iter().flat_map(|hand| &hand.items);
+        let mut its = of.filter_map(|item| self.chats.iter().find(|(id, _)| id == item));
+        its.any(|(_, topics)| !topics.is_disjoint(&said))
     }
 
     /// 人说了一句话。不带人声的编号：一段人声里可能切出几句，都认完了另报。
-    fn words(&mut self, id: u64, owner: bool, named: bool, stop: bool) {
+    fn words(&mut self, id: u64, text: &str, owner: bool, named: bool, stop: bool) {
+        let same = self.is_same(text);
         if stop {
             // 口头让它停（施工 LV-47 乙）：照「让它停」，不为它开一轮。
             self.log.record(&Entry::HushHeard { line: id });
@@ -229,6 +238,7 @@ impl Heart {
             id,
             owner,
             named,
+            same,
             stop,
         });
     }
@@ -236,7 +246,10 @@ impl Heart {
     /// 文字参与者来了一条（施工 LV-9）。
     pub(super) fn written(&mut self, written: Written) {
         match written {
-            Written::Chat { id } => self.feed(Event::Text { id }),
+            Written::Chat { id, text } => {
+                self.chats.push((id, sound::topics(&text)));
+                self.feed(Event::Text { id });
+            }
             Written::Paid { id, names } => {
                 let sounds = |name: String| (sound::sounds(&name), name);
                 let mut names: Vec<(String, String)> = names.into_iter().map(sounds).collect();
@@ -249,7 +262,7 @@ impl Heart {
             Written::Owner { id, text } => {
                 let named = sound::named(&text, &self.config.names);
                 let stop = self.is_busy() && hush::is_hush(&text);
-                self.words(id, true, named, stop);
+                self.words(id, &text, true, named, stop);
             }
         }
     }

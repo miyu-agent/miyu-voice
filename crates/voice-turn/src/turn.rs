@@ -101,6 +101,7 @@ impl Turn {
                 id,
                 owner,
                 named,
+                same,
                 stop,
             } => {
                 self.voice(voice, |one| one.known = true);
@@ -116,7 +117,7 @@ impl Turn {
                         quiet: if calls { Quiet::Calls } else { Quiet::Along },
                         ..Item::default()
                     };
-                    self.words(now, item, named);
+                    self.words(now, item, named || same);
                 }
             }
             // 规则 4：不管在做什么，只记下。
@@ -261,10 +262,9 @@ impl Turn {
 
     // ---- 规则 2、3、5：有人说话 ----
 
-    /// 认出了一句话；`named` 是叫了它。
-    fn words(&mut self, now: u64, item: Item, named: bool) {
-        let late = |round: &Round| round.is_late(&self.voices);
-        if self.state() == State::Think && (named || self.round.as_ref().is_some_and(late)) {
+    /// 认出了一句话；`moot` 是叫了它，或者说的是要回的那件事。
+    fn words(&mut self, now: u64, item: Item, moot: bool) {
+        if (self.round.as_ref()).is_some_and(|round| round.is_moot(moot, &self.voices)) {
             self.void();
         }
         self.spoken_to(now);

@@ -302,6 +302,7 @@ impl World {
             id: self.records(),
             owner: self.random.chance(70),
             named: self.random.chance(20),
+            same: self.random.chance(10),
             stop: self.random.chance(2),
         };
         self.engine(event);

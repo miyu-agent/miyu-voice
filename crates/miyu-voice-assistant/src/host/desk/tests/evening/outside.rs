@@ -113,7 +113,10 @@ impl World {
                 id,
                 text: "我打的字".to_string(),
             },
-            _ => Written::Chat { id },
+            _ => Written::Chat {
+                id,
+                text: "一条弹幕".to_string(),
+            },
         }));
     }
 
@@ -219,7 +222,8 @@ impl World {
         assert!(!self.desk.rounds.busy(), "{:?}", self.desk.rounds);
         assert!(self.desk.lines.is_empty(), "{:?}", self.desk.lines);
         let held = self.heart.held();
-        assert_eq!((held.speech, held.given, held.clips), (0, 0, 0));
+        let left = (held.speech, held.given, held.clips, held.chats);
+        assert_eq!(left, (0, 0, 0, 0));
         let sims = self.sims.lock().unwrap();
         let (wrong, returned) = (sims.wrong, sims.returned);
         drop(sims);

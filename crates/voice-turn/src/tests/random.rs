@@ -315,6 +315,7 @@ impl Host {
                 id,
                 owner: self.random.chance(60),
                 named: self.random.chance(20),
+                same: self.random.chance(10),
                 stop: self.random.chance(3),
             },
         };

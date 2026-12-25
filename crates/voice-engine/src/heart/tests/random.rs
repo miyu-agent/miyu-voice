@@ -264,7 +264,8 @@ fn run(seed: u64) -> (usize, BTreeMap<&'static str, u64>) {
     }
     assert!(rounds.is_empty(), "没有开过的轮：{rounds:?}");
     let held = stage.heart.held();
-    assert_eq!((held.speech, held.given, held.clips), (0, 0, 0));
+    let left = (held.speech, held.given, held.clips, held.chats);
+    assert_eq!(left, (0, 0, 0, 0));
     (steps, ledger.counts)
 }
 

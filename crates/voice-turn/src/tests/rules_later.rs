@@ -44,6 +44,7 @@ fn rule_6_words_that_mean_stop_are_dropped_themselves() {
         id: 2,
         owner: true,
         named: true,
+        same: false,
         stop: true,
     });
     assert_eq!(out, [dropped(2), interrupt(1), dropped(1)]);
@@ -92,6 +93,7 @@ fn rule_6_only_the_owner_calling_its_name_is_answered_in_the_quiet() {
             id,
             owner,
             named: true,
+            same: false,
             stop: false,
         })
     };

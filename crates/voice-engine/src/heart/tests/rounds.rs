@@ -71,6 +71,34 @@ fn the_first_words_after_the_key_void_the_thinking() {
     }
 }
 
+/// 想着回弹幕的时候主播自己回了它：作废，两样一起重新想。说的是别的、对得上的是还没交给它的那一条，都不作废。
+#[test]
+fn the_streamer_answering_the_chat_voids_the_thinking() {
+    let said = "动化是可以关的，设置里有开关";
+    for (chat, later, voids) in [
+        ("那个动画能关掉吗", "壁纸哪里找的", true),
+        ("壁纸哪里找的", "那个动画能关掉吗", false),
+    ] {
+        let mut stage = Stage::new();
+        let first = stage.chat_saying(0, chat);
+        let second = stage.chat_saying(100, later);
+        let spoken = stage.say(500, said);
+        assert_eq!(stage.calls().contains(&Call::Interrupt(1)), voids);
+        let mut want = vec![(1, vec![first])];
+        if voids {
+            want.push((2, vec![first, second, spoken]));
+        }
+        assert_eq!(stage.opened(), want);
+    }
+    // 主人打字回的也算。
+    let mut stage = Stage::new();
+    let chat = stage.chat_saying(0, "GTA5 好玩吗");
+    let id = stage.book.id();
+    let text = "gta5 还行".to_string();
+    stage.at(100, Msg::Written(Written::Owner { id, text }));
+    assert_eq!(stage.opened(), [(1, vec![chat]), (2, vec![chat, id])]);
+}
+
 /// 头脑收不下的：开轮当出错，过 2 秒再开；并进去的当没并成。都不会等。
 #[test]
 fn a_brain_that_takes_nothing_does_not_leave_it_waiting() {

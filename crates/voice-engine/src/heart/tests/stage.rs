@@ -332,8 +332,13 @@ impl Stage {
 
     /// 来一条弹幕，交回它的编号。
     pub(crate) fn chat(&mut self, at: u64) -> u64 {
+        self.chat_saying(at, "")
+    }
+
+    pub(crate) fn chat_saying(&mut self, at: u64, text: &str) -> u64 {
         let id = self.book.id();
-        self.at(at, Msg::Written(Written::Chat { id }));
+        let text = text.to_string();
+        self.at(at, Msg::Written(Written::Chat { id, text }));
         id
     }
 

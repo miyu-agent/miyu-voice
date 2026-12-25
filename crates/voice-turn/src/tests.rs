@@ -108,6 +108,7 @@ fn heard(voice: u64, id: u64) -> Event {
         id,
         owner: true,
         named: false,
+        same: false,
         stop: false,
     }
 }

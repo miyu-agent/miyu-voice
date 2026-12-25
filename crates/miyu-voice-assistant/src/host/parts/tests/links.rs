@@ -62,7 +62,13 @@ fn answer(reply: &str) -> (Vec<String>, usize, Vec<Entry>) {
         Box::new(speakable),
     );
     let mut jobs = Vec::new();
-    jobs.extend(heart.step(0, Msg::Written(Written::Chat { id: 1 })));
+    jobs.extend(heart.step(
+        0,
+        Msg::Written(Written::Chat {
+            id: 1,
+            text: String::new(),
+        }),
+    ));
     let round = *rounds.lock().unwrap().first().expect("a round started");
     for thought in [
         Thought::Text {

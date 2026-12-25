@@ -133,6 +133,16 @@ def restart(run):
     ok("the note counts all three", "1 spoken line (msg=" in tail and "2 chat messages (msg=" in tail, tail)
 
 
+def covered(run):
+    expect_said(run, "听见主播回了再说的。")
+    finished(run)
+    first = chats(run, "第一条")[0]
+    rounds = [(round_, items) for _, round_, items in run.items if first in items]
+    ok("the round about it is interrupted, once", len(rounds) == 2 and [row["round"] for row in run.interrupts] == [rounds[0][0]], rounds)
+    ok("the next one takes the text and what the streamer said", rounds and rounds[0][1] == [first] and len(rounds[-1][1]) == 2, rounds)
+    ok("the text is answered once", [got[0][1] for seq, got in run.settled.items() if seq == first] == ["Answered"], run.settled)
+
+
 def waits(run):
     expect_said(run, "想好了就念。", "再回后来的。")
     finished(run)

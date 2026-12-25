@@ -72,6 +72,9 @@ scene("restart", "它在想怎么回弹幕的时候主播按了「对它说」�
 scene("waits", "它在想怎么回弹幕的时候主播说了一句，没有叫它：不作废，写好了念；那句话和后来的一条留给下一轮", 50,
       [{"match": HOST2_SAYS, "tool": "stay_silent"}, reply("第一条", "想好了就念。", delay=6), reply("第二条", "再回后来的。")],
       mic=["silence:6", "HOST2", "silence:15", "HOST"], live=[chat(19, "第一条"), chat(25, "第二条", "观众乙")])
+scene("covered", "它在想怎么回弹幕的时候主播自己回了那条，没有叫它：作废，那条和主播的话一起重新想", 45,
+      [{"match": HOST2_SAYS, "tool": "stay_silent"}, reply("第一条", "头一次写的不该念。", delay=9), reply("第一条", "听见主播回了再说的。")],
+      mic=["silence:6", "HOST2", "silence:15", "HOST"], live=[chat(19, "第一条：在哪里体验")])
 scene("silent", "一条它选择不说，下一条照常回", 25, [{"match": "第一条", "tool": "stay_silent"}, reply("第二条", "回第二条。")],
       live=[chat(4, "第一条"), chat(10, "第二条", "观众乙")])
 

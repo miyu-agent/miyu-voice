@@ -114,9 +114,11 @@ impl Round {
         self.items.iter().any(|item| !item.spoken)
     }
 
-    /// 规则 2：第一句写好了，又认出了一句话，还有人在出声：再等，念出来就是很久以前的话了。
-    pub(crate) fn is_late(&self, voices: &[Voice]) -> bool {
-        !self.lines.is_empty() && voices.iter().any(|voice| voice.ended.is_none())
+    /// 规则 2：还在想，认出了一句话，该作废：叫了它、说的是要回的那件事（`moot`）；第一句写好了，可还有人在出声，再等，念
+    /// 出来就是很久以前的话了。
+    pub(crate) fn is_moot(&self, moot: bool, voices: &[Voice]) -> bool {
+        let late = !self.lines.is_empty() && voices.iter().any(|voice| voice.ended.is_none());
+        self.state() == State::Think && (moot || late)
     }
 
     /// 规则 5：有人说话不打断，并进去。

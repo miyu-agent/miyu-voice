@@ -13,6 +13,7 @@ fn most(a: HeartHeld, b: HeartHeld) -> HeartHeld {
         split: a.split.max(b.split),
         given: a.given.max(b.given),
         clips: a.clips.max(b.clips),
+        chats: a.chats.max(b.chats),
     }
 }
 
@@ -94,4 +95,17 @@ fn ten_thousand_synthesized_sentences_nobody_plays_stay_bounded() {
     assert!(peak.given <= GIVEN_MAX, "{peak:?}");
     assert!(peak.clips <= GIVEN_MAX, "{peak:?}");
     assert!(lost(&stage, Lost::Sentence) > 0);
+}
+
+/// 一直有人在说话，弹幕一直来：留着比的和规则留着的一样多，有了结局就不留。
+#[test]
+fn ten_thousand_chats_nobody_answers_stay_bounded() {
+    let mut stage = Stage::new();
+    stage.schedule(300, Msg::Onset { at: 0 });
+    let mut peak = HeartHeld::default();
+    for n in 0..10_000 {
+        stage.chat_saying(1_000 + n, "那个动画能关掉吗");
+        peak = most(peak, stage.heart.held());
+    }
+    assert_eq!(peak.chats, voice_turn::ITEMS_MAX);
 }

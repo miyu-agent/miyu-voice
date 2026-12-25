@@ -136,6 +136,7 @@ fn rule_2_being_called_voids_it_once_the_words_are_known() {
             id: 2,
             owner: false,
             named: true,
+            same: false,
             stop: false,
         });
         // 已经写完了的没有可打断的。
@@ -143,6 +144,43 @@ fn rule_2_being_called_voids_it_once_the_words_are_known() {
         want.drain(..usize::from(written));
         assert_eq!(out, want);
     }
+}
+
+/// 想着回弹幕的时候，主播说的是同一件事：这一轮作废，两样一起重新想。开口以后才说的照规则 3，不另外作废。
+#[test]
+fn rule_2_words_about_the_same_thing_void_it() {
+    let same = |stage: &mut Stage, id| {
+        let voice = stage.voice;
+        stage.on(Event::Heard {
+            voice,
+            id,
+            owner: true,
+            named: false,
+            same: true,
+            stop: false,
+        })
+    };
+    let mut stage = Stage::default();
+    stage.text(1);
+    stage.wrote(1, 1, "写好了。");
+    assert_eq!(stage.turn.state(), State::Speak);
+    let mut stage = Stage::default();
+    stage.text(1);
+    stage.voice();
+    stage.wrote(1, 1, "写好了。");
+    assert_eq!(stage.hush(), []);
+    assert_eq!(same(&mut stage, 2), [interrupt(1), open(2, &[1, 2])]);
+    assert_eq!(stage.wrote(2, 1, "补一句。"), [say(2, 1)]);
+    stage.voice();
+    stage.hush();
+    let next = open_with(3, &[3], true, &[]);
+    let over = [cut(2, 1), interrupt(2), answered(1), answered(2), next];
+    assert_eq!(same(&mut stage, 3), over);
+    // 安静期里不当叫它。
+    stage.on(Event::Stop);
+    stage.voice();
+    stage.hush();
+    assert_eq!(same(&mut stage, 4), []);
 }
 
 /// 等着念的时候只有手上这一轮：再来什么、它写完了，都不开别的轮。
