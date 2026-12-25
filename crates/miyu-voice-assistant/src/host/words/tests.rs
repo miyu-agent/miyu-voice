@@ -51,6 +51,6 @@ fn unsaid_sentences_are_quoted_in_order() {
     let texts = ["第三句。".to_string(), "第四句。".to_string()];
     assert_eq!(
         unsaid(&texts),
-        "These sentences were prepared but not spoken: \u{201c}第三句。\u{201d} \u{201c}第四句。\u{201d}"
+        "These sentences were prepared but not spoken: \u{201c}第三句。\u{201d} \u{201c}第四句。\u{201d}. None of them has to be said."
     );
 }

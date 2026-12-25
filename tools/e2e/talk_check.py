@@ -9,6 +9,7 @@ from talk_scenes import HOST2_SAYS, HOST_SAYS, LONG, SCENES, SHORT3, THREE
 
 FAILED = []
 STAY = "Calling stay_silent keeps you silent this turn."
+ANSWERED = "Chat messages someone else has answered, even in part, are finished; nothing is said about them."
 # 停下的时候，声音最晚多久没有了（录音里量，毫秒）。
 STOPPED = 400
 QUIET = 30_000
@@ -153,9 +154,12 @@ def thought_over(run, unsaid, *texts):
     late = rounds[-1][0] - fed_end(run, 1)
     ok("it waits for the end of the speech, and not much longer", 0 < late < 5000, late)
     asked = "\n".join(text_of(message) for message in run.requests[-1]["messages"])
-    note = f"These sentences were prepared but not spoken: “{unsaid}”"
+    note = f"These sentences were prepared but not spoken: “{unsaid}”. None of them has to be said."
     ok("the model is told once what it prepared, not that it was heard", asked.count(note) == 1 and "heard up to" not in asked
        and "You were interrupted" not in asked, note)
+    tail = run.tails()[-1]
+    ok("it is told that answered messages are finished, then what it leaves out", 0 < tail.find(ANSWERED) < tail.find("the other ones it leaves out")
+       and "has an answer from you" not in tail, tail)
     ok("it sees the text and the spoken line", texts[0] in asked and HOST_SAYS in asked and "1 spoken line (msg=" in run.tails()[-1], run.tails()[-1])
 
 
@@ -186,6 +190,7 @@ def unrelated(run):
 
 def silent(run):
     expect_said(run, "回第二条。")
+    ok("one text alone: answered ones are finished, nothing about leaving out", all(ANSWERED in tail and "leaves out" not in tail for tail in run.tails()), run.tails())
     ok("dropped is pushed with why silent", run.dropped() == [(run.seq("第一条"), "silent")], run.dropped())
 
 

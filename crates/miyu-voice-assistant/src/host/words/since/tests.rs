@@ -48,7 +48,7 @@ fn spoken_lines_and_chat() {
     both.splice(1..1, items(Kind::Spoken, &["a-12", "a-13"]));
     assert_eq!(
         since(&both, &[], true).unwrap(),
-        "<turn-note>New since your last turn: 2 spoken lines (msg=a-12, a-13) and 3 chat messages (msg=101 sent 76 s ago, 102 sent 0 s ago, 104 sent 3 s ago). Calling stay_silent keeps you silent this turn. None of these chat messages has an answer from you yet. Once a reply of yours is spoken, the ones it leaves out are not handed to you again; chat messages someone else has already answered need nothing from you.</turn-note>"
+        "<turn-note>New since your last turn: 2 spoken lines (msg=a-12, a-13) and 3 chat messages (msg=101 sent 76 s ago, 102 sent 0 s ago, 104 sent 3 s ago). Calling stay_silent keeps you silent this turn. Chat messages someone else has answered, even in part, are finished; nothing is said about them. Once a reply of yours is spoken, the other ones it leaves out are not handed to you again.</turn-note>"
     );
 }
 
@@ -58,23 +58,23 @@ fn a_gift_or_a_paid_message() {
     paid.extend(items(Kind::Paid, &["103"]));
     assert_eq!(
         said(&paid, &[]),
-        "New since your last turn: 2 chat messages (msg=101 sent 0 s ago, 102 sent 0 s ago) and 1 gift or paid message (msg=103). None of these chat messages has an answer from you yet. Once a reply of yours is spoken, the ones it leaves out are not handed to you again; chat messages someone else has already answered need nothing from you."
+        "New since your last turn: 2 chat messages (msg=101 sent 0 s ago, 102 sent 0 s ago) and 1 gift or paid message (msg=103). Chat messages someone else has answered, even in part, are finished; nothing is said about them. Once a reply of yours is spoken, the other ones it leaves out are not handed to you again."
     );
     paid.extend(items(Kind::Spoken, &["a-1"]));
     assert_eq!(
         said(&paid, &[]),
-        "New since your last turn: 1 spoken line (msg=a-1), 2 chat messages (msg=101 sent 0 s ago, 102 sent 0 s ago) and 1 gift or paid message (msg=103). None of these chat messages has an answer from you yet. Once a reply of yours is spoken, the ones it leaves out are not handed to you again; chat messages someone else has already answered need nothing from you."
+        "New since your last turn: 1 spoken line (msg=a-1), 2 chat messages (msg=101 sent 0 s ago, 102 sent 0 s ago) and 1 gift or paid message (msg=103). Chat messages someone else has answered, even in part, are finished; nothing is said about them. Once a reply of yours is spoken, the other ones it leaves out are not handed to you again."
     );
 }
 
-/// 只来了一条弹幕，没有别的可漏：照旧。
+/// 只来了一条弹幕，没有别的可漏：只写别人答过的不用管。
 #[test]
 fn a_single_chat_message_has_nothing_to_leave_out() {
     let mut one = items(Kind::Chat, &["101"]);
     one[0].waited = 9;
     assert_eq!(
         said(&one, &[]),
-        "New since your last turn: 1 chat message (msg=101). Calling stay_silent keeps you silent this turn."
+        "New since your last turn: 1 chat message (msg=101). Calling stay_silent keeps you silent this turn. Chat messages someone else has answered, even in part, are finished; nothing is said about them."
     );
 }
 
@@ -87,7 +87,7 @@ fn a_viewer_calls_its_name_among_spoken_lines() {
     all[3].named = true;
     assert_eq!(
         said(&all, &[]),
-        "New since your last turn: 2 spoken lines (msg=a-67, a-68) and 2 chat messages (msg=9 sent 76 s ago, 12 sent 34 s ago). Calling stay_silent keeps you silent this turn. None of these chat messages has an answer from you yet. Once a reply of yours is spoken, the ones it leaves out are not handed to you again; chat messages someone else has already answered need nothing from you. Your name was called in msg=12, a-68."
+        "New since your last turn: 2 spoken lines (msg=a-67, a-68) and 2 chat messages (msg=9 sent 76 s ago, 12 sent 34 s ago). Calling stay_silent keeps you silent this turn. Chat messages someone else has answered, even in part, are finished; nothing is said about them. Once a reply of yours is spoken, the other ones it leaves out are not handed to you again. Your name was called in msg=12, a-68."
     );
 }
 
@@ -119,7 +119,7 @@ fn a_name_was_not_read_last_time() {
     );
 }
 
-/// 上一次的回答被打断的（规则 7）：不写成新来的，也不说「还没有回过」；新来的照旧写。
+/// 上一次的回答被打断的（规则 7）：不写成新来的；新来的照旧写。
 #[test]
 fn a_reply_that_was_interrupted() {
     let mut all = items(Kind::Chat, &["101"]);
@@ -127,19 +127,19 @@ fn a_reply_that_was_interrupted() {
     all[0].waited = 21;
     assert_eq!(
         said(&all, &[]),
-        "Your unfinished reply was to 1 chat message (msg=101). Calling stay_silent keeps you silent this turn."
+        "Your unfinished reply was to 1 chat message (msg=101). Calling stay_silent keeps you silent this turn. Chat messages someone else has answered, even in part, are finished; nothing is said about them."
     );
     all.extend(items(Kind::Spoken, &["a-12"]));
     assert_eq!(
         said(&all, &[]),
-        "New since your last turn: 1 spoken line (msg=a-12). Your unfinished reply was to 1 chat message (msg=101 sent 21 s ago). Calling stay_silent keeps you silent this turn. Once a reply of yours is spoken, the ones it leaves out are not handed to you again; chat messages someone else has already answered need nothing from you."
+        "New since your last turn: 1 spoken line (msg=a-12). Your unfinished reply was to 1 chat message (msg=101 sent 21 s ago). Calling stay_silent keeps you silent this turn. Chat messages someone else has answered, even in part, are finished; nothing is said about them. Once a reply of yours is spoken, the other ones it leaves out are not handed to you again."
     );
     all.extend(items(Kind::Chat, &["102"]));
     all.extend(items(Kind::Paid, &["103"]));
     all[3].unheard = true;
     assert_eq!(
         said(&all, &["云朵"]),
-        "New since your last turn: 1 spoken line (msg=a-12) and 1 chat message (msg=102 sent 0 s ago). Your unfinished reply was to 1 chat message (msg=101 sent 21 s ago) and 1 gift or paid message (msg=103). Once a reply of yours is spoken, the ones it leaves out are not handed to you again; chat messages someone else has already answered need nothing from you. Your last reply did not say the name of the sender of a gift or paid message: 云朵."
+        "New since your last turn: 1 spoken line (msg=a-12) and 1 chat message (msg=102 sent 0 s ago). Your unfinished reply was to 1 chat message (msg=101 sent 21 s ago) and 1 gift or paid message (msg=103). Chat messages someone else has answered, even in part, are finished; nothing is said about them. Once a reply of yours is spoken, the other ones it leaves out are not handed to you again. Your last reply did not say the name of the sender of a gift or paid message: 云朵."
     );
 }
 
@@ -181,7 +181,7 @@ fn chat_that_does_not_fit_is_counted() {
     assert_eq!(
         said(&all, &[]),
         format!(
-            "New since your last turn: 2 spoken lines (msg=a-12, a-13) and 40 chat messages from msg={} on. Calling stay_silent keeps you silent this turn. None of these chat messages has an answer from you yet. Once a reply of yours is spoken, the ones it leaves out are not handed to you again; chat messages someone else has already answered need nothing from you.",
+            "New since your last turn: 2 spoken lines (msg=a-12, a-13) and 40 chat messages from msg={} on. Calling stay_silent keeps you silent this turn. Chat messages someone else has answered, even in part, are finished; nothing is said about them. Once a reply of yours is spoken, the other ones it leaves out are not handed to you again.",
             long(101)
         )
     );

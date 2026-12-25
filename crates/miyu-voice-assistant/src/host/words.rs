@@ -29,8 +29,10 @@ const CUT_OFF: &str = "The rest was not spoken.";
 /// 被打断以后怎么做都行，让它停的不写。
 const WAYS: &str = "Changing it, going on with it and dropping it are all fine.";
 
-/// 不是说到一半断的（想的时候作废的、合成不出来的、念之前拦下的）：没说出来的句子。
-const UNSAID: &str = "These sentences were prepared but not spoken: {sentences}";
+/// 不是说到一半断的（想的时候作废的、合成不出来的、念之前拦下的）：没说出来的句子。末一句：不是欠着的，说不说都行；不写「照
+/// 说也行」，念之前拦下的那几句不该再说。
+const UNSAID: &str =
+    "These sentences were prepared but not spoken: {sentences}. None of them has to be said.";
 
 /// 认识的人（施工 LV-33 丁）：有人写了描述（或者标着主人）时，建会话时跟着 [`INTRO`] 记一次（`session.note`，kind
 /// `people`）。`{people}` 见 [`people`]。

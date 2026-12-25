@@ -12,11 +12,11 @@ const STAY: &str = "Calling stay_silent keeps you silent this turn.";
 /// 又交给它的几条（`voice-turn` 规则 7）：不是新来的，它回过，只是没念完一整句。被打断了、念到了哪里、没念的是哪几句，会话里
 /// 另记着（[`super::interrupted`]），这里只写那一次回的是哪几条。
 const UNHEARD: &str = "Your unfinished reply was to {items}.";
-/// 有弹幕、又不止一条、都是头一次交给它的。
-const NONE: &str = "None of these chat messages has an answer from you yet.";
+/// 有弹幕的时候：别人答过的不用它管，只答了一部分的也一样。写在 [`ONCE`] 前面，免得它为了不漏又去补一遍。
+const ANSWERED: &str = "Chat messages someone else has answered, even in part, are finished; nothing is said about them.";
 /// 有弹幕、又不止一条的时候：开口以后这几条都算回过了（`voice-turn` 规则 3），漏掉的不会再交给它，这件事只有这里写着。
-/// 后半句：别人答过的弹幕不用它管，免得它为了不漏又去答一遍。
-const ONCE: &str = "Once a reply of yours is spoken, the ones it leaves out are not handed to you again; chat messages someone else has already answered need nothing from you.";
+const ONCE: &str =
+    "Once a reply of yours is spoken, the other ones it leaves out are not handed to you again.";
 const NAMED: &str = "Your name was called in {msgs}.";
 const PRESSED: &str = "The talk key was pressed before {msgs}.";
 
@@ -108,11 +108,11 @@ fn write(items: &[Item], names: &[String], silent: bool, brief: Brief) -> String
     if silent && items.iter().all(|item| item.kind != Kind::Paid) {
         text.push(STAY.to_string());
     }
-    if items.len() > 1 && items.iter().any(|item| item.kind == Kind::Chat) {
-        if items.iter().all(|item| !item.unheard) {
-            text.push(NONE.to_string());
+    if items.iter().any(|item| item.kind == Kind::Chat) {
+        text.push(ANSWERED.to_string());
+        if items.len() > 1 {
+            text.push(ONCE.to_string());
         }
-        text.push(ONCE.to_string());
     }
     for (sentence, its) in [
         (NAMED, (|item| item.named) as fn(&Item) -> bool),

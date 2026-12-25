@@ -194,7 +194,7 @@ fn an_interrupted_reply_is_not_told_as_new() {
     assert_eq!(asked["to"], json!([41]));
     assert_eq!(
         asked["tail"],
-        "<turn-note>New since your last turn: 1 spoken line (msg=m41). Your unfinished reply was to 1 chat message (msg=m40 sent 0 s ago). Calling stay_silent keeps you silent this turn. Once a reply of yours is spoken, the ones it leaves out are not handed to you again; chat messages someone else has already answered need nothing from you.</turn-note>"
+        "<turn-note>New since your last turn: 1 spoken line (msg=m41). Your unfinished reply was to 1 chat message (msg=m40 sent 0 s ago). Calling stay_silent keeps you silent this turn. Chat messages someone else has answered, even in part, are finished; nothing is said about them. Once a reply of yours is spoken, the other ones it leaves out are not handed to you again.</turn-note>"
     );
 }
 
