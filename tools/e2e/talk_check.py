@@ -144,17 +144,44 @@ def covered(run):
     ok("the text is answered once", [got[0][1] for seq, got in run.settled.items() if seq == first] == ["Answered"], run.settled)
 
 
+def thought_over(run, unsaid, *texts):
+    """写好的 `unsaid` 没念，弹幕和主播的话一起又想了一次；那一次真的收到了三样：弹幕、主播的话、没念的那句，没当成听到过。"""
+    seqs = chats(run, *texts)
+    rounds = [(at, items) for at, _, items in run.items if seqs[0] in items]
+    ok("thought about twice: alone, then with the spoken line and what came later", len(rounds) == 2 and rounds[0][1] == seqs[:1]
+       and set(seqs) <= set(rounds[1][1]) and len(spoken_part(run, rounds[1][1])) == 1 and len(rounds[1][1]) == len(seqs) + 1, rounds)
+    late = rounds[-1][0] - fed_end(run, 1)
+    ok("it waits for the end of the speech, and not much longer", 0 < late < 5000, late)
+    asked = "\n".join(text_of(message) for message in run.requests[-1]["messages"])
+    note = f"These sentences were prepared but not spoken: “{unsaid}”"
+    ok("the model is told once what it prepared, not that it was heard", asked.count(note) == 1 and "heard up to" not in asked
+       and "You were interrupted" not in asked, note)
+    ok("it sees the text and the spoken line", texts[0] in asked and HOST_SAYS in asked and "1 spoken line (msg=" in run.tails()[-1], run.tails()[-1])
+
+
+def outcome(run, text, want):
+    got = [one[1] for one in run.settled.get(run.seq(text), [])]
+    ok(f"the text is settled once, as {want}", got == [want], got)
+
+
 def waits(run):
-    expect_said(run, "想好了就念。", "再回后来的。")
+    expect_said(run, "听到了再回的。")
     finished(run)
-    ok("nothing is interrupted", not run.interrupts, run.interrupts)
-    first, second = chats(run, "第一条", "第二条")
-    rounds = [items for _, _, items in run.items if first in items or second in items]
-    ok("the first text alone, then the spoken line and the second text", len(rounds) == 2 and rounds[0] == [first]
-       and second in rounds[1] and len(rounds[1]) == 2, rounds)
-    if run.sayings:
-        late = run.sayings[0]["at"] - fed_end(run, 1)
-        ok("it waits for the end of the speech, and not much longer", 0 < late < 4000, late)
+    thought_over(run, "没听到那句就写的不该念。", "第一条", "第二条")
+    outcome(run, "第一条", "Answered")
+
+
+def around(run):
+    expect_said(run)
+    thought_over(run, "没听到主播答就写的不该念。", "第一条")
+    outcome(run, "第一条", "Silent")
+
+
+def unrelated(run):
+    expect_said(run, "壁纸在官网就能找到。")
+    finished(run)
+    thought_over(run, "壁纸在官网就能找到。", "第一条")
+    outcome(run, "第一条", "Answered")
 
 
 def silent(run):

@@ -32,8 +32,9 @@ fn rule_1_words_are_waited_for_three_seconds_and_still_count_later() {
     assert_eq!(stage.after(1), [open(1, &[1])]);
     stage.after(500);
     assert_eq!(stage.heard(2), []);
-    let next = open_with(2, &[2], true, &[]);
-    assert_eq!(stage.answers(1, "回弹幕。"), [say(1, 1), answered(1), next]);
+    // 它没听到这句，写好了不念，一起重新想（规则 2）。
+    let next = [interrupt(1), open(2, &[1, 2])];
+    assert_eq!(stage.wrote(1, 1, "回弹幕。"), next);
 }
 
 #[test]
@@ -84,7 +85,7 @@ fn rule_2_words_void_the_thinking_about_words_and_those_stay_new() {
     assert_eq!(stage.step(1, Step::Ended), []);
 }
 
-/// 弹幕、礼物、外面来的回报，不管一起要回的有没有人说的话：写好等安静了念，新说的话留给下一轮。
+/// 弹幕、礼物、外面来的回报，不管一起要回的有没有人说的话：说话不作废，写好等安静；它没听到的话和要回的一起重新想。
 #[test]
 fn rule_2_thinking_about_more_than_words_goes_on_and_the_words_wait() {
     for kind in 0..2 {
@@ -108,11 +109,15 @@ fn rule_2_thinking_about_more_than_words_goes_on_and_the_words_wait() {
         assert_eq!(stage.wrote(1, 2, "第二句。"), []);
         stage.hush();
         assert_eq!(stage.after(300), []);
-        assert_eq!(stage.heard(4), [say(1, 1)]);
-        assert_eq!(stage.read(1, 1), [say(1, 2)]);
-        assert_eq!(stage.step(1, Step::Ended), []);
-        let next = open_with(2, &[3, 4], true, &[]);
-        assert_eq!(stage.read(1, 2), [answered(1), answered(2), next]);
+        let next = [interrupt(1), open(2, &[1, 2, 3, 4])];
+        assert_eq!(stage.heard(4), next);
+        // 这一次全听到了。
+        assert_eq!(stage.wrote(2, 1, "写好了。"), [say(2, 1)]);
+        assert_eq!(stage.wrote(2, 2, "第二句。"), []);
+        assert_eq!(stage.read(2, 1), [say(2, 2)]);
+        assert_eq!(stage.step(2, Step::Ended), []);
+        let all = [1, 2, 3, 4].map(answered);
+        assert_eq!(stage.read(2, 2), all);
     }
 }
 
@@ -195,8 +200,8 @@ fn rule_2_nothing_else_is_written_while_a_line_waits() {
     assert_eq!(stage.after(8_000), []);
     assert_eq!(stage.turn.state(), State::Think);
     stage.hush();
-    assert_eq!(stage.heard(4), [say(1, 1)]);
-    let next = open(2, &[2, 3, 4]);
+    assert_eq!(stage.unheard(), [say(1, 1)]);
+    let next = open(2, &[2, 3]);
     assert_eq!(stage.read(1, 1), [answered(1), next]);
 }
 

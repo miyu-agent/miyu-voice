@@ -69,9 +69,15 @@ scene("restart", "它在想怎么回弹幕的时候主播按了「对它说」�
       [{"match": HOST2_SAYS, "tool": "stay_silent"}, reply("第一条", "头一次写的不该念。", delay=9), reply("第一条", "重新想过再回的。")],
       # 先说一句把认字的模型叫醒：头一句要另外装模型，慢的时候超过规则 1 等的 3 秒，看到的就是另一件事了。
       mic=["silence:6", "HOST2", "silence:15", "HOST"], live=[chat(19, "第一条"), chat(25, "第二条", "观众乙")], talk=20)
-scene("waits", "它在想怎么回弹幕的时候主播说了一句，没有叫它：不作废，写好了念；那句话和后来的一条留给下一轮", 50,
-      [{"match": HOST2_SAYS, "tool": "stay_silent"}, reply("第一条", "想好了就念。", delay=6), reply("第二条", "再回后来的。")],
+scene("waits", "它在想怎么回弹幕的时候主播说了一句，没有叫它：不当场作废，写好了等说完，不念，和那句话、后来的一条一起重新想", 50,
+      [{"match": HOST2_SAYS, "tool": "stay_silent"}, reply("第一条", "没听到那句就写的不该念。", delay=6), reply("第二条", "听到了再回的。")],
       mic=["silence:6", "HOST2", "silence:15", "HOST"], live=[chat(19, "第一条"), chat(25, "第二条", "观众乙")])
+scene("around", "它在想怎么回弹幕的时候主播绕着答了，读音认不出：写好的不念，和主播的话一起重新想，它选择不说", 45,
+      [{"match": HOST2_SAYS, "tool": "stay_silent"}, reply("第一条", "没听到主播答就写的不该念。", delay=9), {"match": "第一条", "tool": "stay_silent"}],
+      mic=["silence:6", "HOST2", "silence:15", "HOST"], live=[chat(19, "第一条：没装过的人怎么办")])
+scene("unrelated", "它在想怎么回弹幕的时候主播说了无关的话：写好的不念，重新想以后原样再写一遍，念一遍", 45,
+      [{"match": HOST2_SAYS, "tool": "stay_silent"}, reply("第一条", "壁纸在官网就能找到。", delay=9), reply("第一条", "壁纸在官网就能找到。")],
+      mic=["silence:6", "HOST2", "silence:15", "HOST"], live=[chat(19, "第一条：壁纸哪里找的")])
 scene("covered", "它在想怎么回弹幕的时候主播自己回了那条，没有叫它：作废，那条和主播的话一起重新想", 45,
       [{"match": HOST2_SAYS, "tool": "stay_silent"}, reply("第一条", "头一次写的不该念。", delay=9), reply("第一条", "听见主播回了再说的。")],
       mic=["silence:6", "HOST2", "silence:15", "HOST"], live=[chat(19, "第一条：在哪里体验")])

@@ -31,7 +31,7 @@ fn a_paid_name_is_matched_by_sound_and_asked_for_as_it_was_written() {
     assert_eq!(stage.settled(), [(paid, Outcome::Answered)]);
 }
 
-/// 主人自己打的字当人说的话：要回的有弹幕的，留给下一轮；要回的全是人说的话，作废。
+/// 主人自己打的字当人说的话：要回的有弹幕的，写好了不念，一起重新想；要回的全是人说的话，当场作废。
 #[test]
 fn what_the_owner_types_counts_as_speech() {
     let mut stage = Stage::new();
@@ -46,10 +46,35 @@ fn what_the_owner_types_counts_as_speech() {
     let first = typed(&mut stage, 100);
     assert!(!stage.calls().contains(&Call::Interrupt(1)));
     stage.advance(10_000);
-    assert_eq!(stage.opened(), [(1, vec![chat]), (2, vec![first])]);
-    let second = typed(&mut stage, 10_100);
-    assert!(stage.calls().contains(&Call::Interrupt(2)));
-    assert_eq!(stage.opened()[2], (3, vec![first, second]));
+    assert_eq!(stage.opened(), [(1, vec![chat]), (2, vec![chat, first])]);
+
+    let mut stage = Stage::new();
+    let first = typed(&mut stage, 0);
+    let second = typed(&mut stage, 100);
+    assert!(stage.calls().contains(&Call::Interrupt(1)));
+    assert_eq!(stage.opened(), [(1, vec![first]), (2, vec![first, second])]);
+}
+
+/// 想着回弹幕的时候主播说了别的话：写好的不念，当没说出来的交给头脑，两样一起重新想；照样写一遍也念。没有字的声音不算。
+#[test]
+fn a_reply_written_without_hearing_the_talk_is_not_spoken() {
+    for said in ["今天先到这里吧", ""] {
+        let mut stage = Stage::new();
+        stage.replies(&["回弹幕。", "回弹幕。"]);
+        let chat = stage.chat_saying(0, "壁纸哪里找的");
+        stage.voice(100, 1_000, &[("阿青", said)]);
+        stage.advance(20_000);
+        assert!(stage.heard().is_empty());
+        assert_eq!(stage.settled()[0], (chat, Outcome::Answered));
+        if said.is_empty() {
+            assert!(stage.unsaid().is_empty());
+            assert_eq!(stage.opened(), [(1, vec![chat])]);
+        } else {
+            assert_eq!(stage.unsaid(), ["回弹幕。"]);
+            assert_eq!(stage.opened()[1], (2, vec![chat, chat + 1]));
+            assert_eq!(stage.opened().len(), 2);
+        }
+    }
 }
 
 /// 按了「对它说」以后的第一句当叫了它：在想怎么回弹幕的作废，两样一起重新想；再下一句不算。

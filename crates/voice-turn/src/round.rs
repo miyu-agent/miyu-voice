@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use crate::{NEARLY_MS, WORK_MS};
+use crate::{AGAIN_MAX, NEARLY_MS, WORK_MS};
 
 /// 在做什么。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +53,8 @@ pub(crate) struct Item {
     pub(crate) paid: Option<Vec<String>>,
     /// 没算回过，又来了几次。
     pub(crate) again: u8,
+    /// 规则 2：写好了没念，连同想的时候听到的话重新想过几次。和 `again` 分开数，用完了就照念，不会丢。
+    pub(crate) anew: u8,
     /// 上一次回它的话被打断了，一整句都没念完。
     pub(crate) unheard: bool,
 }
@@ -147,6 +149,17 @@ impl Round {
     pub(crate) fn is_moot(&self, moot: bool, voices: &[Voice]) -> bool {
         let late = !self.lines.is_empty() && voices.iter().any(|voice| voice.ended.is_none());
         self.state() == State::Think && (moot || late)
+    }
+
+    /// 规则 2：第一句要开口了，可是有人在它想的时候说过话（`fresh` 里），它写的时候没听到：回弹幕、付费的不念，重新想。次数用完了的
+    /// 照念。
+    pub(crate) fn is_behind(&self, fresh: &[Item]) -> bool {
+        let mut chats = self.items.iter().filter(|item| item.from == From::Chat);
+        self.state() == State::Think
+            && !self.lines.is_empty()
+            && fresh.iter().any(|item| item.from == From::Voice)
+            && chats.clone().next().is_some()
+            && chats.all(|item| item.anew < AGAIN_MAX)
     }
 
     /// 规则 5：有人说话不打断，并进去。

@@ -1,6 +1,7 @@
 //! 随机的一整场：一个假的宿主按时间排好人声、认字、弹幕、按键、外面开的轮和模型那一头，每走一步都对一遍不变的几条。
 
 mod check;
+mod note;
 
 use std::collections::BTreeMap;
 
@@ -256,10 +257,31 @@ impl Host {
             0..400 => self.speech(),
             400..760 => self.feed(Event::Text { id }),
             760..800 => self.outside(id),
-            800..950 => {
+            800..940 => {
                 let names = [vec![], vec![format!("甲{id}乙")]];
                 let names = names[usize::from(self.random.chance(90))].clone();
                 self.feed(Event::Paid { id, names });
+            }
+            // 来一条弹幕，接着一直有人说话：一句一两秒，当中停一停。
+            940..950 => {
+                self.feed(Event::Text { id });
+                let mut at = 0;
+                for _ in 0..12 {
+                    let (voice, id) = (self.id(), self.id());
+                    let long = self.random.within(300, 1_500);
+                    self.plan(at, Due::Feed(Event::Voice { voice }));
+                    self.plan(at + long, Due::Feed(Event::Hush { voice }));
+                    let heard = Event::Heard {
+                        voice,
+                        id,
+                        owner: true,
+                        named: false,
+                        same: false,
+                        stop: false,
+                    };
+                    self.plan(at + long + 300, Due::Feed(heard));
+                    at += long + self.random.within(400, 3_000);
+                }
             }
             950..960 => {
                 for _ in 0..90 {

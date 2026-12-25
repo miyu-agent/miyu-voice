@@ -287,6 +287,15 @@ impl Turn {
         self.give_back(items);
     }
 
+    /// 规则 2：写好的不念，和想的时候听到的话一起重新想。
+    fn think_again(&mut self) {
+        let items = self.round.iter_mut().flat_map(|round| &mut round.items);
+        for item in items.filter(|item| item.from == From::Chat) {
+            item.anew += 1;
+        }
+        self.void();
+    }
+
     /// 规则 5、9：听到了、还没回的话都并进手上的活。
     fn join_heard(&mut self) {
         let heard: Vec<Item> = self
@@ -338,6 +347,9 @@ impl Turn {
     /// 规则 3：没有人声了、也认完了（并进去的也知道成没成了），接着念：被停下的从头再念一次，再念的又被停下的作废，不然念下一句。
     fn read_on(&mut self, now: u64) {
         let hushed = self.voices.is_empty();
+        if hushed && (self.round.as_ref()).is_some_and(|round| round.is_behind(&self.fresh)) {
+            return self.think_again();
+        }
         let ready = |round: &&mut Round| hushed && round.joining.is_empty();
         let Some(round) = self.round.as_mut().filter(ready) else {
             return;
