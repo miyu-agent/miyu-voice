@@ -280,6 +280,7 @@ impl Service {
                 msg,
                 named: params["kind"] == "named",
                 pressed: false,
+                unheard: false,
                 waited: 0,
             },
             owner,

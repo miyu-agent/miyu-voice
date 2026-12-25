@@ -88,6 +88,8 @@ pub enum Work {
         items: Vec<u64>,
         /// 上一次没念到、要补的名字。
         names: Vec<String>,
+        /// 上一次的回答被打断、一整句都没念完的几条。
+        unheard: Vec<u64>,
     },
     /// 把一句话并进一轮。
     Join {
@@ -149,7 +151,7 @@ pub enum Unanswered {
     Stopped,
     /// 换了会话。
     Switched,
-    /// 积得太多挤掉了；付费的是来了几次都没有念到名字。
+    /// 积得太多挤掉了，或者来了几次都没有念完一整句；付费的还有几次都没有念到名字。
     Late,
 }
 
@@ -285,7 +287,8 @@ impl Desk {
                 round,
                 items,
                 names,
-            } => self.begin(round, &items, &names),
+                unheard,
+            } => self.begin(round, &items, &names, &unheard),
             Work::Join { round, id } => self.join(round, id),
             Work::Interrupt { round } => self.feed(|rounds| rounds.interrupt(round)),
             Work::Cut { heard, unsaid } => self.cut(heard.as_ref(), &unsaid),

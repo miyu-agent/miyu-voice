@@ -169,6 +169,7 @@ fn a_switch_stops_the_old_round_and_late_news_about_it_is_dropped() {
             msg: "m41".to_string(),
             named: false,
             pressed: false,
+            unheard: false,
             waited: 0,
         },
         owner: false,

@@ -44,7 +44,14 @@ impl Brain for TalkBrain {
         self.next
     }
 
-    fn open(&mut self, round: u64, items: &[u64], _owner: bool, names: &[String]) -> bool {
+    fn open(
+        &mut self,
+        round: u64,
+        items: &[u64],
+        _owner: bool,
+        names: &[String],
+        unheard: &[u64],
+    ) -> bool {
         // 字幕只说是哪几条文字：它们的编号就是序号。
         let texts = items.iter().copied().filter(|id| *id < SPOKEN).collect();
         let mut seqs = lock(&self.shared.round_seqs);
@@ -57,6 +64,7 @@ impl Brain for TalkBrain {
             round,
             items: items.to_vec(),
             names: names.to_vec(),
+            unheard: unheard.to_vec(),
         })
     }
 

@@ -63,6 +63,7 @@ fn text(desk: &mut Desk, seq: u64, kind: Kind, owner: bool) {
         msg: format!("m{seq}"),
         named: false,
         pressed: false,
+        unheard: false,
         waited: 0,
     };
     desk.handle(Work::Text(Text {
@@ -87,6 +88,7 @@ fn begin(desk: &mut Desk, round: u64, items: &[u64]) {
         round,
         items: items.to_vec(),
         names: Vec::new(),
+        unheard: Vec::new(),
     });
 }
 
@@ -204,7 +206,7 @@ fn lines_are_recorded_before_the_round_that_answers_them() {
     let first = brain.record(&line("阿青", "三点开会。"));
     let second = brain.record(&line("#2", "我也去。"));
     assert_eq!((first, second), (SPOKEN + 1, SPOKEN + 2));
-    assert!(brain.open(1, &[first, second], false, &[]));
+    assert!(brain.open(1, &[first, second], false, &[], &[]));
     desk.handle(Work::Open);
     while let Ok(next) = queue.try_recv() {
         desk.handle(next);
@@ -302,7 +304,10 @@ fn a_long_queue_neither_blocks_nor_drops() {
     }
     assert_eq!(queue.try_iter().count(), 10_000);
     drop(queue);
-    assert!(!brain.open(1, &[1], false, &[]), "那一头不在了：交不出去");
+    assert!(
+        !brain.open(1, &[1], false, &[], &[]),
+        "那一头不在了：交不出去"
+    );
     assert!(!brain.join(1, 1));
 }
 

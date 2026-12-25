@@ -29,19 +29,32 @@ pub(crate) enum Quiet {
     Held,
 }
 
+/// 一条是哪里来的；付费的看 [`Item::paid`]。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum From {
+    /// 开了外面那一轮的。
+    #[default]
+    Outside,
+    /// 听到的一句话。
+    Voice,
+    /// 弹幕、付费的。
+    Chat,
+}
+
 /// 一条还没有结局的内容。
 #[derive(Debug, Default)]
 pub(crate) struct Item {
     pub(crate) id: u64,
     /// 是主人说的。
     pub(crate) owner: bool,
-    /// 是听到的一句话。
-    pub(crate) spoken: bool,
+    pub(crate) from: From,
     pub(crate) quiet: Quiet,
     /// 付费的，和要念到的名字。
     pub(crate) paid: Option<Vec<String>>,
-    /// 付费的没念到名字，又来了几次。
+    /// 没算回过，又来了几次。
     pub(crate) again: u8,
+    /// 上一次回它的话被打断了，一整句都没念完。
+    pub(crate) unheard: bool,
 }
 
 /// 一段人声：结束了并且有结果、或者等满了，就不再记着。
@@ -76,6 +89,18 @@ impl Reading {
     }
 }
 
+/// 手上的一轮说了没有。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Told {
+    /// 还没有；到结束都没有的，是它选择不说。
+    #[default]
+    No,
+    /// 念过、出过错、被打断，要回的算回过了。
+    Yes,
+    /// 有写好的作废过：一整句都没念完的，规则 7 另算。
+    Cut,
+}
+
 /// 手上的一轮。
 #[derive(Debug, Default)]
 pub(crate) struct Round {
@@ -86,8 +111,7 @@ pub(crate) struct Round {
     pub(crate) reading: Option<Reading>,
     /// 完整念完的几句。
     pub(crate) read: Vec<String>,
-    /// 念过、写好的作废过、出过错、被打断的，要回的算回过了；不然是它选择不说。
-    pub(crate) answered: bool,
+    pub(crate) told: Told,
     /// 什么时候开始用工具。
     pub(crate) working: Option<u64>,
     /// 外面开的。
@@ -102,16 +126,20 @@ impl Round {
     pub(crate) fn state(&self) -> State {
         if self.is_at_work() || !self.joining.is_empty() {
             State::Work
-        } else if self.answered {
+        } else if self.told != Told::No {
             State::Speak
         } else {
             State::Think
         }
     }
 
+    pub(crate) fn tells(&mut self, told: Told) {
+        self.told = self.told.max(told);
+    }
+
     /// 规则 2：要回的不全是人说的话，想的时候有人说话不作废。
     pub(crate) fn is_kept(&self) -> bool {
-        self.items.iter().any(|item| !item.spoken)
+        self.items.iter().any(|item| item.from != From::Voice)
     }
 
     /// 规则 2：还在想，认出了一句话，该作废：叫了它、说的是要回的那件事（`moot`）；第一句写好了，可还有人在出声，再等，念

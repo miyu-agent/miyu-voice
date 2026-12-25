@@ -289,7 +289,8 @@ impl Heart {
                 items,
                 owner,
                 names,
-            } => self.open(round, &items, owner, &names),
+                unheard,
+            } => self.open(round, &items, owner, &names, &unheard),
             Action::Interrupt { round } => {
                 self.mark(round, RoundState::Interrupted);
                 self.abandon(round);
@@ -315,7 +316,7 @@ impl Heart {
     // ---- 手上的一轮 ----
 
     /// 开一轮：上一轮没念的先告诉头脑。
-    fn open(&mut self, round: u64, items: &[u64], owner: bool, sounds: &[String]) {
+    fn open(&mut self, round: u64, items: &[u64], owner: bool, sounds: &[String], unheard: &[u64]) {
         self.take_up(round, items);
         self.tell();
         self.given.clear();
@@ -328,7 +329,7 @@ impl Heart {
         };
         let names = sounds.iter().filter_map(names);
         let names: Vec<String> = names.map(|(_, name)| name.clone()).collect();
-        if !self.brain.open(round, items, owner, &names) {
+        if !self.brain.open(round, items, owner, &names, unheard) {
             let step = Step::Failed;
             self.later.push_back(Event::Round { round, step });
         }

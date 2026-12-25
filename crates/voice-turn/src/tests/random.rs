@@ -221,6 +221,8 @@ impl Host {
         let kind = self.random.within(0, 100);
         let ends = kind >= 55;
         let step = match kind {
+            // 做的时候写好的，还没报就作废了。
+            0..40 if self.checks.is_at_work(round) && self.random.chance(20) => Step::Scrapped,
             0..40 => {
                 self.lines += 1;
                 let text = self

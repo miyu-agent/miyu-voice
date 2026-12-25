@@ -52,7 +52,7 @@ export FAKE_LIVE_SCRIPT=$D/live/script.json
 python3 -B -I $E/record_paced.py $D/out.fifo $D > $D/record.log 2>&1 & PIDS+=($!)
 python3 -B -I $E/fake_chat_talk.py $CHAT $D/chat.log $D/plan.json & PIDS+=($!)
 PER_CHAR=$(py talk_scenes.py field $SC per_char)
-TTS_FAIL=$(py talk_scenes.py field $SC tts_fail) python3 -B -I $E/fake_tts_sine.py $TTS $D/tts.log ${PER_CHAR:-0.15} & PIDS+=($!)
+TTS_FAIL=$(py talk_scenes.py field $SC tts_fail) TTS_DELAY=$(py talk_scenes.py field $SC tts_delay) python3 -B -I $E/fake_tts_sine.py $TTS $D/tts.log ${PER_CHAR:-0.15} & PIDS+=($!)
 $M core > $D/core.log 2>&1 & PIDS+=($!)
 for _ in $(seq 100); do $M core status >/dev/null 2>&1 && break; sleep 0.2; done
 say "core: $($M core status --format json)"

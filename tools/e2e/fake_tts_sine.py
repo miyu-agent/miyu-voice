@@ -33,7 +33,7 @@ class H(http.server.BaseHTTPRequestHandler):
         with LOCK, open(LOG, "a") as f:
             f.write(json.dumps({"t": round(time.time(), 3), "n": n, "freq": freq, "seconds": seconds,
                                 "path": self.path, "body": body}, ensure_ascii=False) + "\n")
-        time.sleep(float(os.environ.get("TTS_DELAY", "0")))
+        time.sleep(float(os.environ.get("TTS_DELAY") or 0))
         # TTS_FAIL=n：第 n 个请求（从 0 数）出错（施工 LV-91）。
         if str(n) == os.environ.get("TTS_FAIL"):
             self.send_response(500)

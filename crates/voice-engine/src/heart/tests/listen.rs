@@ -62,6 +62,7 @@ fn one_full_exchange_calls_everything_in_order() {
                 items: vec![id],
                 owner: true,
                 names: vec![],
+                unheard: vec![],
             },
         ),
         (2_900, Call::Synthesize("今天晴天。".to_string())),

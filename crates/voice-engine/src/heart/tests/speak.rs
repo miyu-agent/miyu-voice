@@ -90,6 +90,7 @@ fn the_reach_and_the_rest_are_told_before_the_next_round() {
         items: vec![second],
         owner: true,
         names: vec![],
+        unheard: vec![],
     };
     assert!(at(open).expect("开了下一轮").1 > cut);
     stage.advance(30_000);

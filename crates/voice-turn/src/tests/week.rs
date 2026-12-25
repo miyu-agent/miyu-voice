@@ -21,7 +21,9 @@ fn a_text_that_was_answered_is_not_answered_again() {
     let mut stage = Stage::default();
     assert_eq!(opened(&stage.text(1)), [1]);
     stage.wrote(1, 1, "回这条弹幕。");
-    // 念到一半主人插话：念过了，就算回过了。
+    stage.wrote(1, 2, "再补一句。");
+    stage.read(1, 1);
+    // 念到第二句主人插话：念完过一整句，就算回过了。
     let out = stage.says(2);
     assert!(out.contains(&answered(1)));
     assert_eq!(opened(&out), [2]);
@@ -113,14 +115,23 @@ fn nothing_is_written_ahead_when_a_text_arrives() {
 
 #[test]
 fn one_line_is_not_read_ten_times() {
+    // 每一次交给它都写同一句，每一遍都被打断：一轮最多念两遍，那条弹幕最多交给它三次（规则 7）。
     let mut stage = Stage::default();
-    stage.text(1);
-    let mut out = stage.wrote(1, 1, "这一句。");
+    let mut out = stage.text(1);
+    let mut round = 0;
     for _ in 0..10 {
+        if opened(&out).len() as u64 > round {
+            round += 1;
+            out.extend(stage.wrote(round, 1, "这一句。"));
+        }
         out.extend(stage.coughs());
         out.extend(stage.after(300));
     }
-    assert_eq!(said(&out), 2);
+    assert_eq!(opened(&out), [1, 1, 1]);
+    for round in 1..=3 {
+        let say = Action::Say { round, line: 1 };
+        assert_eq!(out.iter().filter(|one| **one == say).count(), 2);
+    }
     assert_eq!(stage.turn.state(), State::Listen);
 }
 

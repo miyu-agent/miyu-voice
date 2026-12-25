@@ -1,9 +1,9 @@
-//! 状态机：九条规则各一段（原文在库的文档里）。
+//! 状态机：九条规则各一段（原文在库的文档里），规则 7 到 9 在 `later.rs`。
 
-use crate::round::{Item, Quiet, Reading, Round, State, Voice};
-use crate::{
-    AGAIN_MAX, Action, Event, ITEMS_MAX, Outcome, QUIET_MS, RECOGNISE_MS, RETRY_MS, Step, VOICE_MS,
-};
+mod later;
+
+use crate::round::{From, Item, Quiet, Reading, Round, State, Told, Voice};
+use crate::{Action, Event, ITEMS_MAX, Outcome, QUIET_MS, RECOGNISE_MS, Step, VOICE_MS};
 
 /// 状态机。
 #[derive(Debug, Default)]
@@ -113,7 +113,7 @@ impl Turn {
                     let item = Item {
                         id,
                         owner,
-                        spoken: true,
+                        from: From::Voice,
                         quiet: if calls { Quiet::Calls } else { Quiet::Along },
                         ..Item::default()
                     };
@@ -123,11 +123,13 @@ impl Turn {
             // 规则 4：不管在做什么，只记下。
             Event::Text { id } => self.fresh.push(Item {
                 id,
+                from: From::Chat,
                 ..Item::default()
             }),
             Event::Paid { id, names } => self.fresh.push(Item {
                 id,
                 quiet: Quiet::Calls,
+                from: From::Chat,
                 paid: Some(names),
                 ..Item::default()
             }),
@@ -172,6 +174,7 @@ impl Turn {
                 }
             }
             _ if round.id != id => {}
+            Step::Scrapped => round.tells(Told::Cut),
             Step::Wrote { .. } | Step::Working | Step::Failed if round.over => {}
             Step::Wrote { line, text } => round.lines.push_back(Reading {
                 line: (id, line),
@@ -182,7 +185,12 @@ impl Turn {
                 round.working.get_or_insert(now);
                 self.join_heard();
             }
-            Step::Ended | Step::Silent => round.over = true,
+            Step::Ended => round.over = true,
+            Step::Silent => {
+                round.over = true;
+                // 作废过的，它听到了新说的话再选的不说：不再交。
+                round.told = round.told.min(Told::Yes);
+            }
             Step::Failed => self.fail(now),
             Step::Joined { id, joined } => {
                 round.joining.retain(|one| *one != id);
@@ -242,11 +250,13 @@ impl Turn {
         self.rounds += 1;
         let owed = items.iter().filter(|item| item.again > 0);
         let names = owed.filter_map(|item| item.paid.clone()).flatten();
+        let unheard = items.iter().filter(|item| item.unheard);
         self.out.push(Action::Open {
             round: self.rounds,
             items: items.iter().map(|item| item.id).collect(),
             owner: items.iter().all(|item| item.owner),
             names: names.collect(),
+            unheard: unheard.map(|item| item.id).collect(),
         });
         self.round = Some(Round {
             id: self.rounds,
@@ -279,7 +289,10 @@ impl Turn {
 
     /// 规则 5、9：听到了、还没回的话都并进手上的活。
     fn join_heard(&mut self) {
-        let heard: Vec<Item> = self.fresh.extract_if(.., |one| one.spoken).collect();
+        let heard: Vec<Item> = self
+            .fresh
+            .extract_if(.., |one| one.from == From::Voice)
+            .collect();
         for one in heard {
             self.join(one);
         }
@@ -303,7 +316,7 @@ impl Turn {
         match self.state() {
             State::Think if !self.round.as_ref().is_some_and(Round::is_kept) => self.void(),
             State::Listen | State::Think => {}
-            // 规则 3：剩下的作废，要回的算回过了。
+            // 规则 3：剩下的作废，要回的照规则 7 有结局。
             State::Speak => {
                 self.cut(now);
                 self.finish_early();
@@ -341,9 +354,9 @@ impl Turn {
         reading.times += 1;
         reading.sounding = true;
         reading.ends = None;
-        round.answered = true;
-        let (round, line) = reading.line;
-        self.out.push(Action::Say { round, line });
+        let (of, line) = reading.line;
+        round.tells(Told::Yes);
+        self.out.push(Action::Say { round: of, line });
     }
 
     /// 没念的都作废，停下的那一句记下念到了哪里；快念完的让它念完。
@@ -351,9 +364,12 @@ impl Turn {
         let Some(round) = self.round.as_mut() else {
             return;
         };
-        round.answered |= !round.lines.is_empty();
-        round.lines.clear();
+        if !round.lines.is_empty() {
+            round.lines.clear();
+            round.tells(Told::Cut);
+        }
         if let Some(reading) = round.reading.take_if(|one| !one.is_nearly_done(now)) {
+            round.tells(Told::Cut);
             if reading.sounding {
                 self.out.push(Action::Hush);
             }
@@ -362,11 +378,11 @@ impl Turn {
         }
     }
 
-    /// 打断手上这一轮，算回过了；写好的照念（要作废的先 [`Turn::cut`]）。
+    /// 打断手上这一轮，算说过了；写好的照念（要作废的先 [`Turn::cut`]）。
     fn finish_early(&mut self) {
         if let Some(mut round) = self.interrupt() {
             round.over = true;
-            round.answered = true;
+            round.tells(Told::Yes);
             self.round = Some(round);
         }
     }
@@ -424,77 +440,5 @@ impl Turn {
         }
         self.cut(now);
         self.interrupt()
-    }
-
-    // ---- 规则 7：付费的只有念出名字才算回过 ----
-
-    /// 这一轮要回的都该有结局了，付费的另看念没念到名字。`stopped` 是让它停的。
-    fn close(&mut self, round: Round, stopped: bool) {
-        let outcome = match (stopped, round.answered) {
-            (true, _) => Outcome::Dropped,
-            (_, true) => Outcome::Answered,
-            _ => Outcome::Silent,
-        };
-        let mut back = Vec::new();
-        for mut item in round.items {
-            let names = item.paid.as_deref().unwrap_or_default();
-            let read = |name: &String| round.read.iter().any(|text| text.contains(name.as_str()));
-            let owed = !names.is_empty() || (stopped && item.paid.is_some());
-            if !names.is_empty() && names.iter().all(read) {
-                self.settle(item.id, Outcome::Answered);
-            } else if !owed {
-                self.settle(item.id, outcome);
-            } else if item.again == AGAIN_MAX {
-                self.settle(item.id, Outcome::Dropped);
-            } else {
-                item.again += 1;
-                back.push(item);
-            }
-        }
-        self.give_back(back);
-    }
-
-    // ---- 规则 8：一轮出错 ----
-
-    fn fail(&mut self, now: u64) {
-        let failed = self.failed;
-        let retry = |round: &mut Round| !failed && !round.answered && round.working.is_none();
-        if let Some(round) = self.round.take_if(retry) {
-            self.failed = true;
-            self.retry = Some(now + RETRY_MS);
-            self.give_back(round.items);
-        } else if let Some(round) = &mut self.round {
-            round.over = true;
-            round.answered = true;
-        }
-    }
-
-    // ---- 规则 9：外面开的一轮 ----
-
-    fn foreign(&mut self, id: u64, item: Item) {
-        if item.owner {
-            self.end_quiet();
-        }
-        if self.quiet.is_some() {
-            self.out.push(Action::Interrupt { round: id });
-            return self.fresh.push(item);
-        }
-        if self.state() == State::Think {
-            self.void();
-        }
-        let mut round = self.interrupt().unwrap_or_default();
-        // 还不知道并进去没有的，再并一次。
-        let joining = std::mem::take(&mut round.joining);
-        let again = |one: &mut Item| joining.contains(&one.id);
-        self.fresh.extend(round.items.extract_if(.., again));
-        round.items.push(item);
-        self.round = Some(Round {
-            id,
-            foreign: true,
-            working: None,
-            over: false,
-            ..round
-        });
-        self.join_heard();
     }
 }

@@ -387,6 +387,7 @@ impl World {
             Tell::Next => return,
             Tell::Working => Step::Working,
             Tell::Joined { id, joined } => Step::Joined { id, joined },
+            Tell::Silent => Step::Silent,
             Tell::Ended => Step::Ended,
             Tell::Failed => Step::Failed,
             Tell::Stopped => return self.engine(Event::Stop),

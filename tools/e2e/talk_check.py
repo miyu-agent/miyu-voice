@@ -22,7 +22,8 @@ def ok(what, good, found=""):
 
 def always(run, name):
     """七类老毛病里每一场都看得到的几样。"""
-    spoke = {one["round"] for one in run.sayings}
+    # 念完过一整句才算回过（规则 7）。
+    spoke = {one["round"] for one in run.sayings if one["how"] == "finished"}
     paid = {seq for seq in run.writes if any(row.get("kind") == "paid" and row.get("seq") == seq for row in run.log)}
     again, given = [], {}
     # 看引擎每一轮收了哪几条，不看 `to`：当过触发的本来就不再进 `to`，照它数永远不会重复。
@@ -191,6 +192,38 @@ def cutin(run):
 def correct(run):
     stops_at_cue(run, THREE[1])
     expect_said(run, THREE[0], THREE[1], "刚才说错了，应该选乙这个盘。", "回第二条。")
+
+
+def given_again(run, text):
+    """那条弹幕交了两次，第二次和主播的一句话一起，写明是被打断的；回了一次。"""
+    seq = run.seq(text)
+    rounds = [items for _, _, items in run.items if seq in items]
+    ok("the text is given twice, the second time with what the streamer said", len(rounds) == 2 and rounds[0] == [seq]
+       and len(rounds[1]) == 2 and len(spoken_part(run, rounds[1])) == 1, rounds)
+    tail = next((tail for tail in run.tails() if "Your reply to" in tail), "")
+    ok("the note says that the reply was interrupted, only the spoken line is new",
+       "New since your last turn: 1 spoken line (msg=" in tail and "Your reply to 1 chat message (msg=" in tail
+       and "was interrupted before one full sentence of it was heard." in tail, tail)
+    ok("the text is answered once", [one for _, one in run.settled.get(seq, [])] == ["Answered"], run.settled.get(seq))
+
+
+def mended(run):
+    stops_at_cue(run, THREE[0])
+    expect_said(run, THREE[0], "刚才说错了，应该选乙这个盘。", "回第二条。")
+    given_again(run, "第一条")
+    # 模型那一次真的收到了什么：念到了哪里、主播说的、哪几句没念。
+    asked = next((r for r in run.requests if "刚才说错了" in json.dumps(r["behavior"], ensure_ascii=False)), {"messages": []})
+    whole = "".join(text_of(message) for message in asked["messages"])
+    ok("the model sees how far it was heard, and what the streamer said", "They heard your reply up to: “第一句" in whole
+       and HOST2_SAYS in whole and "prepared but not spoken: “第二句" in whole, whole[-900:])
+
+
+def unread(run):
+    expect_said(run, "重新说一遍结果。")
+    finished(run)
+    ok("the spoken line did not get into the round that had ended", len(run.joins) == 0 or "joined: false" in " ".join(event for _, event, _ in run.turns),
+       run.joins)
+    given_again(run, "第一条要查")
 
 
 def press(run):

@@ -1,6 +1,6 @@
 //! 规则 1 到 5。
 
-use super::{Stage, answered, cut, dropped, heard, interrupt, open, open_with, say, settle};
+use super::{Stage, again, answered, cut, dropped, heard, interrupt, open, open_with, say, settle};
 use crate::{Action, Event, Outcome, State, Step};
 
 #[test]
@@ -173,8 +173,8 @@ fn rule_2_words_about_the_same_thing_void_it() {
     assert_eq!(stage.wrote(2, 1, "补一句。"), [say(2, 1)]);
     stage.voice();
     stage.hush();
-    let next = open_with(3, &[3], true, &[]);
-    let over = [cut(2, 1), interrupt(2), answered(1), answered(2), next];
+    let next = again(3, &[1, 3], &[1], &[]);
+    let over = [cut(2, 1), interrupt(2), answered(2), next];
     assert_eq!(same(&mut stage, 3), over);
     // 安静期里不当叫它。
     stage.on(Event::Stop);
@@ -257,8 +257,9 @@ fn rule_3_the_voice_stops_at_once_and_words_void_the_rest() {
     stage.after(300);
     stage.hush();
     let out = stage.heard(2);
-    let next = open_with(2, &[2], true, &[]);
-    assert_eq!(out, [cut(1, 1), interrupt(1), answered(1), next]);
+    // 第一句没念完：那条弹幕没算回过（规则 7），和这句话一起重新想。
+    let next = again(2, &[1, 2], &[1], &[]);
+    assert_eq!(out, [cut(1, 1), interrupt(1), next]);
 }
 
 #[test]
@@ -270,9 +271,9 @@ fn rule_3_800_ms_of_voice_void_the_rest_without_words() {
     stage.step(1, Step::Ended);
     assert_eq!(stage.voice(), [Action::Hush]);
     assert_eq!(stage.after(799), []);
-    assert_eq!(stage.after(1), [cut(1, 1), answered(1)]);
+    assert_eq!(stage.after(1), [cut(1, 1)]);
     stage.hush();
-    assert_eq!(stage.unheard(), []);
+    assert_eq!(stage.unheard(), [again(2, &[1], &[1], &[])]);
 }
 
 #[test]
@@ -283,7 +284,8 @@ fn rule_3_after_a_cough_the_line_is_read_again_only_once() {
     stage.wrote(1, 2, "第二句。");
     assert_eq!(stage.coughs(), [Action::Hush, say(1, 1)]);
     let out = stage.coughs();
-    assert_eq!(out, [Action::Hush, cut(1, 1), interrupt(1), answered(1)]);
+    let next = again(2, &[1], &[1], &[]);
+    assert_eq!(out, [Action::Hush, cut(1, 1), interrupt(1), next]);
 }
 
 #[test]

@@ -9,8 +9,14 @@ const TAIL_MAX: usize = 2 * 1024;
 
 const SINCE: &str = "New since your last turn: {items}.";
 const STAY: &str = "Calling stay_silent keeps you silent this turn.";
+/// 又交给它的几条（`voice-turn` 规则 7）：不是新来的，它回过，只是没念完一整句。念到了哪里、没念的是哪几句，会话里另记着。
+const UNHEARD: &str =
+    "Your reply to {items} was interrupted before one full sentence of it was heard.";
+/// 有弹幕、又不止一条、都是头一次交给它的。
+const NONE: &str = "None of these chat messages has an answer from you yet.";
 /// 有弹幕、又不止一条的时候：开口以后这几条都算回过了（`voice-turn` 规则 3），漏掉的不会再交给它，这件事只有这里写着。
-const ONCE: &str = "None of these chat messages has an answer from you yet. Once a reply of yours is spoken, the ones it leaves out are not handed to you again.";
+const ONCE: &str =
+    "Once a reply of yours is spoken, the ones it leaves out are not handed to you again.";
 const NAMED: &str = "Your name was called in {msgs}.";
 const PRESSED: &str = "The talk key was pressed before {msgs}.";
 
@@ -54,6 +60,8 @@ pub struct Item {
     pub named: bool,
     /// 按了「对它说」以后的第一句。
     pub pressed: bool,
+    /// 上一次回它的话被打断了，一整句都没念完。
+    pub unheard: bool,
     /// 来了多久（秒）。
     pub waited: u64,
 }
@@ -87,23 +95,23 @@ pub fn since(items: &[Item], names: &[String], silent: bool) -> Option<String> {
 }
 
 fn write(items: &[Item], names: &[String], silent: bool, brief: Brief) -> String {
-    let parts: Vec<String> = Kind::ALL
-        .iter()
-        .filter_map(|(kind, one, many)| {
-            let of: Vec<&Item> = items.iter().filter(|item| item.kind == *kind).collect();
-            let what = if of.len() == 1 { one } else { many };
-            let short = brief == Brief::All || (brief == Brief::Chat && *kind == Kind::Chat);
+    let mut text = Vec::new();
+    for (sentence, unheard) in [(SINCE, false), (UNHEARD, true)] {
+        let of: Vec<&Item> = items.iter().filter(|one| one.unheard == unheard).collect();
+        if !of.is_empty() {
             // 不止一条的时候，弹幕各写来了多久。
-            let ages = *kind == Kind::Chat && items.len() > 1;
-            (!of.is_empty()).then(|| format!("{} {what}{}", of.len(), which(&of, short, ages)))
-        })
-        .collect();
-    let mut text = vec![SINCE.replace("{items}", &list(&parts))];
+            let ages = items.len() > 1;
+            text.push(sentence.replace("{items}", &counted(&of, ages, brief)));
+        }
+    }
     // 有付费的一定要回，不提可以不说。
     if silent && items.iter().all(|item| item.kind != Kind::Paid) {
         text.push(STAY.to_string());
     }
     if items.len() > 1 && items.iter().any(|item| item.kind == Kind::Chat) {
+        if items.iter().all(|item| !item.unheard) {
+            text.push(NONE.to_string());
+        }
         text.push(ONCE.to_string());
     }
     for (sentence, its) in [
@@ -122,6 +130,19 @@ fn write(items: &[Item], names: &[String], silent: bool, brief: Brief) -> String
         text.push(THANKS.replace("{words}", &plain(&names.join(", "))));
     }
     note(&text.join(" "))
+}
+
+/// 各种各几条、是哪几条：`1 spoken line (msg=a-12) and 2 chat messages (msg=101, 102)`。
+fn counted(items: &[&Item], ages: bool, brief: Brief) -> String {
+    let parts = Kind::ALL.iter().filter_map(|(kind, one, many)| {
+        let of = items.iter().filter(|item| item.kind == *kind);
+        let of: Vec<&Item> = of.copied().collect();
+        let what = if of.len() == 1 { one } else { many };
+        let short = brief == Brief::All || (brief == Brief::Chat && *kind == Kind::Chat);
+        let ages = ages && *kind == Kind::Chat;
+        (!of.is_empty()).then(|| format!("{} {what}{}", of.len(), which(&of, short, ages)))
+    });
+    list(&parts.collect::<Vec<_>>())
 }
 
 /// 条数后面写的是哪几条；都没有编号的不写。

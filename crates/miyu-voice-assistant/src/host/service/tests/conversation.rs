@@ -67,7 +67,14 @@ impl Brain for Opens {
     fn record(&mut self, _line: &Line) -> u64 {
         1
     }
-    fn open(&mut self, round: u64, items: &[u64], _owner: bool, _names: &[String]) -> bool {
+    fn open(
+        &mut self,
+        round: u64,
+        items: &[u64],
+        _owner: bool,
+        _names: &[String],
+        _unheard: &[u64],
+    ) -> bool {
         self.0.lock().unwrap().push((round, items.to_vec()));
         true
     }

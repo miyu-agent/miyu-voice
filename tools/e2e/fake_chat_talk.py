@@ -41,9 +41,10 @@ def current_lines(messages):
     是最后一条带 [msg= 的人话加上最后一条人话。"""
     users = [text_of(m) for m in messages if m.get("role") == "user"]
     last = users[-1] if users else ""
-    if "<turn-note>New since" in last:
-        block = last.rsplit("<turn-note>New since", 1)[1].split("</turn-note>", 1)[0]
-        listed = block.split(". ", 1)[0]
+    if "<turn-note>" in last:
+        block = last.rsplit("<turn-note>", 1)[1].split("</turn-note>", 1)[0]
+        # 新来的几条，和上一次的回答被打断、再交的几条。
+        listed = " ".join(one for one in block.split(". ") if one.startswith(("New since", "Your reply to")))
         # 弹幕的编号后面可能跟着来了多久：`msg=101 sent 76 s ago`。
         ids = [one.split()[0] for group in re.findall(r"\(msg=([^)]*)\)", listed) for one in group.split(",") if one.strip()]
         rows = [row for u in users for row in u.splitlines() if any(f"[msg={i}]" in row for i in ids)]

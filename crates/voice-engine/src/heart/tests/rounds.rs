@@ -138,6 +138,69 @@ fn a_failed_round_is_tried_once_more() {
     assert_eq!(stage.settled(), [(chat, Outcome::Answered)]);
 }
 
+/// 查好了、还没合成好的时候主播说了一句：没并进去，写好的不念了。那条弹幕没有回过，和这句话一起重新想（模拟直播 `lv91-6` 的
+/// D12）。写在听到这句话以前、以后，头脑说没说过结束了，都一样。
+#[test]
+fn a_text_whose_answer_was_never_read_is_given_again() {
+    for (written, ended) in [(200, true), (3_050, true), (3_050, false)] {
+        let mut stage = Stage::new();
+        stage.auto_synth = false;
+        let chat = stage.chat(0);
+        stage.think(100, Thought::Working { round: 1 });
+        if written < 1_000 {
+            stage.text(written, 1, "查到了。");
+            stage.end(300, 1);
+        }
+        let line = stage.say(1_100, "我接着说");
+        assert!(stage.calls().contains(&Call::Join(1, line)));
+        if written > 1_000 {
+            stage.text(written, 1, "查到了。");
+            if ended {
+                stage.end(3_060, 1);
+            }
+        }
+        let joined = false;
+        let (round, id) = (1, line);
+        stage.think(3_100, Thought::Joined { round, id, joined });
+        assert_eq!(stage.opened()[1..], [(2, vec![chat, line])]);
+        let unheard = stage.pick(|call| match call {
+            Call::Open { unheard, .. } => Some(unheard),
+            _ => None,
+        });
+        assert_eq!(unheard[1..], [vec![chat]]);
+        assert_eq!(stage.unsaid(), ["查到了。"]);
+        assert_eq!((stage.settled(), stage.plays()), (vec![], vec![]));
+    }
+}
+
+/// 写好的作废了，它听到这句话以后选了不说：是它的决定，弹幕不再交。没有选、只是没有再写的，再交。
+#[test]
+fn a_text_it_chose_not_to_answer_is_not_given_again() {
+    for silent in [true, false] {
+        let mut stage = Stage::new();
+        stage.auto_synth = false;
+        let chat = stage.chat(0);
+        stage.text(100, 1, "我查一下。");
+        stage.think(200, Thought::Working { round: 1 });
+        let line = stage.say(1_100, "不用查了");
+        let (round, id, joined) = (1, line, true);
+        stage.think(3_100, Thought::Joined { round, id, joined });
+        let end = if silent {
+            Thought::Silent { round }
+        } else {
+            Thought::Ended { round }
+        };
+        stage.think(3_200, end);
+        let rest = if silent {
+            vec![]
+        } else {
+            vec![(2, vec![chat])]
+        };
+        assert_eq!(stage.opened()[1..], rest);
+        assert_eq!(stage.settled().len(), if silent { 2 } else { 1 });
+    }
+}
+
 /// 外面开的一轮：写的照念，开它的那一条有结局；上一轮没念完的先念完。
 #[test]
 fn a_foreign_round_is_read_after_what_was_already_written() {

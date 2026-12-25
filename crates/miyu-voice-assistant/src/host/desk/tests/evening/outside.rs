@@ -89,6 +89,7 @@ impl World {
             msg: format!("m{id}"),
             named: self.random.chance(10),
             pressed: false,
+            unheard: false,
             waited: 0,
         };
         self.queue.push_back(Work::Text(Text {

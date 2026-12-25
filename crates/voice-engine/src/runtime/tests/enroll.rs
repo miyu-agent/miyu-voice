@@ -19,7 +19,14 @@ impl Brain for Speakers {
         1
     }
 
-    fn open(&mut self, _round: u64, _items: &[u64], _owner: bool, _names: &[String]) -> bool {
+    fn open(
+        &mut self,
+        _round: u64,
+        _items: &[u64],
+        _owner: bool,
+        _names: &[String],
+        _unheard: &[u64],
+    ) -> bool {
         true
     }
 

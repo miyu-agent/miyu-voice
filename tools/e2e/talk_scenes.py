@@ -87,6 +87,9 @@ scene("cutin", "毛病二，一句话回两遍：念到第二句主播开口，�
 scene("correct", "毛病三，纠正以后重放旧话：念到一半被纠正，以后的几轮都不再念旧的", 60,
       [reply("第一条", *THREE), reply(HOST2_SAYS, "刚才说错了，应该选乙这个盘。"), reply("第二条", "回第二条。")],
       live=[chat(6, "第一条"), chat(38, "第二条", "观众乙")], after=["HOST2"], acts=[saying(2, 1, "cue")])
+scene("mended", "回弹幕的头一句念到一半主播纠正了它：说错的话不再念，那条弹幕和主播的话一起再交一次，写明是被打断的", 55,
+      [reply("第一条", *THREE), reply(HOST2_SAYS, "刚才说错了，应该选乙这个盘。"), reply("第二条", "回第二条。")],
+      live=[chat(6, "第一条"), chat(36, "第二条", "观众乙")], after=["HOST2"], acts=[saying(1, 1, "cue")])
 scene("press", "毛病四，按键闭嘴后又说：说着的时候按键，30 秒里来弹幕、有人说话都不出声，过了才回", 65,
       [reply("第一条", *LONG), reply("第二条", "安静期过了才回。")],
       live=[chat(6, "第一条"), chat(17, "第二条", "观众乙")], after=["HOST2"], acts=[saying(2, 1, "press"), saying(2, 7, "cue")])
@@ -108,6 +111,11 @@ scene("work", "它在用工具的时候主播说一句：并进那一轮；来�
       [reply("第一条要查", "我去查一下。", tool="history", args={"query": "样本"}, again=6, again_delay=2.5,
              then={"chunks": ["查到了，结果在这里。"], "pause": 0.05}), reply("第二条", "回第二条。")],
       mic=["silence:12", "HOST"], live=[chat(6, "第一条要查"), chat(9, "第二条", "观众乙")])
+scene("unread", "查好了、还没合成好的时候主播说了一句：写好的不念了，那条弹幕没有回过，和主播的话一起再交一次", 75,
+      [{"match": HOST2_SAYS, "tool": "stay_silent"},
+       reply("第一条要查", tool="history", args={"query": "样本"}, then={"chunks": ["头一次写的不该念。"], "pause": 0.05}),
+       reply("第一条要查", "重新说一遍结果。")],
+      mic=["silence:6", "HOST2", "silence:15", "HOST"], live=[chat(22, "第一条要查")], tts_delay=9)
 scene("worklimit", "不是主人要的活做满两分钟收住，等着的一条照回", 150,
       [{"match": "一直查", "tool": "history", "args": {"query": "样本"}, "again": 500, "again_delay": 1}, reply("第二条", "回第二条。")],
       live=[chat(4, "一直查"), chat(6, "第二条", "观众乙")])

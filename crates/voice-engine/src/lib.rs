@@ -67,8 +67,16 @@ pub trait Recognizer {
 pub trait Brain {
     /// 记下一行台本，交回这一行的编号。
     fn record(&mut self, line: &Line) -> u64;
-    /// 开一轮，把 `items` 一起交给它：`owner` 是全是主人说的，`names` 是上一次没念到、要补的名字。交不出去的回假。
-    fn open(&mut self, round: u64, items: &[u64], owner: bool, names: &[String]) -> bool;
+    /// 开一轮，把 `items` 一起交给它：`owner` 是全是主人说的，`names` 是上一次没念到、要补的名字，`unheard`
+    /// 是里面哪几条上一次的回答被打断了，一整句都没念完。交不出去的回假。
+    fn open(
+        &mut self,
+        round: u64,
+        items: &[u64],
+        owner: bool,
+        names: &[String],
+        unheard: &[u64],
+    ) -> bool;
     /// 打断这一轮。
     fn interrupt(&mut self, round: u64);
     /// 把这一句话并进这一轮，成没成报 [`Thought::Joined`]。交不出去的回假，不用报。

@@ -1,6 +1,6 @@
 //! 规则 6 到 8。
 
-use super::{Stage, answered, cut, dropped, interrupt, open, open_with, say, settle};
+use super::{Stage, again, answered, cut, dropped, interrupt, open, open_with, say, settle};
 use crate::{Action, Event, Outcome, State, Step};
 
 #[test]
@@ -154,8 +154,122 @@ fn rule_7_a_line_that_was_cut_does_not_count() {
     stage.text(2);
     stage.wrote(1, 1, "谢谢小明。");
     let out = stage.says(3);
-    let next = open_with(2, &[1, 2, 3], false, &["小明"]);
+    let next = again(2, &[1, 2, 3], &[1], &["小明"]);
     assert_eq!(out, [Action::Hush, cut(1, 1), interrupt(1), next]);
+}
+
+/// 念着第一句被一句话打断，直到再来的次数用完；付费的没有名字可念的和弹幕一样。
+#[test]
+fn rule_7_a_text_cut_in_its_first_line_comes_back_twice_at_most() {
+    for event in [
+        Event::Text { id: 1 },
+        Event::Paid {
+            id: 1,
+            names: vec![],
+        },
+    ] {
+        let mut stage = Stage::default();
+        assert_eq!(stage.on(event), [open(1, &[1])]);
+        for (round, id) in [(1, 11), (2, 12)] {
+            stage.wrote(round, 1, "念到一半。");
+            let next = again(round + 1, &[1, id], &[1], &[]);
+            let end = stage.says(id);
+            assert_eq!(end.last(), Some(&next), "{end:?}");
+            assert!(!end.contains(&answered(1)));
+        }
+        stage.wrote(3, 1, "念到一半。");
+        let end = stage.says(13);
+        assert!(end.contains(&dropped(1)));
+        assert_eq!(end.last(), Some(&open_with(4, &[13], true, &[])));
+    }
+}
+
+#[test]
+fn rule_7_one_whole_line_is_enough() {
+    let mut stage = Stage::default();
+    stage.text(1);
+    stage.wrote(1, 1, "第一句。");
+    stage.wrote(1, 2, "第二句。");
+    stage.read(1, 1);
+    let next = open_with(2, &[2], true, &[]);
+    let over = [Action::Hush, cut(1, 2), interrupt(1), answered(1), next];
+    assert_eq!(stage.says(2), over);
+}
+
+/// 几条一起回的一起回来，排在新来的前面；人说的话不再交，它在会话里看得到。
+#[test]
+fn rule_7_all_the_texts_of_a_round_come_back_together() {
+    let mut stage = Stage::default();
+    stage.voice();
+    stage.text(1);
+    stage.text(2);
+    stage.hush();
+    assert_eq!(stage.heard(3), [open(1, &[1, 2, 3])]);
+    stage.wrote(1, 1, "一起回。");
+    stage.text(4);
+    let out = stage.says(5);
+    let next = again(2, &[1, 2, 4, 5], &[1, 2], &[]);
+    assert_eq!(out[1..], [cut(1, 1), interrupt(1), answered(3), next]);
+}
+
+/// 做的时候写好、还没出声就作废的：并没并进去都一样；宿主那一头还没报「写好了一句」就作废的，另报一声。
+#[test]
+fn rule_7_what_was_written_at_work_and_never_read_does_not_count() {
+    for reported in [true, false] {
+        for joined in [true, false] {
+            let mut stage = Stage::default();
+            stage.text(1);
+            stage.step(1, Step::Working);
+            stage.voice();
+            stage.hush();
+            if reported {
+                stage.wrote(1, 1, "查到了。");
+            } else {
+                stage.step(1, Step::Scrapped);
+            }
+            let join = Action::Join { round: 1, id: 2 };
+            assert_eq!(stage.heard(2), [join]);
+            let mut out = stage.step(1, Step::Joined { id: 2, joined });
+            out.extend(stage.step(1, Step::Ended));
+            if joined {
+                assert_eq!(out, [answered(2), again(2, &[1], &[1], &[])]);
+            } else {
+                assert_eq!(out, [again(2, &[1, 2], &[1], &[])]);
+            }
+        }
+    }
+}
+
+/// 写好的作废了，它听到了那句话再选的不说，是它的决定。
+#[test]
+fn rule_7_a_text_it_chose_not_to_answer_does_not_come_back() {
+    let mut stage = Stage::default();
+    stage.text(1);
+    assert_eq!(stage.step(1, Step::Silent), [settle(1, Outcome::Silent)]);
+    stage.text(2);
+    stage.step(2, Step::Working);
+    stage.voice();
+    stage.hush();
+    stage.step(2, Step::Scrapped);
+    stage.heard(3);
+    let id = 3;
+    stage.step(2, Step::Joined { id, joined: true });
+    let out = stage.step(2, Step::Silent);
+    assert_eq!(out, [answered(2), answered(3)]);
+    assert_eq!(stage.after(60_000), []);
+}
+
+#[test]
+fn rule_7_a_text_that_was_stopped_does_not_come_back() {
+    for stop in [Event::Stop, Event::Scene] {
+        let mut stage = Stage::default();
+        stage.text(1);
+        stage.wrote(1, 1, "念到一半。");
+        let out = stage.on(stop);
+        let over = [Action::Hush, cut(1, 1), interrupt(1), dropped(1)];
+        assert_eq!(out, over);
+        assert_eq!(stage.after(60_000), []);
+    }
 }
 
 #[test]

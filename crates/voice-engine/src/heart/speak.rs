@@ -96,8 +96,14 @@ impl Heart {
                 self.report(round, Step::Working);
             }
             Thought::Joined { round, id, joined } => {
+                if !joined && self.speech_mut(round).is_some() {
+                    // 它已经写完了，写的都没有听到这句话：还没合成好的不念了。
+                    self.write_out(round);
+                    self.scrap();
+                }
                 self.report(round, Step::Joined { id, joined });
             }
+            Thought::Silent { round } => self.end(round, Step::Silent),
             Thought::Ended { round } => self.end(round, Step::Ended),
             Thought::Failed { round } => self.end(round, Step::Failed),
             Thought::Stopped { round } => {
@@ -132,6 +138,13 @@ impl Heart {
             self.sentences(round, sentences);
         } else {
             self.stale(Stale::Brain);
+        }
+    }
+
+    /// 切句攒着的半句交出去；说过结束了的已经交过。
+    fn write_out(&mut self, round: u64) {
+        if self.speech_mut(round).is_some_and(|speech| !speech.ended) {
+            self.write(round, Splitter::finish);
         }
     }
 
@@ -272,7 +285,12 @@ impl Heart {
 
     /// 写好、还没合成好的都不念了：听到人说话以前写的。外面开的、还没有报它开始的一轮留着。
     pub(super) fn scrap(&mut self) {
+        let before = self.unsaid.len();
         self.drop_sentences(|speech| !speech.is_blocked(), |_| true);
+        if let Some((round, ..)) = self.unsaid.get(before) {
+            let (round, step) = (*round, Step::Scrapped);
+            self.later.push_back(Event::Round { round, step });
+        }
     }
 
     /// 让它停、换会话以前：后面等着的外面开的一轮马上报开始，它要回的才跟着手上的一起有结局。

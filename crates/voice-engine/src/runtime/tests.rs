@@ -66,7 +66,14 @@ impl Brain for FakeBrain {
         1
     }
 
-    fn open(&mut self, round: u64, _items: &[u64], _owner: bool, _names: &[String]) -> bool {
+    fn open(
+        &mut self,
+        round: u64,
+        _items: &[u64],
+        _owner: bool,
+        _names: &[String],
+        _unheard: &[u64],
+    ) -> bool {
         note(&self.0, format!("开始 {round}"));
         self.1.send(round).is_ok()
     }

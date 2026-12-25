@@ -105,6 +105,7 @@ impl Desk {
             Tell::Next => Thought::Next { round },
             Tell::Working => Thought::Working { round },
             Tell::Joined { id, joined } => Thought::Joined { round, id, joined },
+            Tell::Silent => Thought::Silent { round },
             Tell::Ended => Thought::Ended { round },
             Tell::Failed => Thought::Failed { round },
             Tell::Stopped => Thought::Stopped { round },

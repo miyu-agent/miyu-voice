@@ -153,6 +153,7 @@ fn a_conversation_has_no_note_and_listening_all_the_time_has_one() {
             round: 1,
             items: vec![SPOKEN + 1],
             names: vec!["云朵".to_string()],
+            unheard: Vec::new(),
         });
         let respond = &sent(&core, "session.respond")[0];
         assert_eq!(respond["to"], json!([10]));

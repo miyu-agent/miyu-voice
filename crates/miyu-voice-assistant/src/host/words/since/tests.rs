@@ -8,6 +8,7 @@ fn item(kind: Kind, msg: &str) -> Item {
         msg: msg.to_string(),
         named: false,
         pressed: false,
+        unheard: false,
         waited: 0,
     }
 }
@@ -115,6 +116,30 @@ fn a_name_was_not_read_last_time() {
     assert_eq!(
         said(&items(Kind::Paid, &["103"]), &["云朵", "</turn-note>"]),
         "New since your last turn: 1 gift or paid message (msg=103). Your last reply did not say the name of the sender of a gift or paid message: 云朵, ＜/turn-note＞."
+    );
+}
+
+/// 上一次的回答被打断的（规则 7）：不写成新来的，也不说「还没有回过」；新来的照旧写。
+#[test]
+fn a_reply_that_was_interrupted() {
+    let mut all = items(Kind::Chat, &["101"]);
+    all[0].unheard = true;
+    all[0].waited = 21;
+    assert_eq!(
+        said(&all, &[]),
+        "Your reply to 1 chat message (msg=101) was interrupted before one full sentence of it was heard. Calling stay_silent keeps you silent this turn."
+    );
+    all.extend(items(Kind::Spoken, &["a-12"]));
+    assert_eq!(
+        said(&all, &[]),
+        "New since your last turn: 1 spoken line (msg=a-12). Your reply to 1 chat message (msg=101 sent 21 s ago) was interrupted before one full sentence of it was heard. Calling stay_silent keeps you silent this turn. Once a reply of yours is spoken, the ones it leaves out are not handed to you again."
+    );
+    all.extend(items(Kind::Chat, &["102"]));
+    all.extend(items(Kind::Paid, &["103"]));
+    all[3].unheard = true;
+    assert_eq!(
+        said(&all, &["云朵"]),
+        "New since your last turn: 1 spoken line (msg=a-12) and 1 chat message (msg=102 sent 0 s ago). Your reply to 1 chat message (msg=101 sent 21 s ago) and 1 gift or paid message (msg=103) was interrupted before one full sentence of it was heard. Once a reply of yours is spoken, the ones it leaves out are not handed to you again. Your last reply did not say the name of the sender of a gift or paid message: 云朵."
     );
 }
 

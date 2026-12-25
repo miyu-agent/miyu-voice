@@ -17,7 +17,7 @@
 //! 5. 并进去得晚、核心为它另开了一轮的：算同一轮，后一轮结束了才报。
 //!
 //! 约定：`voice-turn` 开下一轮以前先打断手上的；没打断成的不用报，等它自己结束或者等满 [`IDLE_MS`]。每一轮最后恰好报一个结束
-//! （[`Tell::Ended`]、[`Tell::Failed`]、[`Tell::Stopped`]），[`Rounds::interrupt`] 打断的不报。
+//! （[`Tell::Ended`]、[`Tell::Silent`]、[`Tell::Failed`]、[`Tell::Stopped`]），[`Rounds::interrupt`] 打断的不报。
 
 use std::collections::BTreeSet;
 
@@ -57,6 +57,8 @@ struct Running {
     void: bool,
     /// 去停过了。
     stopping: bool,
+    /// 它最近写的一条回答里调了 `stay_silent`。
+    silent: bool,
 }
 
 /// 核心那一头的轮：等着开的、手上的最多各一个。
@@ -351,6 +353,7 @@ impl Rounds {
                 let tools = blocks.filter(|block| block["type"] == "tool_call");
                 let names: Vec<&Value> = tools.map(|tool| &tool["name"]).collect();
                 running.tools = names.len();
+                running.silent = names.iter().any(|name| **name == "stay_silent");
                 self.report(Tell::Next);
                 if names.iter().any(|name| **name != "stay_silent") {
                     self.report(Tell::Working);
@@ -362,6 +365,7 @@ impl Rounds {
                 // 后面还有的：核心为并进去得晚的话马上另开一轮；收下了、还没看到落在哪里的。
                 let last = ended.is_some() && running.landing.is_empty();
                 let how = match body["reason"].as_str() {
+                    Some("completed") if running.silent => Tell::Silent,
                     Some("completed" | "step_limit") => Tell::Ended,
                     Some("interrupted") if by_person(event) => Tell::Stopped,
                     _ => Tell::Failed,

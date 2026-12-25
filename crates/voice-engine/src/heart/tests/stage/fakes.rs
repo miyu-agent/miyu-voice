@@ -15,6 +15,7 @@ pub(crate) enum Call {
         items: Vec<u64>,
         owner: bool,
         names: Vec<String>,
+        unheard: Vec<u64>,
     },
     Interrupt(u64),
     Join(u64, u64),
@@ -88,12 +89,20 @@ impl Brain for FakeBrain {
         self.0.id()
     }
 
-    fn open(&mut self, round: u64, items: &[u64], owner: bool, names: &[String]) -> bool {
+    fn open(
+        &mut self,
+        round: u64,
+        items: &[u64],
+        owner: bool,
+        names: &[String],
+        unheard: &[u64],
+    ) -> bool {
         self.0.add(Call::Open {
             round,
             items: items.to_vec(),
             owner,
             names: names.to_vec(),
+            unheard: unheard.to_vec(),
         });
         !*self.0.refuses.lock().unwrap()
     }

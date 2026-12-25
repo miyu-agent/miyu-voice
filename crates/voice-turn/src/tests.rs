@@ -124,7 +124,17 @@ fn open_with(round: u64, items: &[u64], owner: bool, names: &[&str]) -> Action {
         items: items.to_vec(),
         owner,
         names: names.iter().map(|&name| name.to_owned()).collect(),
+        unheard: Vec::new(),
     }
+}
+
+/// 上一次的回答被打断了，`unheard` 这几条又交给它。
+fn again(round: u64, items: &[u64], unheard: &[u64], names: &[&str]) -> Action {
+    let mut open = open_with(round, items, false, names);
+    if let Action::Open { unheard: of, .. } = &mut open {
+        *of = unheard.to_vec();
+    }
+    open
 }
 
 fn say(round: u64, line: u64) -> Action {

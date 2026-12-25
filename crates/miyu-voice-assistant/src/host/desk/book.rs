@@ -42,6 +42,7 @@ impl Booked {
             msg: String::new(),
             named: false,
             pressed: false,
+            unheard: false,
             waited: 0,
         };
         Booked {
@@ -115,6 +116,7 @@ impl Desk {
             msg,
             named: line.named,
             pressed: line.pressed,
+            unheard: false,
             waited: 0,
         };
         self.book(id, seq, item, owner);
@@ -144,15 +146,20 @@ impl Desk {
         self.lines.insert(id, line);
     }
 
-    /// 引擎开了一轮：`items` 一起交给它，`names` 是要补的名字。没记进会话的几条不算；一条都没有的开不了。
-    pub(super) fn begin(&mut self, round: u64, items: &[u64], names: &[String]) {
-        let lines: Vec<&Booked> = items.iter().filter_map(|id| self.lines.get(id)).collect();
+    /// 引擎开了一轮：`items` 一起交给它，`names` 是要补的名字，`unheard` 是上一次的回答被打断的几条。没记进会话的几条不算；一条都没有的开不了。
+    pub(super) fn begin(&mut self, round: u64, items: &[u64], names: &[String], unheard: &[u64]) {
+        let of = items
+            .iter()
+            .filter_map(|id| Some((id, self.lines.get(id)?)));
+        let of: Vec<(&u64, &Booked)> = of.collect();
         let now = (self.clock)();
-        let items = lines.iter().map(|line| Item {
+        let items = of.iter().map(|(id, line)| Item {
             waited: now.saturating_sub(line.came) / 1000,
+            unheard: unheard.contains(id),
             ..line.item.clone()
         });
         let items: Vec<Item> = items.collect();
+        let lines: Vec<&Booked> = of.iter().map(|(_, line)| *line).collect();
         // 唤醒词对话里没有 `stay_silent`，也不写「当前情况」。
         let talk = self.shared.talk();
         let Some(note) = since(&items, if talk { &[] } else { names }, !talk) else {

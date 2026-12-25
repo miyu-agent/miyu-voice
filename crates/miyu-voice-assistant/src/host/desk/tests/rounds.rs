@@ -144,11 +144,56 @@ fn a_round_with_nothing_left_to_trigger_it_starts_from_the_note() {
         round: 2,
         items: vec![40],
         names: vec!["云朵".to_string()],
+        unheard: Vec::new(),
     });
     assert_eq!(
         params(&core, "session.respond")[1],
         json!({"session": "s1", "facts": [{"kind": "voice", "text":
             "<turn-note>New since your last turn: 1 gift or paid message (msg=m40). Your last reply did not say the name of the sender of a gift or paid message: 云朵.</turn-note>"}]})
+    );
+}
+
+/// 回到一半被打断的弹幕和打断它的话一起再交：弹幕当过触发，只有话进 `to`；念到了哪里、没念的几句先记进会话，「当前情况」
+/// 里话是新来的，弹幕是被打断的。
+#[test]
+fn an_interrupted_reply_is_not_told_as_new() {
+    let (core, client, _) = rig();
+    let (mut desk, _, _) = desk(&client);
+    desk.handle(Work::Open);
+    text(&mut desk, 40, Kind::Chat, false);
+    begin(&mut desk, 1, &[40]);
+    push(&mut desk, "s1", started(99, &[40]));
+    let heard = Heard {
+        done: vec![],
+        cut: Some("选甲".to_string()),
+    };
+    desk.handle(Work::Cut {
+        heard: Some(heard),
+        unsaid: vec!["然后重启。".to_string()],
+    });
+    push(&mut desk, "s1", ended(99, "completed"));
+    text(&mut desk, 41, Kind::Spoken, false);
+    desk.handle(Work::Begin {
+        round: 2,
+        items: vec![40, 41],
+        names: Vec::new(),
+        unheard: vec![40],
+    });
+    let notes = params(&core, "session.note");
+    let facts = notes.last().unwrap()["facts"].to_string();
+    assert!(
+        facts.contains("They heard your reply up to: \u{201c}选甲\u{201d}"),
+        "{facts}"
+    );
+    assert!(
+        facts.contains("prepared but not spoken: \u{201c}然后重启。\u{201d}"),
+        "{facts}"
+    );
+    let asked = &params(&core, "session.respond")[1];
+    assert_eq!(asked["to"], json!([41]));
+    assert_eq!(
+        asked["tail"],
+        "<turn-note>New since your last turn: 1 spoken line (msg=m41). Your reply to 1 chat message (msg=m40 sent 0 s ago) was interrupted before one full sentence of it was heard. Calling stay_silent keeps you silent this turn. Once a reply of yours is spoken, the ones it leaves out are not handed to you again.</turn-note>"
     );
 }
 
@@ -343,7 +388,7 @@ fn the_brain_side_answers_at_once_and_hands_everything_over() {
     let shared = Arc::new(Shared::default());
     let (work, queue) = channel();
     let mut brain = TalkBrain::new(work, Arc::clone(&shared));
-    assert!(brain.open(3, &[40, SPOKEN + 1, OUTSIDE + 50, 41], false, &[]));
+    assert!(brain.open(3, &[40, SPOKEN + 1, OUTSIDE + 50, 41], false, &[], &[]));
     assert_eq!(shared.seqs_of(3), [40, 41]);
     *shared.dropping.lock().unwrap() = Unanswered::Stopped;
     brain.settle(40, Outcome::Dropped);

@@ -56,7 +56,9 @@ pub enum Tell {
     Working,
     /// 一句话并进去成没成。
     Joined { id: u64, joined: bool },
-    /// 结束了；一句都没写的就是它选择不说。
+    /// 它调了 `stay_silent`，结束了。
+    Silent,
+    /// 结束了；一句都没写的也是它选择不说。
     Ended,
     /// 出错，结束了。
     Failed,

@@ -65,12 +65,19 @@ impl Brain for Watched {
         id
     }
 
-    fn open(&mut self, round: u64, items: &[u64], owner: bool, names: &[String]) -> bool {
+    fn open(
+        &mut self,
+        round: u64,
+        items: &[u64],
+        owner: bool,
+        names: &[String],
+        unheard: &[u64],
+    ) -> bool {
         let mut book = self.book.lock().unwrap();
         book.count("开");
         book.opened.insert(round);
         assert!(items.iter().all(|id| book.items.contains(id)), "{items:?}");
-        self.brain.open(round, items, owner, names)
+        self.brain.open(round, items, owner, names, unheard)
     }
 
     fn interrupt(&mut self, round: u64) {

@@ -121,6 +121,21 @@ fn only_real_tools_count_as_work() {
     assert_eq!(out, [tell(1, Tell::Next), tell(1, Tell::Working)]);
 }
 
+/// 最后写的那一条里调了 `stay_silent` 的，报它选择不说；后面又写了别的不算。
+#[test]
+fn choosing_to_stay_silent_is_told_apart_from_an_end() {
+    let chosen: &[&[&str]] = &[&["look"], &["stay_silent"]];
+    let spoken: &[&[&str]] = &[&["stay_silent"], &[]];
+    for (wrote_tools, how) in [(chosen, Tell::Silent), (spoken, Tell::Ended)] {
+        let mut stage = Stage::new();
+        stage.runs(1, &[10], 50);
+        for tools in wrote_tools {
+            stage.push(&wrote(50, 49, tools));
+        }
+        assert_eq!(stage.push(&ended(50, "completed")), [tell(1, how)]);
+    }
+}
+
 #[test]
 fn sixty_quiet_seconds_end_a_round_but_not_while_a_tool_runs() {
     let mut stage = Stage::new();
