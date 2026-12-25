@@ -209,7 +209,8 @@ impl Heart {
             named,
             pressed,
         });
-        self.words(line, owner, named, stop);
+        // 按了「对它说」以后的第一句，和叫了名字一样是对它说的。
+        self.words(line, owner, named || pressed, stop);
     }
 
     /// 人说了一句话。不带人声的编号：一段人声里可能切出几句，都认完了另报。

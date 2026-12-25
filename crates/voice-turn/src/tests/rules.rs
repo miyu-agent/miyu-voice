@@ -31,7 +31,9 @@ fn rule_1_words_are_waited_for_three_seconds_and_still_count_later() {
     assert_eq!(stage.after(2_999), []);
     assert_eq!(stage.after(1), [open(1, &[1])]);
     stage.after(500);
-    assert_eq!(stage.heard(2), [interrupt(1), open(2, &[1, 2])]);
+    assert_eq!(stage.heard(2), []);
+    let next = open_with(2, &[2], true, &[]);
+    assert_eq!(stage.answers(1, "回弹幕。"), [say(1, 1), answered(1), next]);
 }
 
 #[test]
@@ -68,30 +70,130 @@ fn rule_1_paid_ones_that_do_not_fit_stay_new() {
 }
 
 #[test]
-fn rule_2_words_void_the_thinking_and_what_it_was_about_stays_new() {
+fn rule_2_words_void_the_thinking_about_words_and_those_stay_new() {
     let mut stage = Stage::default();
-    assert_eq!(stage.text(1), [open(1, &[1])]);
+    let mine = |round, items: &[u64]| open_with(round, items, true, &[]);
+    assert_eq!(stage.says(1), [mine(1, &[1])]);
     stage.voice();
     assert_eq!(stage.wrote(1, 1, "写好了。"), []);
     stage.hush();
     assert_eq!(stage.after(300), []);
-    assert_eq!(stage.heard(2), [interrupt(1), open(2, &[1, 2])]);
+    assert_eq!(stage.heard(2), [interrupt(1), mine(2, &[1, 2])]);
     // 作废了的那一轮晚到的，不理。
     assert_eq!(stage.wrote(1, 2, "旧的。"), []);
     assert_eq!(stage.step(1, Step::Ended), []);
 }
 
+/// 弹幕、礼物、外面来的回报，不管一起要回的有没有人说的话：写好等安静了念，新说的话留给下一轮。
 #[test]
-fn rule_2_800_ms_of_voice_void_the_thinking_without_words() {
+fn rule_2_thinking_about_more_than_words_goes_on_and_the_words_wait() {
+    for kind in 0..2 {
+        let mut stage = Stage::default();
+        stage.voice();
+        if kind == 0 {
+            stage.text(1);
+        } else {
+            stage.on(Event::Paid {
+                id: 1,
+                names: vec![],
+            });
+        }
+        stage.hush();
+        assert_eq!(stage.heard(2), [open(1, &[1, 2])]);
+        assert_eq!(stage.says(3), []);
+        // 很长的一句也不作废。
+        stage.voice();
+        assert_eq!(stage.after(5_000), []);
+        assert_eq!(stage.wrote(1, 1, "写好了。"), []);
+        assert_eq!(stage.wrote(1, 2, "第二句。"), []);
+        stage.hush();
+        assert_eq!(stage.after(300), []);
+        assert_eq!(stage.heard(4), [say(1, 1)]);
+        assert_eq!(stage.read(1, 1), [say(1, 2)]);
+        assert_eq!(stage.step(1, Step::Ended), []);
+        let next = open_with(2, &[3, 4], true, &[]);
+        assert_eq!(stage.read(1, 2), [answered(1), answered(2), next]);
+    }
+}
+
+/// 叫了它（叫名字、按键以后的第一句，不管是谁说的）：出声的时候还不知道，认出字的那一刻才作废。
+#[test]
+fn rule_2_being_called_voids_it_once_the_words_are_known() {
+    for written in [false, true] {
+        let mut stage = Stage::default();
+        stage.text(1);
+        stage.voice();
+        assert_eq!(stage.after(2_000), []);
+        if written {
+            stage.wrote(1, 1, "写好了。");
+            stage.step(1, Step::Ended);
+        }
+        assert_eq!(stage.hush(), []);
+        assert_eq!(stage.after(600), []);
+        let voice = stage.voice;
+        let out = stage.on(Event::Heard {
+            voice,
+            id: 2,
+            owner: false,
+            named: true,
+            stop: false,
+        });
+        // 已经写完了的没有可打断的。
+        let mut want = vec![interrupt(1), open(2, &[1, 2])];
+        want.drain(..usize::from(written));
+        assert_eq!(out, want);
+    }
+}
+
+/// 等着念的时候只有手上这一轮：再来什么、它写完了，都不开别的轮。
+#[test]
+fn rule_2_nothing_else_is_written_while_a_line_waits() {
     let mut stage = Stage::default();
     stage.text(1);
+    stage.voice();
+    stage.wrote(1, 1, "写好了。");
+    assert_eq!(stage.step(1, Step::Ended), []);
+    assert_eq!([stage.text(2), stage.paid(3, "小明")], [[], []]);
+    assert_eq!(stage.after(8_000), []);
+    assert_eq!(stage.turn.state(), State::Think);
+    stage.hush();
+    assert_eq!(stage.heard(4), [say(1, 1)]);
+    let next = open(2, &[2, 3, 4]);
+    assert_eq!(stage.read(1, 1), [answered(1), next]);
+}
+
+/// 一直不停地说：写好以后又认出了一句，还有人在出声，就作废，不留到很久以后。还没写好的接着想。
+#[test]
+fn rule_2_a_written_line_does_not_wait_through_endless_talk() {
+    let mut stage = Stage::default();
+    stage.text(1);
+    stage.voice();
+    // 每一句还没认完，下一句就开始了。
+    for (id, wants) in [(2, vec![]), (3, vec![interrupt(1)])] {
+        stage.after(2_000);
+        if id == 3 {
+            assert_eq!(stage.wrote(1, 1, "写好了。"), []);
+        }
+        stage.hush();
+        stage.after(200);
+        stage.voice();
+        assert_eq!(stage.on(heard(stage.voice - 1, id)), wants);
+    }
+    stage.hush();
+    assert_eq!(stage.unheard(), [open(2, &[1, 2, 3])]);
+}
+
+#[test]
+fn rule_2_800_ms_of_voice_void_the_thinking_about_words() {
+    let mut stage = Stage::default();
+    stage.says(1);
     stage.voice();
     assert_eq!(stage.after(799), []);
     assert_eq!(stage.after(1), [interrupt(1)]);
     assert_eq!(stage.turn.state(), State::Listen);
     assert_eq!(stage.after(5_000), []);
     stage.hush();
-    assert_eq!(stage.unheard(), [open(2, &[1])]);
+    assert_eq!(stage.unheard(), [open_with(2, &[1], true, &[])]);
 }
 
 #[test]
@@ -212,6 +314,18 @@ fn rule_5_words_join_the_work_and_only_the_voice_stops() {
     assert_eq!(stage.wrote(1, 3, "查到了。"), [say(1, 3)]);
     assert_eq!(stage.step(1, Step::Ended), []);
     assert_eq!(stage.read(1, 3), [answered(1), answered(2)]);
+}
+
+/// 想的时候留给下一轮的话，一开始用工具就并进来，不等活做完。
+#[test]
+fn rule_5_words_left_for_later_join_once_the_work_begins() {
+    let mut stage = Stage::default();
+    stage.text(1);
+    assert_eq!(stage.says(2), []);
+    stage.text(3);
+    let join = Action::Join { round: 1, id: 2 };
+    assert_eq!(stage.step(1, Step::Working), [join]);
+    assert_eq!(stage.step(1, Step::Working), []);
 }
 
 #[test]

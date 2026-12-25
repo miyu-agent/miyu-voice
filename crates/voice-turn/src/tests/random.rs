@@ -286,13 +286,18 @@ impl Host {
         }
         self.foreign += 1;
         let round = OUTSIDE + self.foreign;
-        self.running = Some(round);
+        let old = self.running.replace(round);
         self.begun = true;
         self.working = false;
         let after = self.random.within(20, 3_000);
         self.plan(after, Due::Go(round));
         let owner = self.random.chance(40);
         self.feed(Event::Foreign { round, id, owner });
+        // 安静期里当场不要的：手上还没开始写的那一轮接着来。
+        if self.running.is_none() && self.turn.state() == State::Think {
+            self.running = old;
+            self.begun = false;
+        }
     }
 
     /// 一段人声，和它认出来的（也可能一直没有结果）。

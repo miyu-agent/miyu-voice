@@ -133,6 +133,19 @@ def restart(run):
     ok("the note counts all three", "1 spoken line (msg=" in tail and "2 chat messages (msg=" in tail, tail)
 
 
+def waits(run):
+    expect_said(run, "想好了就念。", "再回后来的。")
+    finished(run)
+    ok("nothing is interrupted", not run.interrupts, run.interrupts)
+    first, second = chats(run, "第一条", "第二条")
+    rounds = [items for _, _, items in run.items if first in items or second in items]
+    ok("the first text alone, then the spoken line and the second text", len(rounds) == 2 and rounds[0] == [first]
+       and second in rounds[1] and len(rounds[1]) == 2, rounds)
+    if run.sayings:
+        late = run.sayings[0]["at"] - fed_end(run, 1)
+        ok("it waits for the end of the speech, and not much longer", 0 < late < 4000, late)
+
+
 def silent(run):
     expect_said(run, "回第二条。")
     ok("dropped is pushed with why silent", run.dropped() == [(run.seq("第一条"), "silent")], run.dropped())

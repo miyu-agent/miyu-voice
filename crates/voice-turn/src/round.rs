@@ -109,6 +109,16 @@ impl Round {
         }
     }
 
+    /// 规则 2：要回的不全是人说的话，想的时候有人说话不作废。
+    pub(crate) fn is_kept(&self) -> bool {
+        self.items.iter().any(|item| !item.spoken)
+    }
+
+    /// 规则 2：第一句写好了，又认出了一句话，还有人在出声：再等，念出来就是很久以前的话了。
+    pub(crate) fn is_late(&self, voices: &[Voice]) -> bool {
+        !self.lines.is_empty() && voices.iter().any(|voice| voice.ended.is_none())
+    }
+
     /// 规则 5：有人说话不打断，并进去。
     pub(crate) fn is_at_work(&self) -> bool {
         !self.over && (self.working.is_some() || self.foreign)

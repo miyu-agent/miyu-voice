@@ -65,9 +65,12 @@ scene("both", "主人隔一秒又说一句：听完两句才想，一起回一�
 scene("goon", "它在想的时候主人又说一句：头一句的那一轮作废，两句一起重新想", 45,
       [reply(HOST_SAYS, "头一次写的不该念。", delay=8), reply(HOST2_SAYS, "听完两句才回的。")],
       mic=["silence:14", "HOST", "silence:5", "HOST2"], talk=4)
-scene("restart", "它在想的时候主播说了一句，又来一条：作废，三条一起重新想", 45,
+scene("restart", "它在想怎么回弹幕的时候主播按了「对它说」再说一句，又来一条：作废，三条一起重新想", 45,
       [{"match": HOST2_SAYS, "tool": "stay_silent"}, reply("第一条", "头一次写的不该念。", delay=9), reply("第一条", "重新想过再回的。")],
       # 先说一句把认字的模型叫醒：头一句要另外装模型，慢的时候超过规则 1 等的 3 秒，看到的就是另一件事了。
+      mic=["silence:6", "HOST2", "silence:15", "HOST"], live=[chat(19, "第一条"), chat(25, "第二条", "观众乙")], talk=20)
+scene("waits", "它在想怎么回弹幕的时候主播说了一句，没有叫它：不作废，写好了念；那句话和后来的一条留给下一轮", 50,
+      [{"match": HOST2_SAYS, "tool": "stay_silent"}, reply("第一条", "想好了就念。", delay=6), reply("第二条", "再回后来的。")],
       mic=["silence:6", "HOST2", "silence:15", "HOST"], live=[chat(19, "第一条"), chat(25, "第二条", "观众乙")])
 scene("silent", "一条它选择不说，下一条照常回", 25, [{"match": "第一条", "tool": "stay_silent"}, reply("第二条", "回第二条。")],
       live=[chat(4, "第一条"), chat(10, "第二条", "观众乙")])

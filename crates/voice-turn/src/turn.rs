@@ -116,7 +116,7 @@ impl Turn {
                         quiet: if calls { Quiet::Calls } else { Quiet::Along },
                         ..Item::default()
                     };
-                    self.words(now, item);
+                    self.words(now, item, named);
                 }
             }
             // 规则 4：不管在做什么，只记下。
@@ -179,6 +179,7 @@ impl Turn {
             }),
             Step::Working => {
                 round.working.get_or_insert(now);
+                self.join_heard();
             }
             Step::Ended | Step::Silent => round.over = true,
             Step::Failed => self.fail(now),
@@ -260,10 +261,28 @@ impl Turn {
 
     // ---- 规则 2、3、5：有人说话 ----
 
-    /// 认出了一句话。
-    fn words(&mut self, now: u64, item: Item) {
+    /// 认出了一句话；`named` 是叫了它。
+    fn words(&mut self, now: u64, item: Item, named: bool) {
+        let late = |round: &Round| round.is_late(&self.voices);
+        if self.state() == State::Think && (named || self.round.as_ref().is_some_and(late)) {
+            self.void();
+        }
         self.spoken_to(now);
         self.join(item);
+    }
+
+    /// 规则 2：手上想的作废，要回的仍然算新的。
+    fn void(&mut self) {
+        let items = self.interrupt().unwrap_or_default().items;
+        self.give_back(items);
+    }
+
+    /// 规则 5、9：听到了、还没回的话都并进手上的活。
+    fn join_heard(&mut self) {
+        let heard: Vec<Item> = self.fresh.extract_if(.., |one| one.spoken).collect();
+        for one in heard {
+            self.join(one);
+        }
     }
 
     /// 规则 5：手上的活不停，把这句话并进去；没有活的算新的。
@@ -282,12 +301,8 @@ impl Turn {
     /// 真的有人在说话了：认出了字，或者攒满了。
     fn spoken_to(&mut self, now: u64) {
         match self.state() {
-            State::Listen => {}
-            // 规则 2：作废，要回的仍然算新的。
-            State::Think => {
-                let round = self.interrupt().unwrap_or_default();
-                self.give_back(round.items);
-            }
+            State::Think if !self.round.as_ref().is_some_and(Round::is_kept) => self.void(),
+            State::Listen | State::Think => {}
             // 规则 3：剩下的作废，要回的算回过了。
             State::Speak => {
                 self.cut(now);
@@ -464,12 +479,10 @@ impl Turn {
             self.out.push(Action::Interrupt { round: id });
             return self.fresh.push(item);
         }
-        let thinking = self.state() == State::Think;
-        let mut round = self.interrupt().unwrap_or_default();
-        if thinking {
-            let old = std::mem::take(&mut round);
-            self.give_back(old.items);
+        if self.state() == State::Think {
+            self.void();
         }
+        let mut round = self.interrupt().unwrap_or_default();
         // 还不知道并进去没有的，再并一次。
         let joining = std::mem::take(&mut round.joining);
         let again = |one: &mut Item| joining.contains(&one.id);
@@ -482,9 +495,6 @@ impl Turn {
             over: false,
             ..round
         });
-        let heard: Vec<Item> = self.fresh.extract_if(.., |one| one.spoken).collect();
-        for one in heard {
-            self.join(one);
-        }
+        self.join_heard();
     }
 }

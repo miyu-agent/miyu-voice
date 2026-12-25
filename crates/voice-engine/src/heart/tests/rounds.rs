@@ -31,16 +31,44 @@ fn a_paid_name_is_matched_by_sound_and_asked_for_as_it_was_written() {
     assert_eq!(stage.settled(), [(paid, Outcome::Answered)]);
 }
 
-/// 主人自己打的字当人说的话：打断正在想的。
+/// 主人自己打的字当人说的话：要回的有弹幕的，留给下一轮；要回的全是人说的话，作废。
 #[test]
 fn what_the_owner_types_counts_as_speech() {
     let mut stage = Stage::new();
+    stage.replies(&["回弹幕。"]);
     let chat = stage.chat(0);
-    let id = stage.book.id();
-    let text = "先说我这个".to_string();
-    stage.at(1_000, Msg::Written(Written::Owner { id, text }));
-    assert!(stage.calls().contains(&Call::Interrupt(1)));
-    assert_eq!(stage.opened()[1], (2, vec![chat, id]));
+    let typed = |stage: &mut Stage, at| {
+        let id = stage.book.id();
+        let text = "先说我这个".to_string();
+        stage.at(at, Msg::Written(Written::Owner { id, text }));
+        id
+    };
+    let first = typed(&mut stage, 100);
+    assert!(!stage.calls().contains(&Call::Interrupt(1)));
+    stage.advance(10_000);
+    assert_eq!(stage.opened(), [(1, vec![chat]), (2, vec![first])]);
+    let second = typed(&mut stage, 10_100);
+    assert!(stage.calls().contains(&Call::Interrupt(2)));
+    assert_eq!(stage.opened()[2], (3, vec![first, second]));
+}
+
+/// 按了「对它说」以后的第一句当叫了它：在想怎么回弹幕的作废，两样一起重新想；再下一句不算。
+#[test]
+fn the_first_words_after_the_key_void_the_thinking() {
+    for pressed in [false, true] {
+        let mut stage = Stage::new();
+        let chat = stage.chat(0);
+        if pressed {
+            stage.press(100, Control::Talk(true));
+        }
+        stage.voice(200, 1_000, &[("阿青", "帮我看看这个")]);
+        stage.voice(4_000, 1_000, &[("阿青", "就是这里")]);
+        stage.advance(7_000);
+        assert_eq!(stage.calls().contains(&Call::Interrupt(1)), pressed);
+        assert!(!stage.calls().contains(&Call::Interrupt(2)));
+        assert_eq!(stage.opened()[0], (1, vec![chat]));
+        assert_eq!(stage.opened().len(), 1 + usize::from(pressed));
+    }
 }
 
 /// 头脑收不下的：开轮当出错，过 2 秒再开；并进去的当没并成。都不会等。

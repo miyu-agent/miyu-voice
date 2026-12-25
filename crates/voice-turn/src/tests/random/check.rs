@@ -20,6 +20,25 @@ impl Voice {
     }
 }
 
+/// 一轮有过的事。
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Is {
+    /// 念过它写的。
+    Said,
+    /// 外面开的：接过来的可能是念到一半的，只记听到的话。
+    Foreign,
+    /// 用过工具。
+    Working,
+    /// 写好过一句。
+    Written,
+    /// 不会再写了。
+    Over,
+    /// 要回的不全是人说的话（规则 2）。
+    Kept,
+    /// 听到了该作废它的话：不许再念。
+    Void,
+}
+
 #[derive(Default)]
 struct Round {
     items: Vec<u64>,
@@ -27,10 +46,19 @@ struct Round {
     order: u64,
     /// 并进来了的话。
     joined: BTreeSet<u64>,
-    /// 念过它写的。
-    said: bool,
+    is: BTreeSet<Is>,
+    /// 想的时候听到、留给下一轮的话。
+    later: BTreeSet<u64>,
     /// 完整念完的。
     read: String,
+}
+
+impl Round {
+    /// 还在想：没念过，也没有在用工具。
+    fn is_thinking(&self) -> bool {
+        let working = self.is.contains(&Is::Working) && !self.is.contains(&Is::Over);
+        !working && !self.is.contains(&Is::Said)
+    }
 }
 
 #[derive(Default)]
@@ -49,6 +77,8 @@ pub(super) struct Checks {
     words: Option<(u64, u64)>,
     /// 是人说的一句话。
     spoken: BTreeSet<u64>,
+    /// 这一件事不该作废的一轮（规则 2）。
+    spared: Option<u64>,
     quiet: Option<u64>,
     retry: u64,
     /// 正在念的这一句什么时候念完（报过的）。
@@ -86,6 +116,7 @@ impl Checks {
         if self.quiet.is_some_and(|until| until <= now) {
             self.quiet = None;
         }
+        self.think(event);
         match event {
             Event::Voice { voice } => {
                 let since = now;
@@ -138,6 +169,7 @@ impl Checks {
                 let new = Round {
                     items: vec![*id],
                     order: self.order,
+                    is: BTreeSet::from([Is::Foreign]),
                     ..Round::default()
                 };
                 self.rounds.insert(*round, new);
@@ -168,8 +200,58 @@ impl Checks {
             Step::Joined { id, joined: true } => {
                 one.joined.insert(*id);
             }
-            Step::Failed => self.retry = now + RETRY_MS,
+            Step::Failed => {
+                one.is.insert(Is::Over);
+                self.retry = now + RETRY_MS;
+            }
+            Step::Working => {
+                one.is.insert(Is::Working);
+            }
+            Step::Wrote { .. } => {
+                one.is.insert(Is::Written);
+            }
+            Step::Ended | Step::Silent => {
+                one.is.insert(Is::Over);
+            }
             _ => {}
+        }
+    }
+
+    /// 规则 2 的账：想着的那一轮听到这句话该不该作废。
+    fn think(&mut self, event: &Event) {
+        self.spared = None;
+        let sounding = |known: u64| {
+            let mut all = self.voices.iter();
+            all.any(|(id, voice)| *id != known && voice.ended.is_none())
+        };
+        let (words, called, sounding) = match event {
+            Event::Heard { stop: true, .. } => return,
+            Event::Heard {
+                voice, id, named, ..
+            } => {
+                let own = self.voices.get(voice);
+                let own = own.is_some_and(|one| one.ended.is_none());
+                (Some(*id), *named, own || sounding(*voice))
+            }
+            Event::Voice { .. } | Event::Hush { .. } | Event::Unheard { .. } | Event::Tick => {
+                (None, false, false)
+            }
+            _ => return,
+        };
+        let last = self.rounds.iter_mut().max_by_key(|(_, one)| one.order);
+        let Some((&round, one)) = last.filter(|(_, one)| one.is_thinking()) else {
+            return;
+        };
+        if one.is.contains(&Is::Foreign) {
+            one.later
+                .extend(words.filter(|_| one.is.contains(&Is::Over)));
+            return;
+        }
+        if one.is.contains(&Is::Kept) && !called && !(one.is.contains(&Is::Written) && sounding) {
+            one.later.extend(words);
+            self.spared = Some(round);
+        } else if words.is_some() {
+            one.is.insert(Is::Void);
         }
     }
 
@@ -208,7 +290,13 @@ impl Checks {
                     assert!(self.rounds.values().any(thanked), "{id} 没念到名字");
                 }
             }
-            Action::Interrupt { .. } => self.count("打断"),
+            Action::Interrupt { round } => {
+                assert_ne!(self.spared, Some(*round), "要回弹幕的，说话不作废");
+                self.count("打断");
+                // 安静期里外面开的，当场不要的：手上的还是原来那一轮。
+                self.rounds
+                    .retain(|id, one| id != round || one.order != self.order);
+            }
             Action::Hush => self.ends = None,
             Action::Cut { .. } => self.count("作废一句"),
         }
@@ -231,9 +319,12 @@ impl Checks {
             assert!(items.iter().any(its), "要补的名字是这一轮里的");
             self.count("补名字");
         }
+        let kept = items.iter().any(|id| !self.spoken.contains(id));
+        let kept = kept.then_some(Is::Kept);
         let new = Round {
             items: items.to_vec(),
             order: self.order,
+            is: kept.into_iter().collect(),
             ..Round::default()
         };
         self.rounds.insert(round, new);
@@ -243,20 +334,29 @@ impl Checks {
         assert!(!self.hearing(now), "有人在说话、还没认完，不念");
         self.ends = None;
         let one = &self.rounds[&round];
+        assert!(
+            !one.is.contains(&Is::Void),
+            "第 {round} 轮听到叫它的、等了太久的，不该再念"
+        );
+        let later = one.later.clone();
+        if !later.is_empty() {
+            self.count("写好等到了");
+        }
+        let one = &self.rounds[&round];
         if let Some((order, id)) = self.words {
-            let heard = one.order >= order || one.joined.contains(&id);
+            let heard = one.order >= order || one.joined.contains(&id) || later.contains(&id);
             assert!(heard, "第 {round} 轮没听到最近那句话 {id}");
         }
         // 还没有结局的话，不是这一轮知道的，就是念过的哪一轮回的。
         let its = |id: &u64, (at, one): (&u64, &Round)| {
-            (*at == round || one.said) && one.items.contains(id)
+            (*at == round || one.is.contains(&Is::Said)) && one.items.contains(id)
         };
         for id in &self.spoken {
-            let known = self.rounds.iter().any(|round| its(id, round));
+            let known = later.contains(id) || self.rounds.iter().any(|round| its(id, round));
             assert!(known, "第 {round} 轮不知道还没回的那句话 {id}");
         }
         if let Some(one) = self.rounds.get_mut(&round) {
-            one.said = true;
+            one.is.insert(Is::Said);
         }
         let times = self.said.entry((round, line)).or_default();
         *times += 1;
