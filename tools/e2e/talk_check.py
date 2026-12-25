@@ -10,6 +10,7 @@ from talk_scenes import HOST2_SAYS, HOST_SAYS, LONG, SCENES, SHORT3, THREE
 FAILED = []
 STAY = "Calling stay_silent keeps you silent this turn."
 ANSWERED = "Chat messages someone else has answered, even in part, are finished; nothing is said about them."
+STILL = "Whether they still fit depends on what was said since: a message someone else answered is finished, one that nobody answered is still open."
 # 停下的时候，声音最晚多久没有了（录音里量，毫秒）。
 STOPPED = 400
 QUIET = 30_000
@@ -153,14 +154,15 @@ def thought_over(run, unsaid, *texts):
        and set(seqs) <= set(rounds[1][1]) and len(spoken_part(run, rounds[1][1])) == 1 and len(rounds[1][1]) == len(seqs) + 1, rounds)
     late = rounds[-1][0] - fed_end(run, 1)
     ok("it waits for the end of the speech, and not much longer", 0 < late < 5000, late)
-    asked = "\n".join(text_of(message) for message in run.requests[-1]["messages"])
-    note = f"These sentences were prepared but not spoken: “{unsaid}”. None of them has to be said."
+    asked = run.asked()
+    note = f"Nobody heard these sentences you prepared: “{unsaid}”. {STILL}"
     ok("the model is told once what it prepared, not that it was heard", asked.count(note) == 1 and "heard up to" not in asked
        and "You were interrupted" not in asked, note)
     tail = run.tails()[-1]
     ok("it is told that answered messages are finished, then what it leaves out", 0 < tail.find(ANSWERED) < tail.find("the other ones it leaves out")
        and "has an answer from you" not in tail, tail)
-    ok("it sees the text and the spoken line", texts[0] in asked and HOST_SAYS in asked and "1 spoken line (msg=" in run.tails()[-1], run.tails()[-1])
+    ok("it sees both, and the text it wrote a reply to is not told as new", texts[0] in asked and HOST_SAYS in asked
+       and re.search(r"1 spoken line \(msg=.* You wrote a reply to 1 chat message \(msg=", tail), tail)
 
 
 def outcome(run, text, want):
@@ -219,7 +221,7 @@ def told(run, answer, heard, unsaid, why="You were interrupted while speaking.",
     ok("the model is told once why it stopped, how far it was heard and what was not spoken",
        whole.count(why) == 1 and whole.count("Your reply was heard up to") == 1 and f"heard up to “{heard}" in note
        and whole.count("Not spoken: ") == 1 and f"“{unsaid}" in note.partition("Not spoken: ")[2]
-       and "prepared but not spoken" not in whole and note.count("Changing it, going on with it and dropping it are all fine.") == ways, note or whole[-900:])
+       and "prepared but not spoken" not in whole and "Nobody heard" not in whole and note.count("Changing it, going on with it and dropping it are all fine.") == ways, note or whole[-900:])
 
 
 def cutin(run):
@@ -237,7 +239,7 @@ def cuthost(run):
     expect_said(run, THREE[0], THREE[1], "好的，主播。")
     ok("two rounds, each for what the streamer said", [len(row["to"]) for row in run.opens] == [1, 1], [row["to"] for row in run.opens])
     told(run, "好的，主播。", THREE[0], THREE[2])
-    ok("nothing is said about an unfinished reply to chat", all("unfinished" not in tail for tail in run.tails()), run.tails())
+    ok("nothing is said about a reply to chat", all("You wrote a reply" not in tail for tail in run.tails()), run.tails())
 
 
 def correct(run):
@@ -246,14 +248,14 @@ def correct(run):
 
 
 def given_again(run, text):
-    """那条弹幕交了两次，第二次和主播的一句话一起，写明是被打断的；回了一次。"""
+    """那条弹幕交了两次，第二次和主播的一句话一起，写明那次的回答没有人听到；回了一次。"""
     seq = run.seq(text)
     rounds = [items for _, _, items in run.items if seq in items]
     ok("the text is given twice, the second time with what the streamer said", len(rounds) == 2 and rounds[0] == [seq]
        and len(rounds[1]) == 2 and len(spoken_part(run, rounds[1])) == 1, rounds)
-    tail = next((tail for tail in run.tails() if "Your unfinished reply" in tail), "")
-    ok("the note says which text the unfinished reply was to, only the spoken line is new",
-       "New since your last turn: 1 spoken line (msg=" in tail and "Your unfinished reply was to 1 chat message (msg=" in tail, tail)
+    tail = next((tail for tail in run.tails() if "You wrote a reply" in tail), "")
+    ok("the note says which text the reply nobody heard was to, only the spoken line is new",
+       "New since your last turn: 1 spoken line (msg=" in tail and "You wrote a reply to 1 chat message (msg=" in tail, tail)
     ok("the text is answered once", [one for _, one in run.settled.get(seq, [])] == ["Answered"], run.settled.get(seq))
 
 
@@ -270,6 +272,14 @@ def unread(run):
     ok("the spoken line did not get into the round that had ended", len(run.joins) == 0 or "joined: false" in " ".join(event for _, event, _ in run.turns),
        run.joins)
     given_again(run, "第一条要查")
+
+
+def unaware(run):
+    expect_said(run, "重新说一遍结果。")
+    steps = re.findall("joined: true|step: Wrote|step: Silent", " ".join(event for _, event, _ in run.turns))[1:4]
+    ok("it wrote after a line joined too late, then chose silence, not knowing it went unheard", steps == ["joined: true", "step: Wrote", "step: Silent"], steps)
+    given_again(run, "第一条要查")
+    ok("before it thinks again it is told that nobody heard it", run.asked().count(f"Nobody heard these sentences you prepared: “头一次写的不该念。”. {STILL}") == 1, run.asked()[-900:])
 
 
 def press(run):
@@ -386,7 +396,8 @@ def saytext(run):
 
 def banned(run):
     expect_said(run, "第一句很正常。", "第三句也正常。", "第三条看到了。")
-    ok("three sentences are withheld", len([e for e in run.events if e["kind"] == "withheld"]) == 3, [e["kind"] for e in run.events].count("withheld"))
+    ok("three sentences are withheld", [e["kind"] for e in run.events].count("withheld") == 3)
+    ok("withheld sentences are told as facts, not as open", "were prepared but not spoken: “" in run.asked() and "Nobody heard" not in run.asked(), run.asked()[-600:])
     ok("no caption shows the word", not any("样本禁词" in json.dumps(e, ensure_ascii=False) for e in run.events if e["kind"] == "saying"))
 
 

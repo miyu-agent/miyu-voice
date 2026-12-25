@@ -119,27 +119,27 @@ fn a_name_was_not_read_last_time() {
     );
 }
 
-/// 上一次的回答被打断的（规则 7）：不写成新来的；新来的照旧写。
+/// 上一次的回答没有人听到的（规则 2、7）：不写成新来的；新来的照旧写。
 #[test]
-fn a_reply_that_was_interrupted() {
+fn a_reply_that_nobody_heard() {
     let mut all = items(Kind::Chat, &["101"]);
     all[0].unheard = true;
     all[0].waited = 21;
     assert_eq!(
         said(&all, &[]),
-        "Your unfinished reply was to 1 chat message (msg=101). Calling stay_silent keeps you silent this turn. Chat messages someone else has answered, even in part, are finished; nothing is said about them."
+        "You wrote a reply to 1 chat message (msg=101), but nobody heard a full sentence of it. Calling stay_silent keeps you silent this turn. Chat messages someone else has answered, even in part, are finished; nothing is said about them."
     );
     all.extend(items(Kind::Spoken, &["a-12"]));
     assert_eq!(
         said(&all, &[]),
-        "New since your last turn: 1 spoken line (msg=a-12). Your unfinished reply was to 1 chat message (msg=101 sent 21 s ago). Calling stay_silent keeps you silent this turn. Chat messages someone else has answered, even in part, are finished; nothing is said about them. Once a reply of yours is spoken, the other ones it leaves out are not handed to you again."
+        "New since your last turn: 1 spoken line (msg=a-12). You wrote a reply to 1 chat message (msg=101 sent 21 s ago), but nobody heard a full sentence of it. Calling stay_silent keeps you silent this turn. Chat messages someone else has answered, even in part, are finished; nothing is said about them. Once a reply of yours is spoken, the other ones it leaves out are not handed to you again."
     );
     all.extend(items(Kind::Chat, &["102"]));
     all.extend(items(Kind::Paid, &["103"]));
     all[3].unheard = true;
     assert_eq!(
         said(&all, &["云朵"]),
-        "New since your last turn: 1 spoken line (msg=a-12) and 1 chat message (msg=102 sent 0 s ago). Your unfinished reply was to 1 chat message (msg=101 sent 21 s ago) and 1 gift or paid message (msg=103). Chat messages someone else has answered, even in part, are finished; nothing is said about them. Once a reply of yours is spoken, the other ones it leaves out are not handed to you again. Your last reply did not say the name of the sender of a gift or paid message: 云朵."
+        "New since your last turn: 1 spoken line (msg=a-12) and 1 chat message (msg=102 sent 0 s ago). You wrote a reply to 1 chat message (msg=101 sent 21 s ago) and 1 gift or paid message (msg=103), but nobody heard a full sentence of it. Chat messages someone else has answered, even in part, are finished; nothing is said about them. Once a reply of yours is spoken, the other ones it leaves out are not handed to you again. Your last reply did not say the name of the sender of a gift or paid message: 云朵."
     );
 }
 

@@ -104,8 +104,8 @@ impl Brain for Watched {
         self.brain.settle(id, outcome);
     }
 
-    fn cut(&mut self, round: u64, heard: Option<&Heard>, unsaid: &[String]) {
-        self.brain.cut(round, heard, unsaid);
+    fn cut(&mut self, round: u64, heard: Option<&Heard>, unsaid: &[String], lost: &[String]) {
+        self.brain.cut(round, heard, unsaid, lost);
     }
 
     fn owners(&self) -> Option<Vec<String>> {

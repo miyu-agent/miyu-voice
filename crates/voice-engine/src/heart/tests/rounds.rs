@@ -77,6 +77,45 @@ fn a_reply_written_without_hearing_the_talk_is_not_spoken() {
     }
 }
 
+/// 写好了、还在合成，主播叫了它：作废重新想。弹幕写过回答，没有人听到；主播的话不算，念完过一句的也不算。
+#[test]
+fn a_text_whose_answer_was_still_being_synthesized_is_marked_unheard() {
+    let last = |stage: &Stage| {
+        let opened = stage.pick(|call| match call {
+            Call::Open { items, unheard, .. } => Some((items, unheard)),
+            _ => None,
+        });
+        opened.last().cloned().expect("开过")
+    };
+    let mut stage = Stage::new();
+    stage.auto_synth = false;
+    stage.voice(0, 1_000, &[("阿青", "今天先到这里吧")]);
+    let chat = stage.chat_saying(500, "壁纸哪里找的");
+    stage.advance(3_000);
+    let first = chat + 1;
+    assert_eq!(last(&stage), (vec![chat, first], vec![]));
+    stage.text(3_100, 1, "回弹幕。后面还没写完");
+    let line = stage.say(3_200, "小满，等一下");
+    assert_eq!(last(&stage), (vec![chat, first, line], vec![chat]));
+    assert_eq!(stage.unsaid(), ["回弹幕。"]);
+
+    // 做满两分钟收住的时候，前一句念完了，或者正等着没人说话、后来念完了：下一轮只补名字。
+    for made in [200, 119_950] {
+        let mut stage = Stage::new();
+        stage.auto_synth = false;
+        let gift = stage.paid(0, &["阿花"]);
+        stage.think(50, Thought::Working { round: 1 });
+        stage.text(100, 1, "谢谢你的礼物。祝你开心。后面还没写完");
+        stage.voice(119_600, 700, &[("阿青", "")]);
+        stage.synth(made, Ok(500));
+        stage.advance(125_000);
+        assert_eq!(stage.plays(), ["谢谢你的礼物。"]);
+        assert_eq!(stage.unsaid(), ["祝你开心。"]);
+        assert_eq!(last(&stage), (vec![gift], vec![]));
+        assert_eq!(stage.opened().len(), 2);
+    }
+}
+
 /// 按了「对它说」以后的第一句当叫了它：在想怎么回弹幕的作废，两样一起重新想；再下一句不算。
 #[test]
 fn the_first_words_after_the_key_void_the_thinking() {

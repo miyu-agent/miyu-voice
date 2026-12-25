@@ -32,6 +32,38 @@ impl Given {
             played: 0,
         }
     }
+
+    /// 这一轮的，完整念完了。
+    pub(super) fn is_read(&self, round: u64) -> bool {
+        self.round == round && self.done
+    }
+}
+
+/// 没念的一句。
+pub(super) struct Unsaid {
+    pub(super) round: u64,
+    id: u64,
+    text: String,
+    /// 念不出来的：带了禁词、合成不出来、放不下。不然是有人说话、停下了才没念。
+    pub(super) lost: bool,
+}
+
+impl Unsaid {
+    pub(super) fn new(round: u64, id: u64, text: &str) -> Unsaid {
+        Unsaid {
+            round,
+            id,
+            text: text.to_string(),
+            lost: false,
+        }
+    }
+
+    pub(super) fn lost(round: u64, id: u64, text: &str) -> Unsaid {
+        Unsaid {
+            lost: true,
+            ..Unsaid::new(round, id, text)
+        }
+    }
 }
 
 /// 交给嘴的一次播放。
@@ -99,8 +131,7 @@ impl Heart {
             self.mark(round, crate::RoundState::Interrupted);
             self.said(line, false);
         }
-        let done = |given: &&Given| given.round == round && given.done;
-        let done = self.given.iter().filter(done);
+        let done = self.given.iter().filter(|given| given.is_read(round));
         let mut heard = Heard {
             done: done.map(|given| given.text.clone()).collect(),
             stopped,
@@ -137,7 +168,7 @@ impl Heart {
             let (round, id) = (given.round, given.id);
             if given.clip.is_some() && !self.turn.is_unread(round, id) {
                 given.clip = None;
-                self.unsaid.push((round, id, given.text.clone()));
+                self.unsaid.push(Unsaid::new(round, id, &given.text));
             }
         }
         self.unsaid.len() > before
@@ -147,17 +178,23 @@ impl Heart {
     pub(super) fn tell(&mut self) {
         let mut reached = self.reached.take();
         let mut unsaid = std::mem::take(&mut self.unsaid);
-        unsaid.sort_by_key(|(round, id, _)| (*round, *id));
+        unsaid.sort_by_key(|one| (one.round, one.id));
         unsaid.drain(..unsaid.len().saturating_sub(GIVEN_MAX));
-        for part in unsaid.chunk_by(|one, next| one.0 == next.0) {
-            let round = part[0].0;
+        for part in unsaid.chunk_by(|one, next| one.round == next.round) {
+            let round = part[0].round;
             let heard = reached.take_if(|(of, _)| *of == round);
-            let texts: Vec<String> = part.iter().map(|(_, _, text)| text.clone()).collect();
             let heard = heard.as_ref().map(|(_, heard)| heard);
-            self.brain.cut(round, heard, &texts);
+            // 说到一半停下的，没念的几句都写在那一条里。
+            let is_lost = |one: &&Unsaid| one.lost && heard.is_none();
+            let (lost, unsaid): (Vec<&Unsaid>, _) = part.iter().partition(is_lost);
+            let [unsaid, lost] = [unsaid, lost].map(|of| {
+                let texts = of.into_iter().map(|one| one.text.clone());
+                texts.collect::<Vec<_>>()
+            });
+            self.brain.cut(round, heard, &unsaid, &lost);
         }
         if let Some((round, heard)) = reached {
-            self.brain.cut(round, Some(&heard), &[]);
+            self.brain.cut(round, Some(&heard), &[], &[]);
         }
     }
 
@@ -197,6 +234,7 @@ impl Heart {
                 if let Some(given) = self.line(line) {
                     (given.done, given.clip) = (true, None);
                 }
+                self.drafted.clear();
                 self.over(true);
             }
             Spoken::Failed { error, .. } => self.play_failed(error),
@@ -223,7 +261,7 @@ impl Heart {
             self.log.record(&Entry::PlayFailed { id: line, error });
             if let Some(given) = self.line(line) {
                 given.clip = None;
-                let text = (given.round, line, given.text.clone());
+                let text = Unsaid::lost(given.round, line, &given.text);
                 self.unsaid.push(text);
             }
         }

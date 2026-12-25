@@ -152,6 +152,7 @@ fn a_switch_stops_the_old_round_and_late_news_about_it_is_dropped() {
     desk.handle(Work::Cut {
         heard: Some(Heard::default()),
         unsaid: vec!["从前。".to_string()],
+        lost: Vec::new(),
     });
     scene(&mut desk, request(true, "live-1", "fake-live")).unwrap();
     assert_eq!(engine.take(), [Thought::Failed { round: 1 }]);

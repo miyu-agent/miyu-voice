@@ -104,6 +104,10 @@ class Run:
         opened = {round_ for _, round_, items in self.items if seq in items}
         return sorted(opened | {row["round"] for row in self.responds if seq in (row.get("to") or [])})
 
+    def asked(self):
+        """最后一次请求里的字，全部接起来。"""
+        return "\n".join(text_of(message) for message in self.requests[-1]["messages"])
+
     def tails(self):
         """每一轮写给它的「当前情况」，照先后。"""
         out = [(event["ms"], event["body"].get("tail") or "") for events in self.sessions.values() for event in events

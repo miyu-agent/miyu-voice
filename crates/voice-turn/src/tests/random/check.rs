@@ -191,6 +191,7 @@ impl Checks {
             Step::Read { line } => one.read.push_str(&self.wrote[&(round, *line)]),
             Step::Joined { id, joined: true } => {
                 one.joined.insert(*id);
+                one.is.remove(&Is::Deaf);
             }
             Step::Joined { .. } => {
                 one.is.insert(Is::Shut);
@@ -200,17 +201,18 @@ impl Checks {
                 one.is.insert(Is::Over);
                 self.retry = now + RETRY_MS;
             }
-            Step::Working => {
-                one.is.insert(Is::Working);
+            Step::Working => one.is.extend([Is::Working]),
+            Step::Wrote { .. } => one.is.extend([Is::Written]),
+            Step::Scrapped => one.is.extend((!left).then_some(Is::Deaf)),
+            Step::Silent => {
+                let knew = !one.is.contains(&Is::Deaf);
+                one.is.extend(knew.then_some(Is::Silent));
+                one.is.insert(Is::Over);
             }
-            Step::Wrote { .. } => {
-                one.is.insert(Is::Written);
-            }
-            Step::Silent => one.is.extend([Is::Over, Is::Silent]),
             Step::Ended => {
                 one.is.insert(Is::Over);
             }
-            _ => {}
+            Step::Reading { .. } => {}
         }
     }
 
@@ -268,7 +270,8 @@ impl Checks {
         let its: Vec<&Round> = self.rounds.values().filter(its).collect();
         let is = |what: Is| its.iter().any(|one| one.is.contains(&what));
         let unread = |one: &&Round| one.read.is_empty() || !(strict || one.order == last);
-        is(Is::Wrote) && !(strict && is(Is::Silent)) && its.iter().all(unread)
+        let began = strict || its.iter().any(|one| one.began());
+        is(Is::Wrote) && began && !(strict && is(Is::Silent)) && its.iter().all(unread)
     }
 
     /// 规则 7：没念完一整句、没让它停、不是它选择不说的弹幕，再来的次数用完以前一定会再交，所以这时候不会有结局。
@@ -297,7 +300,6 @@ impl Checks {
                 self.count("开");
                 for id in unheard {
                     assert!(items.contains(id));
-                    // 又想的时候作废了的会多数一次，只会少报，不会错报。
                     if self.is_unheard(*id, false) {
                         self.count("没念完再交");
                         let again = self.chats.entry(*id).or_default();

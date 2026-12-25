@@ -45,7 +45,9 @@ pub(super) enum Is {
     Behind,
     /// 出错了：头一次的不念、等一等重来，再错的照念，都不看想的时候听到过什么（规则 8）。
     Failed,
-    /// 它选择不说。
+    /// 做的时候写好的作废了，还没有新的话并进去：它不知道没念。
+    Deaf,
+    /// 它听到了新的话、或者没有作废过，自己选择不说。
     Silent,
 }
 
@@ -68,6 +70,12 @@ impl Round {
     pub(super) fn is_thinking(&self) -> bool {
         let working = self.is.contains(&Is::Working) && !self.is.contains(&Is::Over);
         !working && !self.is.contains(&Is::Said)
+    }
+
+    /// 念的、做的时候作废的才算「没念完再交」；还没开口就重新想的另外数。
+    pub(super) fn began(&self) -> bool {
+        let is = [Is::Said, Is::Working, Is::Foreign];
+        is.iter().any(|one| self.is.contains(one))
     }
 
     /// 该开口了：写好了、没作废、没有在等什么。

@@ -1,4 +1,4 @@
-//! 规则 2：写好了要开口时，想的时候有人说过它没听到的话，不念，重新想。
+//! 规则 2：写好了要开口时，想的时候有人说过它没听到的话，不念，重新想；要回的弹幕写明它写过回答，没有人听到。
 
 use super::{Stage, again, answered, cut, dropped, interrupt, open, say, stopped};
 use crate::{AGAIN_MAX, Action, Event, Step};
@@ -13,7 +13,7 @@ fn rule_2_a_line_written_without_hearing_the_talk_is_thought_over() {
             stage.text(1);
         }
         assert_eq!(stage.says(2), [], "没写好的接着想");
-        let over = [interrupt(1), open(2, &[1, 2])];
+        let over = [interrupt(1), again(2, &[1, 2], &[1], &[])];
         assert_eq!(stage.wrote(1, 1, "写好了。"), over);
         assert_eq!(stage.wrote(2, 1, "谢谢小明。"), [say(2, 1)]);
         stage.step(2, Step::Ended);
@@ -31,7 +31,7 @@ fn rule_2_a_finished_round_waiting_for_the_end_of_the_talk_too() {
     stage.step(1, Step::Ended);
     stage.text(2);
     stage.hush();
-    assert_eq!(stage.heard(3), [open(2, &[1, 2, 3])]);
+    assert_eq!(stage.heard(3), [again(2, &[1, 2, 3], &[1], &[])]);
 }
 
 /// 用过工具、写完了，等人说完才能念的也一样：活已经结束，那句话并不进去，它没听到。
@@ -44,7 +44,7 @@ fn rule_2_a_round_that_has_finished_its_work_too() {
     stage.wrote(1, 1, "查到了。");
     stage.step(1, Step::Ended);
     stage.hush();
-    assert_eq!(stage.heard(2), [open(2, &[1, 2])]);
+    assert_eq!(stage.heard(2), [again(2, &[1, 2], &[1], &[])]);
 }
 
 /// 没有认出字的不算；想以前就说完的，它听到了。
@@ -72,7 +72,7 @@ fn rule_2_after_two_more_thoughts_it_speaks() {
         let id = 10 + round;
         items.push(id);
         assert_eq!(stage.says(id), []);
-        let over = [interrupt(round), open(round + 1, &items)];
+        let over = [interrupt(round), again(round + 1, &items, &[1], &[])];
         assert_eq!(stage.wrote(round, 1, "写好了。"), over);
     }
     let round = u64::from(AGAIN_MAX) + 1;

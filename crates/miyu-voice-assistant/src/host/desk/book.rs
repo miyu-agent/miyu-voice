@@ -146,7 +146,7 @@ impl Desk {
         self.lines.insert(id, line);
     }
 
-    /// 引擎开了一轮：`items` 一起交给它，`names` 是要补的名字，`unheard` 是上一次的回答被打断的几条。没记进会话的几条不算；一条都没有的开不了。
+    /// 引擎开了一轮：`items` 一起交给它，`names` 是要补的名字，`unheard` 是上一次的回答没有人听到的几条。没记进会话的几条不算；一条都没有的开不了。
     pub(super) fn begin(&mut self, round: u64, items: &[u64], names: &[String], unheard: &[u64]) {
         let of = items
             .iter()
@@ -194,12 +194,16 @@ impl Desk {
     }
 
     /// 没念完的：攒着，开下一轮以前记（施工 LV-76：由它听过以后自己决定接着说什么）。
-    pub(super) fn cut(&mut self, heard: Option<&Heard>, unsaid: &[String]) {
-        match heard {
-            Some(heard) => self.facts.push(words::interrupted(heard, unsaid)),
-            None if unsaid.is_empty() => {}
-            None => self.facts.push(words::unsaid(unsaid)),
+    pub(super) fn cut(&mut self, heard: Option<&Heard>, unsaid: &[String], lost: &[String]) {
+        if let Some(heard) = heard {
+            return self.facts.push(words::interrupted(heard, unsaid));
         }
+        let of = [
+            (lost, words::lost as fn(&[String]) -> String),
+            (unsaid, words::unsaid),
+        ];
+        let of = of.iter().filter(|(texts, _)| !texts.is_empty());
+        self.facts.extend(of.map(|(texts, fact)| fact(texts)));
     }
 
     /// 一条有结局了：没有回的文字推字幕事件 `dropped`。

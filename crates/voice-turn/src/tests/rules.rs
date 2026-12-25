@@ -33,7 +33,7 @@ fn rule_1_words_are_waited_for_three_seconds_and_still_count_later() {
     stage.after(500);
     assert_eq!(stage.heard(2), []);
     // 它没听到这句，写好了不念，一起重新想（规则 2）。
-    let next = [interrupt(1), open(2, &[1, 2])];
+    let next = [interrupt(1), again(2, &[1, 2], &[1], &[])];
     assert_eq!(stage.wrote(1, 1, "回弹幕。"), next);
 }
 
@@ -109,7 +109,7 @@ fn rule_2_thinking_about_more_than_words_goes_on_and_the_words_wait() {
         assert_eq!(stage.wrote(1, 2, "第二句。"), []);
         stage.hush();
         assert_eq!(stage.after(300), []);
-        let next = [interrupt(1), open(2, &[1, 2, 3, 4])];
+        let next = [interrupt(1), again(2, &[1, 2, 3, 4], &[1], &[])];
         assert_eq!(stage.heard(4), next);
         // 这一次全听到了。
         assert_eq!(stage.wrote(2, 1, "写好了。"), [say(2, 1)]);
@@ -144,9 +144,12 @@ fn rule_2_being_called_voids_it_once_the_words_are_known() {
             same: false,
             stop: false,
         });
-        // 已经写完了的没有可打断的。
-        let mut want = vec![interrupt(1), open(2, &[1, 2])];
-        want.drain(..usize::from(written));
+        // 已经写完了的没有可打断的；写好过的，写明没有人听到。
+        let want = if written {
+            vec![again(2, &[1, 2], &[1], &[])]
+        } else {
+            vec![interrupt(1), open(2, &[1, 2])]
+        };
         assert_eq!(out, want);
     }
 }
@@ -174,7 +177,8 @@ fn rule_2_words_about_the_same_thing_void_it() {
     stage.voice();
     stage.wrote(1, 1, "写好了。");
     assert_eq!(stage.hush(), []);
-    assert_eq!(same(&mut stage, 2), [interrupt(1), open(2, &[1, 2])]);
+    let next = again(2, &[1, 2], &[1], &[]);
+    assert_eq!(same(&mut stage, 2), [interrupt(1), next]);
     assert_eq!(stage.wrote(2, 1, "补一句。"), [say(2, 1)]);
     stage.voice();
     stage.hush();
@@ -223,7 +227,7 @@ fn rule_2_a_written_line_does_not_wait_through_endless_talk() {
         assert_eq!(stage.on(heard(stage.voice - 1, id)), wants);
     }
     stage.hush();
-    assert_eq!(stage.unheard(), [open(2, &[1, 2, 3])]);
+    assert_eq!(stage.unheard(), [again(2, &[1, 2, 3], &[1], &[])]);
 }
 
 #[test]

@@ -263,6 +263,28 @@ fn rule_7_a_text_it_chose_not_to_answer_does_not_come_back() {
     assert_eq!(stage.after(60_000), []);
 }
 
+/// 话并进来以后写好的又作废了，它还不知道：那时候不说的，是以为念过了，照样再交，写明没有人听到。
+#[test]
+fn rule_7_it_did_not_choose_silence_when_it_thought_it_had_spoken() {
+    let mut stage = Stage::default();
+    stage.text(1);
+    stage.step(1, Step::Working);
+    stage.says(2);
+    stage.step(
+        1,
+        Step::Joined {
+            id: 2,
+            joined: true,
+        },
+    );
+    stage.voice();
+    stage.step(1, Step::Scrapped);
+    assert_eq!(stage.step(1, Step::Silent), [answered(2)]);
+    stage.hush();
+    assert_eq!(stage.unheard(), [again(2, &[1], &[1], &[])]);
+    assert_eq!(stage.step(2, Step::Silent), [settle(1, Outcome::Silent)]);
+}
+
 #[test]
 fn rule_7_a_text_that_was_stopped_does_not_come_back() {
     for (stop, cut) in [

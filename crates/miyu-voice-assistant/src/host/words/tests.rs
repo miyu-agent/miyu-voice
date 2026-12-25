@@ -1,6 +1,6 @@
 use voice_engine::Heard;
 
-use super::{interrupted, unsaid};
+use super::{interrupted, lost, unsaid};
 
 mod people;
 
@@ -51,6 +51,11 @@ fn unsaid_sentences_are_quoted_in_order() {
     let texts = ["第三句。".to_string(), "第四句。".to_string()];
     assert_eq!(
         unsaid(&texts),
-        "These sentences were prepared but not spoken: \u{201c}第三句。\u{201d} \u{201c}第四句。\u{201d}. None of them has to be said."
+        "Nobody heard these sentences you prepared: \u{201c}第三句。\u{201d} \u{201c}第四句。\u{201d}. Whether they still fit depends on what was said since: a message someone else answered is finished, one that nobody answered is still open."
+    );
+    // 念不出来的只写事实。
+    assert_eq!(
+        lost(&texts),
+        "These sentences were prepared but not spoken: \u{201c}第三句。\u{201d} \u{201c}第四句。\u{201d}."
     );
 }

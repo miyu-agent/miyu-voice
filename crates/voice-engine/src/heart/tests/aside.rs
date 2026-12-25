@@ -61,7 +61,7 @@ fn brackets_are_stripped_before_the_banned_words() {
     assert_eq!(stage.plays(), ["照常念。"]);
     assert_eq!(stage.shown(), ["照常念。"]);
     assert_eq!(stage.logged(|e| matches!(e, Entry::Withheld { .. })), 1);
-    assert_eq!(stage.unsaid(), ["样本禁词在外面。"]);
+    assert_eq!(stage.unspeakable(), ["样本禁词在外面。"]);
 }
 
 #[test]

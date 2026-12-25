@@ -44,7 +44,7 @@ impl Turn {
         if let Some(round) = self.round.take_if(retry) {
             self.failed = true;
             self.retry = Some(now + RETRY_MS);
-            self.give_back(round.items);
+            self.give_back(round.unsaid());
         } else if let Some(round) = &mut self.round {
             round.over = true;
             round.tells(Told::Yes);

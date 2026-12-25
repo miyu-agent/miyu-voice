@@ -33,7 +33,7 @@ impl Brain for Rounds {
         false
     }
     fn settle(&mut self, _id: u64, _outcome: Outcome) {}
-    fn cut(&mut self, _round: u64, _heard: Option<&Heard>, _unsaid: &[String]) {}
+    fn cut(&mut self, _: u64, _: Option<&Heard>, _: &[String], _: &[String]) {}
     fn owners(&self) -> Option<Vec<String>> {
         None
     }

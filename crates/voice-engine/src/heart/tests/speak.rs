@@ -214,7 +214,7 @@ fn a_failed_synthesis_is_skipped_and_a_success_resets_the_count() {
     }
     stage.advance(20_000);
     assert_eq!(stage.plays(), ["三。", "六。"]);
-    assert_eq!(stage.unsaid(), ["一。", "二。", "四。", "五。"]);
+    assert_eq!(stage.unspeakable(), ["一。", "二。", "四。", "五。"]);
     assert_eq!(stage.logged(|e| *e == Entry::Muted { round }), 0);
     assert_eq!(stage.settled(), [(id, Outcome::Answered)]);
 }
@@ -231,7 +231,7 @@ fn three_failures_in_a_row_stop_the_round_from_synthesizing() {
     assert!(stage.calls().contains(&Call::Forget(round)));
     stage.advance(20_000);
     assert_eq!(stage.plays(), ["一。"]);
-    assert_eq!(stage.unsaid(), ["二。", "三。", "四。", "五。"]);
+    assert_eq!(stage.unspeakable(), ["二。", "三。", "四。", "五。"]);
     assert_eq!(stage.settled(), [(id, Outcome::Answered)]);
 }
 
@@ -294,7 +294,7 @@ fn a_sentence_the_mouth_cannot_play_does_not_stop_the_rest() {
     stage.at(3_100, crate::Msg::Mouth(Spoken::Failed { id: 1, error }));
     assert_eq!(stage.plays(), ["一。", "二。"]);
     stage.at(5_000, crate::Msg::Mouth(Spoken::Ended { id: 2 }));
-    assert_eq!(stage.unsaid(), ["一。"]);
+    assert_eq!(stage.unspeakable(), ["一。"]);
     assert_eq!(stage.heart.state(), State::Listen);
 }
 

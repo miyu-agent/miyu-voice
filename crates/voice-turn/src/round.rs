@@ -55,7 +55,7 @@ pub(crate) struct Item {
     pub(crate) again: u8,
     /// 规则 2：写好了没念，连同想的时候听到的话重新想过几次。和 `again` 分开数，用完了就照念，不会丢。
     pub(crate) anew: u8,
-    /// 上一次回它的话被打断了，一整句都没念完。
+    /// 上一次回它的话一整句都没有人听到：被打断了，或者写好了没念就重新想（规则 2、7）。
     pub(crate) unheard: bool,
 }
 
@@ -114,6 +114,8 @@ pub(crate) struct Round {
     /// 完整念完的几句。
     pub(crate) read: Vec<String>,
     pub(crate) told: Told,
+    /// 有写好的作废了，之后还没有新的话并进来：它不知道那几句没念。
+    pub(crate) unaware: bool,
     /// 什么时候开始用工具。
     pub(crate) working: Option<u64>,
     /// 外面开的。
@@ -137,6 +139,17 @@ impl Round {
 
     pub(crate) fn tells(&mut self, told: Told) {
         self.told = self.told.max(told);
+        self.unaware |= told == Told::Cut;
+    }
+
+    /// 还没开口就不要这一轮了：要回的仍然算新的；写好过的，弹幕、付费的记下回答没有人听到。
+    pub(crate) fn unsaid(self) -> Vec<Item> {
+        let written = !self.lines.is_empty();
+        let mut items = self.items;
+        for item in items.iter_mut().filter(|item| item.from == From::Chat) {
+            item.unheard |= written;
+        }
+        items
     }
 
     /// 规则 2：要回的不全是人说的话，想的时候有人说话不作废。

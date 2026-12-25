@@ -93,6 +93,7 @@ fn what_was_heard_is_noted_after_the_old_turn_has_stopped_and_before_the_next_on
             stopped: false,
         }),
         unsaid: vec!["第三句。".to_string()],
+        lost: Vec::new(),
     });
     begin(&mut desk, 4, &[SPOKEN + 1, SPOKEN + 2]);
     let since = |core| -> Vec<String> {
@@ -171,6 +172,7 @@ fn an_interrupted_reply_is_not_told_as_new() {
     desk.handle(Work::Cut {
         heard: Some(heard),
         unsaid: vec!["然后重启。".to_string()],
+        lost: Vec::new(),
     });
     push(&mut desk, "s1", ended(99, "completed"));
     text(&mut desk, 41, Kind::Spoken, false);
@@ -194,8 +196,34 @@ fn an_interrupted_reply_is_not_told_as_new() {
     assert_eq!(asked["to"], json!([41]));
     assert_eq!(
         asked["tail"],
-        "<turn-note>New since your last turn: 1 spoken line (msg=m41). Your unfinished reply was to 1 chat message (msg=m40 sent 0 s ago). Calling stay_silent keeps you silent this turn. Chat messages someone else has answered, even in part, are finished; nothing is said about them. Once a reply of yours is spoken, the other ones it leaves out are not handed to you again.</turn-note>"
+        "<turn-note>New since your last turn: 1 spoken line (msg=m41). You wrote a reply to 1 chat message (msg=m40 sent 0 s ago), but nobody heard a full sentence of it. Calling stay_silent keeps you silent this turn. Chat messages someone else has answered, even in part, are finished; nothing is said about them. Once a reply of yours is spoken, the other ones it leaves out are not handed to you again.</turn-note>"
     );
+}
+
+/// 没开口就没念的分两种，各记一条：念不出来的只写事实，有人说话才没念的写明没有人听到。
+#[test]
+fn what_nobody_heard_and_what_could_not_be_spoken_are_told_apart() {
+    let (core, client, _) = rig();
+    let (mut desk, _, _) = desk(&client);
+    desk.handle(Work::Open);
+    text(&mut desk, 40, Kind::Chat, false);
+    desk.handle(Work::Cut {
+        heard: None,
+        unsaid: vec!["作废的。".to_string()],
+        lost: vec!["拦下的。".to_string()],
+    });
+    begin(&mut desk, 1, &[40]);
+    let notes = params(&core, "session.note");
+    let facts = notes.last().unwrap()["facts"].as_array().unwrap();
+    let facts = facts.iter().map(|fact| fact["text"].as_str().unwrap());
+    let both: Vec<&str> = facts.collect();
+    let heads = [
+        "These sentences were prepared but not spoken: \u{201c}拦下的。\u{201d}.",
+        "Nobody heard these sentences you prepared: \u{201c}作废的。\u{201d}. Whether",
+    ];
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert_eq!(both[0], heads[0]);
+    assert!(both[1].starts_with(heads[1]), "{both:?}");
 }
 
 /// 核心不收、要回的一条都不在会话里：报一次出错，重试由引擎定，这里不重来。

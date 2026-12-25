@@ -29,10 +29,10 @@ const CUT_OFF: &str = "The rest was not spoken.";
 /// 被打断以后怎么做都行，让它停的不写。
 const WAYS: &str = "Changing it, going on with it and dropping it are all fine.";
 
-/// 不是说到一半断的（想的时候作废的、合成不出来的、念之前拦下的）：没说出来的句子。末一句：不是欠着的，说不说都行；不写「照
-/// 说也行」，念之前拦下的那几句不该再说。
-const UNSAID: &str =
-    "These sentences were prepared but not spoken: {sentences}. None of them has to be said.";
+/// 写好了，因为有人说话没念（重新想、作废）：没有人听到，还要不要说看后来说了什么。照说、改、不说都由它定。
+const UNSAID: &str = "Nobody heard these sentences you prepared: {sentences}. Whether they still fit depends on what was said since: a message someone else answered is finished, one that nobody answered is still open.";
+/// 念之前拦下的、合成不出来的：只写事实，不写还开着，拦下的那几句不该再说。
+const LOST: &str = "These sentences were prepared but not spoken: {sentences}.";
 
 /// 认识的人（施工 LV-33 丁）：有人写了描述（或者标着主人）时，建会话时跟着 [`INTRO`] 记一次（`session.note`，kind
 /// `people`）。`{people}` 见 [`people`]。
@@ -111,10 +111,16 @@ pub fn one_line(text: &str) -> String {
         .join(" ")
 }
 
-/// 没说出来的那几句：每句加引号，空格隔开。
+/// 有人说话才没念的那几句：每句加引号，空格隔开。
 #[must_use]
 pub fn unsaid(texts: &[String]) -> String {
     UNSAID.replace("{sentences}", &quoted(texts))
+}
+
+/// 念不出来的那几句，写法同上。
+#[must_use]
+pub fn lost(texts: &[String]) -> String {
+    LOST.replace("{sentences}", &quoted(texts))
 }
 
 fn quoted(texts: &[String]) -> String {

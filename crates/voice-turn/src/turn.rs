@@ -188,12 +188,15 @@ impl Turn {
             Step::Ended => round.over = true,
             Step::Silent => {
                 round.over = true;
-                // 作废过的，它听到了新说的话再选的不说：不再交。
-                round.told = round.told.min(Told::Yes);
+                // 作废过的，它听到了新说的话再选的不说：不再交。不知道作废了的不算它选的。
+                if !round.unaware {
+                    round.told = round.told.min(Told::Yes);
+                }
             }
             Step::Failed => self.fail(now),
             Step::Joined { id, joined } => {
                 round.joining.retain(|one| *one != id);
+                round.unaware &= !joined;
                 // 规则 5：没并进去就是正好结束了，它写的是没听到这句话的。
                 let is_missed = |item: &mut Item| item.id == id && !joined;
                 let missed = round.items.extract_if(.., is_missed).next();
@@ -283,7 +286,7 @@ impl Turn {
 
     /// 规则 2：手上想的作废，要回的仍然算新的。
     fn void(&mut self) {
-        let items = self.interrupt().unwrap_or_default().items;
+        let items = self.interrupt().unwrap_or_default().unsaid();
         self.give_back(items);
     }
 

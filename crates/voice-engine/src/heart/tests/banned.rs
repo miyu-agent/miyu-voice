@@ -38,7 +38,7 @@ fn the_middle_sentence_is_withheld_and_only_noted_without_its_text() {
         stage.states(round),
         [RoundState::Started, RoundState::Ended]
     );
-    assert_eq!(stage.unsaid(), ["第二句带样本禁词。"]);
+    assert_eq!(stage.unspeakable(), ["第二句带样本禁词。"]);
     let logged = format!("{:?}", stage.entries());
     assert!(!logged.contains(WORD) && !logged.contains("第二句"));
 }
@@ -69,7 +69,7 @@ fn a_round_of_only_withheld_sentences_is_not_silent() {
         stage.states(round),
         [RoundState::Started, RoundState::Ended]
     );
-    assert_eq!(stage.unsaid(), ["样本禁词一。", "样本禁词二。"]);
+    assert_eq!(stage.unspeakable(), ["样本禁词一。", "样本禁词二。"]);
 }
 
 /// 被停下的时候：拿掉的和没念的合成一条，照原来的先后；停在半句上的那一句不算没念。
@@ -112,5 +112,5 @@ fn a_voice_with_a_banned_word_is_withheld() {
     stage.end(2_200, round);
     stage.advance(10_000);
     assert_eq!(stage.plays(), ["念干净的"]);
-    assert_eq!(stage.unsaid(), ["念样本禁词"]);
+    assert_eq!(stage.unspeakable(), ["念样本禁词"]);
 }

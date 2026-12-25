@@ -85,10 +85,11 @@ impl Brain for TalkBrain {
         self.send(Work::Settle { id, lost });
     }
 
-    fn cut(&mut self, _round: u64, heard: Option<&Heard>, unsaid: &[String]) {
+    fn cut(&mut self, _round: u64, heard: Option<&Heard>, unsaid: &[String], lost: &[String]) {
         self.send(Work::Cut {
             heard: heard.cloned(),
             unsaid: unsaid.to_vec(),
+            lost: lost.to_vec(),
         });
     }
 

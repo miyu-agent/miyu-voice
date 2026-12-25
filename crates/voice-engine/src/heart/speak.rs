@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 
 use voice_turn::{Event, Step};
 
-use super::play::Given;
+use super::play::{Given, Unsaid};
 use super::{Heart, Job};
 use crate::split::Splitter;
 use crate::{Clip, Entry, GIVEN_MAX, Lost, RoundState, SPEECH_MAX, Stale, Thought, aside, sound};
@@ -211,7 +211,7 @@ impl Heart {
             self.log.record(&Entry::Withheld { round, id, word });
         }
         if muted || banned.is_some() {
-            return self.unsaid.push((round, id, text));
+            return self.unsaid.push(Unsaid::lost(round, id, &text));
         }
         if clip.is_none() {
             let text = said.clone();
@@ -229,7 +229,7 @@ impl Heart {
             && let Some(at) = speech.items.iter().position(is_sentence)
             && let Some(Item::Sentence(old)) = speech.items.remove(at)
         {
-            self.unsaid.push((round, old.id, old.text));
+            self.unsaid.push(Unsaid::lost(round, old.id, &old.text));
             self.lost(Lost::Sentence, 1);
         }
     }
@@ -244,7 +244,8 @@ impl Heart {
         self.stale(Stale::Voice);
         if !text.trim().is_empty() {
             self.next_sentence += 1;
-            self.unsaid.push((round, self.next_sentence, text));
+            let id = self.next_sentence;
+            self.unsaid.push(Unsaid::new(round, id, &text));
         }
     }
 
@@ -273,11 +274,15 @@ impl Heart {
                 let mute = speech.failures == self.config.failures_max;
                 self.log.record(&Entry::SynthFailed { round, id, error });
                 if let Some(Item::Sentence(failed)) = failed {
-                    self.unsaid.push((round, id, failed.text));
+                    self.unsaid.push(Unsaid::lost(round, id, &failed.text));
                 }
                 if mute {
                     self.log.record(&Entry::Muted { round });
+                    let before = self.unsaid.len();
                     self.drop_sentences(|one| one.round == round, |one| one.clip.is_none());
+                    for one in &mut self.unsaid[before..] {
+                        one.lost = true;
+                    }
                 }
             }
         }
@@ -287,8 +292,8 @@ impl Heart {
     pub(super) fn scrap(&mut self) {
         let before = self.unsaid.len();
         self.drop_sentences(|speech| !speech.is_blocked(), |_| true);
-        if let Some((round, ..)) = self.unsaid.get(before) {
-            let (round, step) = (*round, Step::Scrapped);
+        if let Some(one) = self.unsaid.get(before) {
+            let (round, step) = (one.round, Step::Scrapped);
             self.later.push_back(Event::Round { round, step });
         }
     }
@@ -321,7 +326,7 @@ impl Heart {
             for item in gone {
                 if let Item::Sentence(one) = item {
                     waiting |= one.clip.is_none();
-                    self.unsaid.push((round, one.id, one.text));
+                    self.unsaid.push(Unsaid::new(round, one.id, &one.text));
                 }
             }
             if waiting {
@@ -371,7 +376,7 @@ impl Heart {
         if self.given.len() >= GIVEN_MAX {
             let over = self.given.iter().position(|one| one.clip.is_none());
             let Some(at) = over else {
-                self.unsaid.push((round, id, text));
+                self.unsaid.push(Unsaid::lost(round, id, &text));
                 return self.lost(Lost::Sentence, 1);
             };
             self.given.remove(at);

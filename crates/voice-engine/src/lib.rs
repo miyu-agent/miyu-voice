@@ -83,8 +83,9 @@ pub trait Brain {
     fn join(&mut self, round: u64, id: u64) -> bool;
     /// 这一条内容的结局，每一条恰好一次。
     fn settle(&mut self, id: u64, outcome: Outcome);
-    /// 这一轮没念完：念到哪里被停下的（没有停在半句上的不带），和一个字都没念的几句。总在开下一轮以前叫。
-    fn cut(&mut self, round: u64, heard: Option<&Heard>, unsaid: &[String]);
+    /// 这一轮没念完：念到哪里被停下的（没有停在半句上的不带），和一个字都没念的几句。总在开下一轮以前叫。`lost` 是念不出来的几
+    /// 句（带了禁词、合成不出来、放不下），和有没有人说话无关；带 `heard` 的都在 `unsaid` 里，不分开。
+    fn cut(&mut self, round: u64, heard: Option<&Heard>, unsaid: &[String], lost: &[String]);
     /// 主人的名字，和说话人的标签照原样比，还要把握够；一个都没有登记的是空的。`None` 是只有主人一个人在（主人私聊），谁说的
     /// 都算主人。
     fn owners(&self) -> Option<Vec<String>>;

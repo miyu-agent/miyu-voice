@@ -24,12 +24,23 @@ pub(crate) enum Call {
         round: u64,
         heard: Option<Heard>,
         unsaid: Vec<String>,
+        lost: Vec<String>,
     },
     Synthesize(String),
     Forget(u64),
     /// 交给嘴的是哪一句的声音。
     Play(String),
     Stop,
+}
+
+impl Call {
+    /// 没念的：有人说话才没念的，和念不出来的。
+    pub(super) fn unread(self) -> Option<(Vec<String>, Vec<String>)> {
+        match self {
+            Call::Cut { unsaid, lost, .. } => Some((unsaid, lost)),
+            _ => None,
+        }
+    }
 }
 
 /// 嘴怎么播一段。
@@ -120,11 +131,12 @@ impl Brain for FakeBrain {
         self.0.add(Call::Settle(id, outcome));
     }
 
-    fn cut(&mut self, round: u64, heard: Option<&Heard>, unsaid: &[String]) {
+    fn cut(&mut self, round: u64, heard: Option<&Heard>, unsaid: &[String], lost: &[String]) {
         self.0.add(Call::Cut {
             round,
             heard: heard.cloned(),
             unsaid: unsaid.to_vec(),
+            lost: lost.to_vec(),
         });
     }
 

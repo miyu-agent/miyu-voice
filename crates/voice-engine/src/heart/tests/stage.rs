@@ -448,13 +448,13 @@ impl Stage {
         })
     }
 
-    /// 没念的，照告诉头脑的先后。
+    /// 没念的，照告诉头脑的先后；头一个是有人说话才没念的，后一个是念不出来的。
     pub(crate) fn unsaid(&self) -> Vec<String> {
-        let unsaid = self.pick(|call| match call {
-            Call::Cut { unsaid, .. } => Some(unsaid),
-            _ => None,
-        });
-        unsaid.concat()
+        self.pick(|call| Some(call.unread()?.0)).concat()
+    }
+
+    pub(crate) fn unspeakable(&self) -> Vec<String> {
+        self.pick(|call| Some(call.unread()?.1)).concat()
     }
 
     /// 念到了哪里，照告诉头脑的先后：念完的几句、停在哪里。

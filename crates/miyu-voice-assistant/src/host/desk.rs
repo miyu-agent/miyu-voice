@@ -107,8 +107,10 @@ pub enum Work {
     Cut {
         /// 念到了哪里，没有停在半句上的不带。
         heard: Option<Heard>,
-        /// 没念的几句。
+        /// 有人说话才没念的几句；念到了哪里的，念不出来的也在里面。
         unsaid: Vec<String>,
+        /// 念不出来的几句。
+        lost: Vec<String>,
     },
     /// 一条内容有结局了。
     Settle {
@@ -291,7 +293,11 @@ impl Desk {
             } => self.begin(round, &items, &names, &unheard),
             Work::Join { round, id } => self.join(round, id),
             Work::Interrupt { round } => self.feed(|rounds| rounds.interrupt(round)),
-            Work::Cut { heard, unsaid } => self.cut(heard.as_ref(), &unsaid),
+            Work::Cut {
+                heard,
+                unsaid,
+                lost,
+            } => self.cut(heard.as_ref(), &unsaid, &lost),
             Work::Settle { id, lost } => self.settle(id, lost),
             Work::Pushed { session, event } => self.pushed(&session, &event),
             Work::Looked { round, look } => self.feed(|rounds| rounds.looked(round, look)),

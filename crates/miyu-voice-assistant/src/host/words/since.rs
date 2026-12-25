@@ -9,9 +9,9 @@ const TAIL_MAX: usize = 2 * 1024;
 
 const SINCE: &str = "New since your last turn: {items}.";
 const STAY: &str = "Calling stay_silent keeps you silent this turn.";
-/// 又交给它的几条（`voice-turn` 规则 7）：不是新来的，它回过，只是没念完一整句。被打断了、念到了哪里、没念的是哪几句，会话里
-/// 另记着（[`super::interrupted`]），这里只写那一次回的是哪几条。
-const UNHEARD: &str = "Your unfinished reply was to {items}.";
+/// 又交给它的几条（`voice-turn` 规则 2、7）：不是新来的，它写过回答，只是念了一半被打断，或者没念就重新想了。写好的是哪几句、
+/// 念到了哪里，会话里另记着（[`super::unsaid`]、[`super::interrupted`]），这里只写那一次回的是哪几条。
+const UNHEARD: &str = "You wrote a reply to {items}, but nobody heard a full sentence of it.";
 /// 有弹幕的时候：别人答过的不用它管，只答了一部分的也一样。写在 [`ONCE`] 前面，免得它为了不漏又去补一遍。
 const ANSWERED: &str = "Chat messages someone else has answered, even in part, are finished; nothing is said about them.";
 /// 有弹幕、又不止一条的时候：开口以后这几条都算回过了（`voice-turn` 规则 3），漏掉的不会再交给它，这件事只有这里写着。
@@ -60,7 +60,7 @@ pub struct Item {
     pub named: bool,
     /// 按了「对它说」以后的第一句。
     pub pressed: bool,
-    /// 上一次回它的话被打断了，一整句都没念完。
+    /// 上一次回它的话一整句都没有人听到：念了一半被打断，或者写好了没念。
     pub unheard: bool,
     /// 来了多久（秒）。
     pub waited: u64,

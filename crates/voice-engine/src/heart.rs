@@ -120,9 +120,11 @@ pub struct Heart {
     speeches: Vec<speak::Speech>,
     next_sentence: u64,
     given: VecDeque<play::Given>,
-    /// 还没告诉头脑的：没念的几句（轮、编号、原文），和念到了哪里。
-    unsaid: Vec<(u64, u64, String)>,
+    /// 还没告诉头脑的：没念的几句，和念到了哪里。
+    unsaid: Vec<play::Unsaid>,
     reached: Option<(u64, Heard)>,
+    /// 回它们的写好了几句、还没合成好，那一轮就被打断的几条：`voice-turn` 没收到过「写好了」。
+    drafted: Vec<u64>,
     playing: Option<play::Playing>,
     /// 交给嘴播过几次。
     plays: u64,
@@ -166,6 +168,7 @@ impl Heart {
             pieces: VecDeque::new(),
             owed: Vec::new(),
             chats: Vec::new(),
+            drafted: Vec::new(),
             speeches: Vec::new(),
             next_sentence: 0,
             given: VecDeque::new(),
@@ -293,7 +296,13 @@ impl Heart {
             } => self.open(round, &items, owner, &names, &unheard),
             Action::Interrupt { round } => {
                 self.mark(round, RoundState::Interrupted);
+                let before = self.unsaid.len();
                 self.abandon(round);
+                let read = self.given.iter().any(|one| one.is_read(round));
+                if self.unsaid.len() > before && !read {
+                    let hand = self.hand.iter().filter(|hand| hand.round == round);
+                    self.drafted.extend(hand.flat_map(|hand| &hand.items));
+                }
                 self.brain.interrupt(round);
             }
             Action::Join { round, id } => {
@@ -333,7 +342,13 @@ impl Heart {
         };
         let names = sounds.iter().filter_map(names);
         let names: Vec<String> = names.map(|(_, name)| name.clone()).collect();
-        if !self.brain.open(round, items, owner, &names, unheard) {
+        let drafted = std::mem::take(&mut self.drafted);
+        let texts = self.chats.iter().map(|(id, _)| id);
+        let texts: Vec<&u64> = texts.chain(self.owed.iter().map(|(id, _)| id)).collect();
+        let is_unheard =
+            |id: &&u64| unheard.contains(id) || drafted.contains(id) && texts.contains(id);
+        let unheard: Vec<u64> = items.iter().filter(is_unheard).copied().collect();
+        if !self.brain.open(round, items, owner, &names, &unheard) {
             let step = Step::Failed;
             self.later.push_back(Event::Round { round, step });
         }
