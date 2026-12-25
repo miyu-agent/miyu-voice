@@ -276,6 +276,46 @@ fn rule_3_800_ms_of_voice_void_the_rest_without_words() {
     assert_eq!(stage.unheard(), [again(2, &[1], &[1], &[])]);
 }
 
+/// 没有停在半句上的也要报没说完：两句之间、还没写完、最后一句快念完。都说完了的、还没开口的不报。
+#[test]
+fn rule_3_a_reply_broken_off_between_lines_is_told() {
+    let broken = |out: &[Action]| {
+        let is_cut = |one: &&Action| matches!(one, Action::Cut { .. });
+        out.iter().filter(is_cut).cloned().collect::<Vec<_>>()
+    };
+    let between = |round| Action::Cut {
+        round,
+        line: None,
+        stopped: false,
+    };
+    // 还在写、写好的都念完了。
+    let mut stage = Stage::default();
+    stage.text(1);
+    stage.wrote(1, 1, "第一句。");
+    stage.read(1, 1);
+    assert_eq!(broken(&stage.says(2)), [between(1)]);
+    // 快念完的让它念完，后面的作废。
+    for more in [true, false] {
+        let mut stage = Stage::default();
+        stage.text(1);
+        stage.wrote(1, 1, "第一句。");
+        if more {
+            stage.wrote(1, 2, "第二句。");
+        }
+        stage.step(1, Step::Ended);
+        let left_ms = 400;
+        stage.step(1, Step::Reading { line: 1, left_ms });
+        stage.voice();
+        stage.hush();
+        let told = if more { vec![between(1)] } else { vec![] };
+        assert_eq!(broken(&stage.heard(2)), told);
+    }
+    // 想的时候作废的，还没有说。
+    let mut stage = Stage::default();
+    stage.says(1);
+    assert_eq!(broken(&stage.says(2)), []);
+}
+
 #[test]
 fn rule_3_after_a_cough_the_line_is_read_again_only_once() {
     let mut stage = Stage::default();

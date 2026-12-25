@@ -1,6 +1,8 @@
 //! 规则 6 到 8。
 
-use super::{Stage, again, answered, cut, dropped, interrupt, open, open_with, say, settle};
+use super::{
+    Stage, again, answered, cut, dropped, interrupt, open, open_with, say, settle, stopped,
+};
 use crate::{Action, Event, Outcome, State, Step};
 
 #[test]
@@ -12,7 +14,7 @@ fn rule_6_stop_ends_everything_and_30_s_of_quiet_follow() {
     let left_ms = 100;
     stage.step(1, Step::Reading { line: 1, left_ms });
     let out = stage.on(Event::Stop);
-    let sound = [Action::Hush, cut(1, 1), interrupt(1)];
+    let sound = [Action::Hush, stopped(1, Some(1)), interrupt(1)];
     assert_eq!(out[..3], sound, "快念完的也停");
     assert_eq!(out[3..], [dropped(1), dropped(2)]);
     assert_eq!(stage.turn.state(), State::Listen);
@@ -29,7 +31,8 @@ fn rule_6_stop_ends_thinking_and_work_too() {
         if working {
             stage.step(1, Step::Working);
         }
-        assert_eq!(stage.on(Event::Stop), [interrupt(1), dropped(1)]);
+        let over = [stopped(1, None), interrupt(1), dropped(1)];
+        assert_eq!(stage.on(Event::Stop), over);
     }
 }
 
@@ -47,7 +50,8 @@ fn rule_6_words_that_mean_stop_are_dropped_themselves() {
         same: false,
         stop: true,
     });
-    assert_eq!(out, [dropped(2), interrupt(1), dropped(1)]);
+    let over = [dropped(2), stopped(1, None), interrupt(1), dropped(1)];
+    assert_eq!(out, over);
     assert_eq!(stage.after(60_000), []);
 }
 
@@ -58,7 +62,7 @@ fn rule_6_the_paid_one_in_hand_waits_until_the_quiet_is_over() {
     stage.wrote(1, 1, "谢谢小明。");
     stage.paid(2, "小红");
     let out = stage.on(Event::Stop);
-    assert_eq!(out, [Action::Hush, cut(1, 1), interrupt(1)]);
+    assert_eq!(out, [Action::Hush, stopped(1, Some(1)), interrupt(1)]);
     assert_eq!(stage.after(10_000), []);
     // 安静期里新来的付费的马上可以想，手上那几条还不算。
     assert_eq!(stage.paid(3, "小刚"), [open(2, &[3])]);
@@ -261,12 +265,15 @@ fn rule_7_a_text_it_chose_not_to_answer_does_not_come_back() {
 
 #[test]
 fn rule_7_a_text_that_was_stopped_does_not_come_back() {
-    for stop in [Event::Stop, Event::Scene] {
+    for (stop, cut) in [
+        (Event::Stop, stopped(1, Some(1))),
+        (Event::Scene, cut(1, 1)),
+    ] {
         let mut stage = Stage::default();
         stage.text(1);
         stage.wrote(1, 1, "念到一半。");
         let out = stage.on(stop);
-        let over = [Action::Hush, cut(1, 1), interrupt(1), dropped(1)];
+        let over = [Action::Hush, cut, interrupt(1), dropped(1)];
         assert_eq!(out, over);
         assert_eq!(stage.after(60_000), []);
     }

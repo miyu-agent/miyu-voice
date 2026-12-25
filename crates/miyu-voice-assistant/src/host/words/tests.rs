@@ -1,27 +1,48 @@
 use voice_engine::Heard;
 
-use super::{INTERRUPTED, interrupted, unsaid};
+use super::{interrupted, unsaid};
 
 mod people;
 
+/// 三样事实各写一次：打断的还是让它停的、听到了哪里、哪几句没念。让它停的不写还可以怎么做。
 #[test]
-fn the_interruption_note_keeps_the_assistants_wording() {
+fn a_reply_that_did_not_finish_is_told_in_one_note() {
     let heard = Heard {
         done: vec!["第一句。".to_string(), "第二句。".to_string()],
         cut: Some("😀我们去".to_string()),
+        rest: "外面。".to_string(),
+        stopped: false,
     };
+    let fourth = ["第四句。".to_string()];
     assert_eq!(
-        interrupted(&heard),
-        "The person cut in while you were speaking. They heard your reply up to: \u{201c}第二句。😀我们去\u{201d} The rest was not read aloud."
+        interrupted(&heard, &fourth),
+        "You were interrupted while speaking. Your reply was heard up to \u{201c}第二句。😀我们去\u{201d}. Not spoken: \u{201c}外面。\u{201d} \u{201c}第四句。\u{201d}. Changing it, going on with it and dropping it are all fine."
     );
-    let only_cut = Heard {
-        done: Vec::new(),
-        cut: Some("半句".to_string()),
+    let stopped = Heard {
+        stopped: true,
+        ..heard
     };
-    assert!(interrupted(&only_cut).contains("up to: \u{201c}半句\u{201d} The rest"));
     assert_eq!(
-        interrupted(&Heard::default()),
-        INTERRUPTED.replace("{heard}", "nothing.")
+        interrupted(&stopped, &[]),
+        "You were told to stop. Your reply was heard up to \u{201c}第二句。😀我们去\u{201d}. Not spoken: \u{201c}外面。\u{201d}."
+    );
+    let whole = Heard {
+        done: vec!["第一句。".to_string()],
+        ..Heard::default()
+    };
+    let text = interrupted(&whole, &[]);
+    assert!(
+        text.contains("\u{201c}第一句。\u{201d}. The rest was not spoken. Changing"),
+        "{text}"
+    );
+    let nothing = Heard {
+        stopped: true,
+        ..Heard::default()
+    };
+    let nothing = interrupted(&nothing, &[]);
+    assert_eq!(
+        nothing,
+        "You were told to stop. None of your reply was heard."
     );
 }
 

@@ -16,11 +16,20 @@ pub const INTRO: &str = "Replies in this session are spoken aloud through text-t
 const THANKS: &str =
     "Your last reply did not say the name of the sender of a gift or paid message: {words}.";
 
-/// 打断以后记一次：语音助手 `INTERRUPTED_FACT` 的原文（`crates/miyu-voice-assistant/src/conversation.rs`），`{heard}` 换成
-/// 听到的最后一截。
-const INTERRUPTED: &str = "The person cut in while you were speaking. They heard your reply up to: {heard} The rest was not read aloud.";
+/// 说到一半没说完，下一轮以前记一次，三样事实写在一起：是被打断的还是让它停的、听到了哪里、哪几句没念。
+const INTERRUPTED: &str = "You were interrupted while speaking.";
+const STOPPED: &str = "You were told to stop.";
+/// `{heard}` 是听到的最后一截。
+const HEARD: &str = "Your reply was heard up to {heard}.";
+const NOTHING: &str = "None of your reply was heard.";
+/// `{sentences}` 是没念的几句，被停的那一句是没念到的后半截。
+const REST: &str = "Not spoken: {sentences}.";
+/// 还没写出来就断了的。
+const CUT_OFF: &str = "The rest was not spoken.";
+/// 被打断以后怎么做都行，让它停的不写。
+const WAYS: &str = "Changing it, going on with it and dropping it are all fine.";
 
-/// 没说出来的句子。
+/// 不是说到一半断的（想的时候作废的、合成不出来的、念之前拦下的）：没说出来的句子。
 const UNSAID: &str = "These sentences were prepared but not spoken: {sentences}";
 
 /// 认识的人（施工 LV-33 丁）：有人写了描述（或者标着主人）时，建会话时跟着 [`INTRO`] 记一次（`session.note`，kind
@@ -41,19 +50,30 @@ fn plain(text: &str) -> String {
     text.replace('<', "＜").replace('>', "＞")
 }
 
-/// 打断以后记的那一句：听到的最后一截是完整播完的最后一句，后面接上被停的那一句播到的地方；什么都没听到的写 `nothing.`
-/// （同语音助手）。
+/// 说到一半没说完：听到的是最后念完的一句，加上停在半句上的那一截；`unsaid` 是一个字都没念的几句。
 #[must_use]
-pub fn interrupted(heard: &Heard) -> String {
+pub fn interrupted(heard: &Heard, unsaid: &[String]) -> String {
     let last = heard.done.last().map_or("", String::as_str);
     let cut = heard.cut.as_deref().unwrap_or("");
     let said = format!("{last}{cut}");
-    let heard = if said.trim().is_empty() {
-        "nothing.".to_string()
+    let is_heard = !said.trim().is_empty();
+    let rest = Some(&heard.rest).filter(|rest| !rest.is_empty());
+    let rest: Vec<String> = rest.into_iter().chain(unsaid).cloned().collect();
+    let mut text = vec![if heard.stopped { STOPPED } else { INTERRUPTED }.to_string()];
+    text.push(if is_heard {
+        HEARD.replace("{heard}", &quoted(&[said]))
     } else {
-        format!("\u{201c}{said}\u{201d}")
-    };
-    INTERRUPTED.replace("{heard}", &heard)
+        NOTHING.to_string()
+    });
+    if !rest.is_empty() {
+        text.push(REST.replace("{sentences}", &quoted(&rest)));
+    } else if is_heard {
+        text.push(CUT_OFF.to_string());
+    }
+    if !heard.stopped {
+        text.push(WAYS.to_string());
+    }
+    text.join(" ")
 }
 
 /// 认识的人那一句：有描述的人一人一段（`{名字}: {描述}`），标着主人的名字后面加 ` (owner)`，标着主人但没有描述的写成
@@ -92,11 +112,12 @@ pub fn one_line(text: &str) -> String {
 /// 没说出来的那几句：每句加引号，空格隔开。
 #[must_use]
 pub fn unsaid(texts: &[String]) -> String {
-    let quoted: Vec<String> = texts
-        .iter()
-        .map(|text| format!("\u{201c}{text}\u{201d}"))
-        .collect();
-    UNSAID.replace("{sentences}", &quoted.join(" "))
+    UNSAID.replace("{sentences}", &quoted(texts))
+}
+
+fn quoted(texts: &[String]) -> String {
+    let quoted = texts.iter().map(|text| format!("\u{201c}{text}\u{201d}"));
+    quoted.collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

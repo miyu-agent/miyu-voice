@@ -199,7 +199,7 @@ impl Turn {
                 let missed = round.items.extract_if(.., is_missed).next();
                 if let Some(item) = missed {
                     round.over = true;
-                    self.cut(now);
+                    self.cut(now, false);
                     self.fresh.push(item);
                 }
             }
@@ -318,11 +318,11 @@ impl Turn {
             State::Listen | State::Think => {}
             // 规则 3：剩下的作废，要回的照规则 7 有结局。
             State::Speak => {
-                self.cut(now);
+                self.cut(now, false);
                 self.finish_early();
             }
             // 规则 5：只作废没念的。
-            State::Work => self.cut(now),
+            State::Work => self.cut(now, false),
         }
     }
 
@@ -359,22 +359,30 @@ impl Turn {
         self.out.push(Action::Say { round: of, line });
     }
 
-    /// 没念的都作废，停下的那一句记下念到了哪里；快念完的让它念完。
-    fn cut(&mut self, now: u64) {
+    /// 没念的都作废，说到一半的记下念到了哪里；快念完的让它念完。`stopped` 是让它停的。
+    fn cut(&mut self, now: u64, stopped: bool) {
         let Some(round) = self.round.as_mut() else {
             return;
         };
-        if !round.lines.is_empty() {
-            round.lines.clear();
+        // 开过口才有「说到一半」，让它停的不看；手上的活不停，接着写的不算没说完。
+        let began = stopped || round.told != Told::No;
+        let unfinished = !round.over && (stopped || !round.is_at_work());
+        let line = round.lines.front().map(|one| one.line.0);
+        let reading = round.reading.take_if(|one| !one.is_nearly_done(now));
+        round.lines.clear();
+        if line.is_some() || reading.is_some() {
             round.tells(Told::Cut);
         }
-        if let Some(reading) = round.reading.take_if(|one| !one.is_nearly_done(now)) {
-            round.tells(Told::Cut);
-            if reading.sounding {
-                self.out.push(Action::Hush);
-            }
-            let (round, line) = reading.line;
-            self.out.push(Action::Cut { round, line });
+        if reading.as_ref().is_some_and(|one| one.sounding) {
+            self.out.push(Action::Hush);
+        }
+        if reading.is_some() || began && (line.is_some() || unfinished) {
+            let of = reading.map(|one| one.line);
+            self.out.push(Action::Cut {
+                round: of.map(|(round, _)| round).or(line).unwrap_or(round.id),
+                line: of.map(|(_, line)| line),
+                stopped,
+            });
         }
     }
 
@@ -399,7 +407,7 @@ impl Turn {
     // ---- 规则 6：让它停 ----
 
     fn stop(&mut self, now: u64) {
-        if let Some(round) = self.halt(now) {
+        if let Some(round) = self.halt(now, true) {
             self.close(round, true);
         }
         for mut item in std::mem::take(&mut self.fresh) {
@@ -423,7 +431,7 @@ impl Turn {
 
     /// 换场景：什么都不留。
     fn leave(&mut self, now: u64) {
-        let mut items = self.halt(now).unwrap_or_default().items;
+        let mut items = self.halt(now, false).unwrap_or_default().items;
         items.append(&mut self.fresh);
         for item in items {
             self.settle(item.id, Outcome::Dropped);
@@ -432,13 +440,13 @@ impl Turn {
     }
 
     /// 手上的一轮当场停下，快念完的也不等。
-    fn halt(&mut self, now: u64) -> Option<Round> {
+    fn halt(&mut self, now: u64, stopped: bool) -> Option<Round> {
         self.retry = None;
         self.failed = false;
         if let Some(reading) = self.round.as_mut().and_then(|round| round.reading.as_mut()) {
             reading.ends = None;
         }
-        self.cut(now);
+        self.cut(now, stopped);
         self.interrupt()
     }
 }

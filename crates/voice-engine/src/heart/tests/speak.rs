@@ -129,6 +129,49 @@ fn a_sentence_that_is_nearly_done_is_let_finish() {
     assert_eq!(stage.unsaid(), ["再点一下安装按钮。"]);
 }
 
+/// 说到一半没说完的都告诉头脑：停在半句上的带后半截，让它停的写明；快念完的那一句会念完，算听到了；两句之间断的没有后半截。
+#[test]
+fn how_a_reply_broke_off_is_told_once() {
+    let told = |stage: &Stage| {
+        let told = stage.calls().into_iter().filter_map(|call| match call {
+            Call::Cut { heard, .. } => heard,
+            _ => None,
+        });
+        told.collect::<Vec<_>>()
+    };
+    let heard = |done: &[&str], cut: Option<&str>, rest: &str, stopped| crate::Heard {
+        done: done.iter().map(ToString::to_string).collect(),
+        cut: cut.map(ToString::to_string),
+        rest: rest.to_string(),
+        stopped,
+    };
+    let two = "先选甲这个盘。再点一下安装按钮。";
+    let (mut stage, ..) = answering(two);
+    stage.say(5_700, "不对，是乙不是甲");
+    let cut = heard(&["先选甲这个盘。"], Some("再点一下"), "安装按钮。", false);
+    assert_eq!(told(&stage), [cut]);
+    let (mut stage, ..) = answering(two);
+    stage.at(6_000, crate::Msg::Control(crate::Control::Stop));
+    let cut = heard(&["先选甲这个盘。"], Some("再点一下"), "安装按钮。", true);
+    assert_eq!(told(&stage), [cut]);
+    let (mut stage, ..) = answering(two);
+    stage.say(4_400, "我插一句话");
+    assert_eq!(told(&stage), [heard(&["先选甲这个盘。"], None, "", false)]);
+    // 很短的一声，认出来的时候头一句还剩 0.2 秒。
+    let (mut stage, ..) = answering(two);
+    stage.voice(3_700, 200, &[("阿青", "等等")]);
+    stage.advance(4_800);
+    assert_eq!(told(&stage), [heard(&["先选甲这个盘。"], None, "", false)]);
+    // 头一句念完了，后面的还没写出来。
+    let mut stage = Stage::new();
+    stage.clip_ms = 2_000;
+    stage.say(0, "小满，说点什么");
+    let round = stage.round();
+    stage.text(2_000, round, "先选甲这个盘。再点");
+    stage.say(9_000, "我插一句话");
+    assert_eq!(told(&stage), [heard(&["先选甲这个盘。"], None, "", false)]);
+}
+
 #[test]
 fn after_an_interrupt_late_results_make_no_sound() {
     let (mut stage, round, _) = synthesizing("第一句。第二句。");

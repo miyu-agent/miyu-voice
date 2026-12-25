@@ -144,8 +144,12 @@ pub enum Action {
     Say { round: u64, line: u64 },
     /// 声音停下。
     Hush,
-    /// 这一句不再念了：记下念到了哪里。
-    Cut { round: u64, line: u64 },
+    /// 说到一半没说完：记下念到了哪里。`line` 是停在哪一句，没有停在半句上的没有；`stopped` 是让它停的（规则 6）。
+    Cut {
+        round: u64,
+        line: Option<u64>,
+        stopped: bool,
+    },
     /// 这一条内容的结局。
     Settle { id: u64, outcome: Outcome },
 }

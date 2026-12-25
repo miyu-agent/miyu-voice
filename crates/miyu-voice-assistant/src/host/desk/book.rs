@@ -195,9 +195,10 @@ impl Desk {
 
     /// 没念完的：攒着，开下一轮以前记（施工 LV-76：由它听过以后自己决定接着说什么）。
     pub(super) fn cut(&mut self, heard: Option<&Heard>, unsaid: &[String]) {
-        self.facts.extend(heard.map(words::interrupted));
-        if !unsaid.is_empty() {
-            self.facts.push(words::unsaid(unsaid));
+        match heard {
+            Some(heard) => self.facts.push(words::interrupted(heard, unsaid)),
+            None if unsaid.is_empty() => {}
+            None => self.facts.push(words::unsaid(unsaid)),
         }
     }
 

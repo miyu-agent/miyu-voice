@@ -89,6 +89,8 @@ fn what_was_heard_is_noted_after_the_old_turn_has_stopped_and_before_the_next_on
         heard: Some(Heard {
             done: vec!["第一句。".to_string()],
             cut: Some("第二".to_string()),
+            rest: "句。".to_string(),
+            stopped: false,
         }),
         unsaid: vec!["第三句。".to_string()],
     });
@@ -108,8 +110,7 @@ fn what_was_heard_is_noted_after_the_old_turn_has_stopped_and_before_the_next_on
     assert_eq!(
         note["facts"],
         json!([
-            {"kind": "voice", "text": "The person cut in while you were speaking. They heard your reply up to: \u{201c}第一句。第二\u{201d} The rest was not read aloud."},
-            {"kind": "voice", "text": "These sentences were prepared but not spoken: \u{201c}第三句。\u{201d}"},
+            {"kind": "voice", "text": "You were interrupted while speaking. Your reply was heard up to \u{201c}第一句。第二\u{201d}. Not spoken: \u{201c}句。\u{201d} \u{201c}第三句。\u{201d}. Changing it, going on with it and dropping it are all fine."},
         ])
     );
     let respond = params(&core, "session.respond").pop().unwrap();
@@ -164,8 +165,8 @@ fn an_interrupted_reply_is_not_told_as_new() {
     begin(&mut desk, 1, &[40]);
     push(&mut desk, "s1", started(99, &[40]));
     let heard = Heard {
-        done: vec![],
         cut: Some("选甲".to_string()),
+        ..Heard::default()
     };
     desk.handle(Work::Cut {
         heard: Some(heard),
@@ -182,18 +183,18 @@ fn an_interrupted_reply_is_not_told_as_new() {
     let notes = params(&core, "session.note");
     let facts = notes.last().unwrap()["facts"].to_string();
     assert!(
-        facts.contains("They heard your reply up to: \u{201c}选甲\u{201d}"),
+        facts.contains("Your reply was heard up to \u{201c}选甲\u{201d}."),
         "{facts}"
     );
     assert!(
-        facts.contains("prepared but not spoken: \u{201c}然后重启。\u{201d}"),
+        facts.contains("Not spoken: \u{201c}然后重启。\u{201d}."),
         "{facts}"
     );
     let asked = &params(&core, "session.respond")[1];
     assert_eq!(asked["to"], json!([41]));
     assert_eq!(
         asked["tail"],
-        "<turn-note>New since your last turn: 1 spoken line (msg=m41). Your reply to 1 chat message (msg=m40 sent 0 s ago) was interrupted before one full sentence of it was heard. Calling stay_silent keeps you silent this turn. Once a reply of yours is spoken, the ones it leaves out are not handed to you again.</turn-note>"
+        "<turn-note>New since your last turn: 1 spoken line (msg=m41). Your unfinished reply was to 1 chat message (msg=m40 sent 0 s ago). Calling stay_silent keeps you silent this turn. Once a reply of yours is spoken, the ones it leaves out are not handed to you again; chat messages someone else has already answered need nothing from you.</turn-note>"
     );
 }
 

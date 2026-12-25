@@ -84,6 +84,8 @@ scene("once", "毛病一，回过的弹幕又回：弹幕、人说的话隔开�
       mic=["silence:20", "HOST"], live=[chat(4, "第一条"), chat(12, "第二条", "观众乙"), chat(34, "第三条", "观众丙")])
 scene("cutin", "毛病二，一句话回两遍：念到第二句主播开口，当场停，那一条算回过了，下一轮只回主播", 50,
       [reply("第一条", *THREE), reply(HOST2_SAYS, "好的，主播。")], live=[chat(6, "第一条")], after=["HOST2"], acts=[saying(2, 1, "cue")])
+scene("cuthost", "回主播的话念到第二句，主播又开口：当场停，下一轮知道是被打断的、听到了哪里、哪几句没念", 55,
+      [reply(HOST2_SAYS, "好的，主播。"), reply(HOST_SAYS, *THREE)], mic=["silence:6", "HOST"], after=["HOST2"], acts=[saying(2, 1, "cue")])
 scene("correct", "毛病三，纠正以后重放旧话：念到一半被纠正，以后的几轮都不再念旧的", 60,
       [reply("第一条", *THREE), reply(HOST2_SAYS, "刚才说错了，应该选乙这个盘。"), reply("第二条", "回第二条。")],
       live=[chat(6, "第一条"), chat(38, "第二条", "观众乙")], after=["HOST2"], acts=[saying(2, 1, "cue")])

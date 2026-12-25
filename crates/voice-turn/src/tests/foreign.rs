@@ -1,6 +1,6 @@
 //! 规则 9：外面开的一轮。编号从 100 起，和库里开的不重。
 
-use super::{Stage, answered, cut, interrupt, open, say, settle};
+use super::{Stage, answered, cut, interrupt, open, say, settle, stopped};
 use crate::{Action, Event, Outcome, State, Step, WORK_MS};
 
 /// 子代理的回报 `id` 开了一轮。
@@ -158,5 +158,6 @@ fn rule_9_stop_ends_it_like_any_other() {
     let mut stage = Stage::default();
     typed(&mut stage, 100, 1);
     let out = stage.on(Event::Stop);
-    assert_eq!(out, [interrupt(100), settle(1, Outcome::Dropped)]);
+    let over = settle(1, Outcome::Dropped);
+    assert_eq!(out, [stopped(100, None), interrupt(100), over]);
 }

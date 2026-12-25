@@ -179,14 +179,33 @@ def stops_at_cue(run, line):
     return cut
 
 
+def told(run, answer, heard, unsaid, why="You were interrupted while speaking.", ways=1):
+    """模型写 `answer` 的那一次真的收到了什么：没说完的三样事实都在，各只说一遍。"""
+    asked = next((r for r in run.requests if answer in json.dumps(r["behavior"], ensure_ascii=False)), {"messages": []})
+    whole = "\n".join(text_of(message) for message in asked["messages"])
+    note = next((row for row in whole.splitlines() if why in row), "")
+    ok("the model is told once why it stopped, how far it was heard and what was not spoken",
+       whole.count(why) == 1 and whole.count("Your reply was heard up to") == 1 and f"heard up to “{heard}" in note
+       and whole.count("Not spoken: ") == 1 and f"“{unsaid}" in note.partition("Not spoken: ")[2]
+       and "prepared but not spoken" not in whole and note.count("Changing it, going on with it and dropping it are all fine.") == ways, note or whole[-900:])
+
+
 def cutin(run):
     cut = stops_at_cue(run, THREE[1])
     expect_said(run, THREE[0], THREE[1], "好的，主播。")
     ok("two rounds, the second one for the spoken line only", len(run.items) == 2 and len(spoken_part(run, run.items[1][2])) == len(run.items[1][2]) == 1,
        run.items)
-    ok("the session notes how far it was heard", sum("cut in while you were speaking" in note for note in run.notes()) == 1, run.notes()[1:])
+    told(run, "好的，主播。", THREE[0], THREE[2])
     if cut and len(run.sayings) == 3:
         print("  the cut to the answer:", run.sayings[2]["at"] - cut["end"], "ms")
+
+
+def cuthost(run):
+    stops_at_cue(run, THREE[1])
+    expect_said(run, THREE[0], THREE[1], "好的，主播。")
+    ok("two rounds, each for what the streamer said", [len(row["to"]) for row in run.opens] == [1, 1], [row["to"] for row in run.opens])
+    told(run, "好的，主播。", THREE[0], THREE[2])
+    ok("nothing is said about an unfinished reply to chat", all("unfinished" not in tail for tail in run.tails()), run.tails())
 
 
 def correct(run):
@@ -200,10 +219,9 @@ def given_again(run, text):
     rounds = [items for _, _, items in run.items if seq in items]
     ok("the text is given twice, the second time with what the streamer said", len(rounds) == 2 and rounds[0] == [seq]
        and len(rounds[1]) == 2 and len(spoken_part(run, rounds[1])) == 1, rounds)
-    tail = next((tail for tail in run.tails() if "Your reply to" in tail), "")
-    ok("the note says that the reply was interrupted, only the spoken line is new",
-       "New since your last turn: 1 spoken line (msg=" in tail and "Your reply to 1 chat message (msg=" in tail
-       and "was interrupted before one full sentence of it was heard." in tail, tail)
+    tail = next((tail for tail in run.tails() if "Your unfinished reply" in tail), "")
+    ok("the note says which text the unfinished reply was to, only the spoken line is new",
+       "New since your last turn: 1 spoken line (msg=" in tail and "Your unfinished reply was to 1 chat message (msg=" in tail, tail)
     ok("the text is answered once", [one for _, one in run.settled.get(seq, [])] == ["Answered"], run.settled.get(seq))
 
 
@@ -211,11 +229,7 @@ def mended(run):
     stops_at_cue(run, THREE[0])
     expect_said(run, THREE[0], "刚才说错了，应该选乙这个盘。", "回第二条。")
     given_again(run, "第一条")
-    # 模型那一次真的收到了什么：念到了哪里、主播说的、哪几句没念。
-    asked = next((r for r in run.requests if "刚才说错了" in json.dumps(r["behavior"], ensure_ascii=False)), {"messages": []})
-    whole = "".join(text_of(message) for message in asked["messages"])
-    ok("the model sees how far it was heard, and what the streamer said", "They heard your reply up to: “第一句" in whole
-       and HOST2_SAYS in whole and "prepared but not spoken: “第二句" in whole, whole[-900:])
+    told(run, "刚才说错了", THREE[0][:3], THREE[1])
 
 
 def unread(run):
@@ -235,6 +249,7 @@ def press(run):
     early = [run.sec(row["at"]) for row in run.opens if act["at"] < row["at"] < act["asked"] + QUIET - 50]
     ok("nothing is thought about in the 30 s either", not early, early or "")
     expect_said(run, LONG[0], LONG[1], "安静期过了才回。")
+    told(run, "安静期过了才回。", LONG[0], LONG[2], "You were told to stop.", ways=0)
     ok("after that the text and the spoken line are answered together", len(run.opens) == 2 and len(run.opens[1]["to"]) == 2, [row["to"] for row in run.opens])
 
 

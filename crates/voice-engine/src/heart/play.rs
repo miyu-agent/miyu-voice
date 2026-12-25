@@ -93,19 +93,31 @@ impl Heart {
         }
     }
 
-    /// 这一句不再念了：记下念到了哪里。写好、还没念的跟着作废（[`Heart::sweep`]）。
-    pub(super) fn cut(&mut self, round: u64, line: u64) {
-        self.mark(round, crate::RoundState::Interrupted);
-        self.said(line, false);
+    /// 说到一半没说完：记下念到了哪里。写好、还没念的跟着作废（[`Heart::sweep`]）。
+    pub(super) fn cut(&mut self, round: u64, line: Option<u64>, stopped: bool) {
+        if let Some(line) = line {
+            self.mark(round, crate::RoundState::Interrupted);
+            self.said(line, false);
+        }
         let done = |given: &&Given| given.round == round && given.done;
         let done = self.given.iter().filter(done);
-        let done = done.map(|given| given.text.clone()).collect();
-        let Some(given) = self.line(line) else {
-            return;
+        let mut heard = Heard {
+            done: done.map(|given| given.text.clone()).collect(),
+            stopped,
+            ..Heard::default()
         };
-        given.clip = None;
-        let cut = reached_text(&given.text, given.played, given.duration);
-        self.reached = Some((round, Heard { done, cut }));
+        // 快念完的那一句会念完，算念到了。
+        let last = self.playing.as_ref().map(|playing| playing.line);
+        if let Some(given) = line.and_then(|line| self.line(line)) {
+            given.clip = None;
+            heard.cut = reached_text(&given.text, given.played, given.duration);
+            let reached = heard.cut.as_deref().unwrap_or_default();
+            heard.rest = given.text[reached.len()..].trim_start().to_string();
+        } else if let Some(given) = last.and_then(|line| self.line(line)) {
+            let text = given.text.clone();
+            heard.done.push(text);
+        }
+        self.reached = Some((round, heard));
         self.scrap();
     }
 

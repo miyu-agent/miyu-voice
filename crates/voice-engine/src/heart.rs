@@ -304,7 +304,11 @@ impl Heart {
             }
             Action::Say { round, line } => self.say(round, line),
             Action::Hush => self.hush(),
-            Action::Cut { round, line } => self.cut(round, line),
+            Action::Cut {
+                round,
+                line,
+                stopped,
+            } => self.cut(round, line, stopped),
             Action::Settle { id, outcome } => {
                 self.owed.retain(|(of, _)| *of != id);
                 self.chats.retain(|(of, _)| *of != id);

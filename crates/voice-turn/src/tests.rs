@@ -142,7 +142,20 @@ fn say(round: u64, line: u64) -> Action {
 }
 
 fn cut(round: u64, line: u64) -> Action {
-    Action::Cut { round, line }
+    Action::Cut {
+        round,
+        line: Some(line),
+        stopped: false,
+    }
+}
+
+/// 让它停的；`line` 是停在哪一句。
+fn stopped(round: u64, line: Option<u64>) -> Action {
+    Action::Cut {
+        round,
+        line,
+        stopped: true,
+    }
 }
 
 fn interrupt(round: u64) -> Action {
