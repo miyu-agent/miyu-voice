@@ -38,6 +38,8 @@ pub use types::{
     UNKNOWN, Written,
 };
 
+pub use voice_turn::Patience;
+
 use voice_turn::Outcome;
 
 /// 一句切好的话去掉括号里的旁白（施工 LV-21）以后还有没有要念的字（字母、数字、汉字等）：引擎切句以后照这个决定交不交给

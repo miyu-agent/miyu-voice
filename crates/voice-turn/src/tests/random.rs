@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use check::Checks;
 
-use crate::{Action, Event, State, Step, Turn};
+use crate::{Action, Event, Patience, State, Step, Turn};
 
 /// 每一场走多少步、走几场：一共 24 万步。
 const STEPS: usize = 40_000;
@@ -77,7 +77,17 @@ struct Host {
 impl Host {
     fn new(seed: u64) -> Host {
         Host {
-            turn: Turn::default(),
+            turn: {
+                let mut turn = Turn::default();
+                // 一半的场次照直播的等法（规则 1）。
+                if seed.is_multiple_of(2) {
+                    turn.patience(Patience {
+                        talk_ms: 4_000,
+                        chat_ms: 1_000,
+                    });
+                }
+                turn
+            },
             now: 0,
             random: Random(seed),
             due: BTreeMap::new(),
@@ -90,7 +100,7 @@ impl Host {
             working: false,
             playing: None,
             plays: 0,
-            checks: Checks::default(),
+            checks: Checks::patient(if seed.is_multiple_of(2) { 4_000 } else { 0 }),
             steps: 0,
             open: true,
         }

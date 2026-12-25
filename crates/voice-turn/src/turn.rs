@@ -2,8 +2,8 @@
 
 mod later;
 
-use crate::round::{From, Item, Quiet, Reading, Round, State, Told, Voice};
-use crate::{Action, Event, ITEMS_MAX, Outcome, QUIET_MS, RECOGNISE_MS, Step, VOICE_MS};
+use crate::round::{From, Item, Quiet, Reading, Round, State, Told, Voice, Wait};
+use crate::{Action, Event, ITEMS_MAX, Outcome, Patience, QUIET_MS, RECOGNISE_MS, Step, VOICE_MS};
 
 /// 状态机。
 #[derive(Debug, Default)]
@@ -13,6 +13,9 @@ pub struct Turn {
     round: Option<Round>,
     rounds: u64,
     voices: Vec<Voice>,
+    patience: Patience,
+    /// 最近一次人声什么时候停下的；还没有人说过话的没有。
+    hushed: Option<u64>,
     /// 安静期到什么时候。
     quiet: Option<u64>,
     /// 出错以后什么时候重试。
@@ -45,6 +48,7 @@ impl Turn {
             .chain(self.round.as_ref().and_then(Round::work_ends))
             .chain(self.quiet)
             .chain(self.retry)
+            .chain(self.ready_at())
             .min()
     }
 
@@ -94,7 +98,10 @@ impl Turn {
                 });
                 self.pause(now);
             }
-            Event::Hush { voice } => self.voice(voice, |one| one.ended = Some(now)),
+            Event::Hush { voice } => {
+                self.hushed = Some(now);
+                self.voice(voice, |one| one.ended = Some(now));
+            }
             Event::Unheard { voice } => self.voice(voice, |one| one.known = true),
             Event::Heard {
                 voice,
@@ -115,6 +122,7 @@ impl Turn {
                         owner,
                         from: From::Voice,
                         quiet: if calls { Quiet::Calls } else { Quiet::Along },
+                        wait: if named { Wait::No } else { Wait::Talk },
                         ..Item::default()
                     };
                     self.words(now, item, named || same);
@@ -124,12 +132,14 @@ impl Turn {
             Event::Text { id } => self.fresh.push(Item {
                 id,
                 from: From::Chat,
+                wait: Wait::Chat,
                 ..Item::default()
             }),
             Event::Paid { id, names } => self.fresh.push(Item {
                 id,
                 quiet: Quiet::Calls,
                 from: From::Chat,
+                wait: Wait::Chat,
                 paid: Some(names),
                 ..Item::default()
             }),
@@ -216,7 +226,7 @@ impl Turn {
             self.failed = false;
             self.close(round, false);
         }
-        self.think();
+        self.think(now);
     }
 
     fn settle(&mut self, id: u64, outcome: Outcome) {
@@ -225,7 +235,7 @@ impl Turn {
 
     // ---- 规则 1：开始想 ----
 
-    fn think(&mut self) {
+    fn think(&mut self, now: u64) {
         // 太多的留最新的，付费的一定留。
         while self.fresh.len() > ITEMS_MAX
             && let Some(at) = self.fresh.iter().position(|item| item.paid.is_none())
@@ -233,15 +243,10 @@ impl Turn {
             let item = self.fresh.remove(at);
             self.settle(item.id, Outcome::Dropped);
         }
-        let quiet = self.quiet.is_some();
-        let wanted = |item: &Item| !quiet || item.quiet == Quiet::Calls;
-        if self.round.is_some()
-            || !self.voices.is_empty()
-            || self.retry.is_some()
-            || !self.fresh.iter().any(wanted)
-        {
+        if self.ready_at().is_none_or(|at| at > now) {
             return;
         }
+        let quiet = self.quiet.is_some();
         let mut items = Vec::new();
         for item in std::mem::take(&mut self.fresh) {
             if (quiet && item.quiet == Quiet::Held) || items.len() == ITEMS_MAX {
@@ -286,7 +291,13 @@ impl Turn {
 
     /// 规则 2：手上想的作废，要回的仍然算新的。
     fn void(&mut self) {
-        let items = self.interrupt().unwrap_or_default().unsaid();
+        let mut items = self.interrupt().unwrap_or_default().unsaid();
+        // 规则 1：叫了它又接着说的，重来以前也等一等，不每停一下就重来一次。
+        for item in items.iter_mut().filter(|item| item.from == From::Voice) {
+            if item.wait == Wait::No {
+                item.wait = Wait::Chat;
+            }
+        }
         self.give_back(items);
     }
 

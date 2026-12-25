@@ -45,6 +45,8 @@ pub const DEFAULT_WAKE_WORDS: [&str; 1] = ["你好你好"];
 pub const PREFIX: &str = "voice-assistant";
 /// 语音会话用的对话模型（施工 LV-65）；读它的是宿主（[`crate::host::service`]）。
 pub const MODEL: &str = "voice-assistant.model";
+/// 设置「直播时等多久再接话」的键（施工 LV-92）。
+pub const WAIT: &str = "voice-assistant.reply_wait";
 /// 场所编号：主人私聊，原来的语音会话原样接着用（施工 LV-55）。
 pub const VENUE: &str = "voice:local";
 /// 主人在这个平台上的身份，同清单 `[connection] owner`。
@@ -312,6 +314,9 @@ impl Service {
     pub fn configured(self: &Arc<Service>, changed: &Map<String, Value>, core: &Core) {
         if changed.contains_key(MODEL) {
             self.host.model_changed();
+        }
+        if changed.contains_key(WAIT) {
+            self.host.wait_changed(core);
         }
         self.reload(core);
     }

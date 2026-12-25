@@ -1,8 +1,10 @@
 //! 每一步都要成立的几条，只照宿主看见的事另外记一份账来对，不看状态机里面。
 
+mod after;
+
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{AGAIN_MAX, Action, Event, ITEMS_MAX, NEARLY_MS, Outcome, QUIET_MS, RETRY_MS, Step};
+use crate::{AGAIN_MAX, Action, Event, ITEMS_MAX, Outcome, QUIET_MS, RETRY_MS, Step};
 
 use super::note::{Is, Round, Voice};
 
@@ -32,12 +34,22 @@ pub(super) struct Checks {
     spared: Option<u64>,
     quiet: Option<u64>,
     retry: u64,
+    /// 安静多久以后一定在想了（规则 1，两样里长的），和最近一次人声什么时候停下的。
+    patience: u64,
+    hushed: u64,
     /// 正在念的这一句什么时候念完（报过的）。
     pub(super) ends: Option<u64>,
     counts: BTreeMap<&'static str, u64>,
 }
 
 impl Checks {
+    pub(super) fn patient(patience: u64) -> Checks {
+        Checks {
+            patience,
+            ..Checks::default()
+        }
+    }
+
     fn count(&mut self, what: &'static str) {
         *self.counts.entry(what).or_default() += 1;
     }
@@ -95,6 +107,8 @@ impl Checks {
         if self.stops {
             let last = self.rounds.values_mut().max_by_key(|one| one.order);
             if let Some(one) = last {
+                // 还在等安静就让它停的，要重新想的也不算了。
+                one.is.remove(&Is::Behind);
                 one.is.insert(Is::Shut);
             }
         }
@@ -108,6 +122,7 @@ impl Checks {
                 self.voices.insert(*voice, new);
             }
             Event::Hush { voice } => {
+                self.hushed = now;
                 self.voice(*voice, |one| one.ended = Some(now));
             }
             Event::Unheard { voice } => self.voice(*voice, |one| one.known = true),
@@ -454,44 +469,5 @@ impl Checks {
         let times = self.said.entry((round, line)).or_default();
         *times += 1;
         assert!(*times <= 2, "一句最多念两遍");
-    }
-
-    pub(super) fn after(&mut self, now: u64, playing: Option<(u64, u64)>, idle: bool) {
-        // 有人声就没有在念，除非人声开始的时候剩不到半秒。
-        let speaking = self.voices.values().filter(|one| one.ended.is_none());
-        if let (Some(since), Some(_)) = (speaking.map(|one| one.since).min(), playing) {
-            let nearly = self.ends.is_some_and(|ends| ends < since + NEARLY_MS);
-            assert!(nearly, "有人声的时候还在念");
-        }
-        // 写好了、安静着，不是在念就是重新想了：一直有人说话，次数用完也一定开得了口。
-        let last = self.rounds.values().max_by_key(|one| one.order);
-        let open = |one: &Round| one.items.iter().any(|id| self.is_open(*id));
-        let ready = |one: &&Round| one.is_ready() && open(one) && !self.hearing(now);
-        assert!(!last.as_ref().is_some_and(ready), "写好了，不念也不想");
-        // 安静下来，有新的内容就一定在想了；安静期里只看叫它的。
-        if idle && !self.hearing(now) && now >= self.retry {
-            let quiet = self.quiet.is_some();
-            let stuck = |(id, outcome): (&u64, &Option<Outcome>)| {
-                outcome.is_none() && (!quiet || self.calls.contains(id))
-            };
-            assert!(!self.outcomes.iter().any(stuck), "卡住了");
-        }
-        // 手上没有了：最后一轮已经收尾，之后听到的话和它无关。
-        let last = self.rounds.values_mut().max_by_key(|one| one.order);
-        if let Some(one) = last.filter(|_| idle) {
-            one.is.insert(Is::Shut);
-        }
-        // 账只留用得着的，走几十万步也快。
-        self.outcomes.retain(|_, outcome| outcome.is_none());
-        self.spoken.retain(|id| self.outcomes.contains_key(id));
-        self.anew.retain(|id, _| self.outcomes.contains_key(id));
-        let oldest = self.rounds.iter().min_by_key(|(_, one)| one.order);
-        if let (Some((&round, _)), true) = (oldest, self.rounds.len() > 8) {
-            self.rounds.remove(&round);
-        }
-    }
-
-    pub(super) fn finish(&self) {
-        assert!(self.outcomes.is_empty(), "{:?} 没有结局", self.outcomes);
     }
 }

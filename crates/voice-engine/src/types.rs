@@ -3,6 +3,7 @@
 use std::fmt;
 
 use voice_hear::{Confidence, RATE, Who};
+use voice_turn::Patience;
 
 /// 认不出是谁的说话人写成这个记号。登记的人用名字，自动归出来的人用 `#编号`。
 pub const UNKNOWN: &str = "?";
@@ -314,6 +315,8 @@ pub enum Msg {
     },
     /// 一条回答只念头一段（施工 LV-81，场景里）：之后开始的轮照它。
     Brief(bool),
+    /// 开始想以前要安静多久（施工 LV-92，场景里）：换成这一份。
+    Patience(Patience),
     /// 念之前的禁词（施工 LV-14）：换成这一份词表，空的就是不过滤。
     Banned(Vec<String>),
     /// 文字参与者来了一条（施工 LV-9）。

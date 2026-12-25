@@ -1,10 +1,36 @@
-//! 规则 7 到 9：一轮怎么收尾、出错、外面开的一轮。
+//! 规则 1 的等多久；规则 7 到 9：一轮怎么收尾、出错、外面开的一轮。
 
 use super::Turn;
-use crate::round::{From, Item, Round, State, Told};
-use crate::{AGAIN_MAX, Action, Outcome, RETRY_MS};
+use crate::round::{From, Item, Quiet, Round, State, Told, Wait};
+use crate::{AGAIN_MAX, Action, Outcome, Patience, RETRY_MS};
 
 impl Turn {
+    /// 换成等这么久（规则 1）：还没开始想的也照新的。
+    pub fn patience(&mut self, patience: Patience) {
+        self.patience = patience;
+    }
+
+    /// 规则 1：别的都齐了，安静到什么时候就开始想；还差别的没有。
+    pub(super) fn ready_at(&self) -> Option<u64> {
+        if self.round.is_some() || !self.voices.is_empty() || self.retry.is_some() {
+            return None;
+        }
+        let quiet = self.quiet.is_some();
+        let wanted = |item: &&Item| !quiet || item.quiet == Quiet::Calls;
+        let waits = self
+            .fresh
+            .iter()
+            .filter(wanted)
+            .map(|item| match item.wait {
+                Wait::No => 0,
+                Wait::Chat => self.patience.chat_ms,
+                Wait::Talk => self.patience.talk_ms,
+            });
+        waits
+            .min()
+            .map(|wait| self.hushed.map_or(0, |at| at + wait))
+    }
+
     // ---- 规则 7：弹幕、付费的，念完过一整句、念出名字，才算回过 ----
 
     /// 这一轮要回的都该有结局了；弹幕、付费的另看念完过一整句没有，付费的再看念没念到名字。`stopped` 是让它停的。

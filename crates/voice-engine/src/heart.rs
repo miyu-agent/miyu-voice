@@ -201,6 +201,7 @@ impl Heart {
             Msg::Written(written) => self.written(written),
             Msg::Voice { round, text, clip } => self.voiced(round, text, clip),
             Msg::Brief(on) => self.brief = on,
+            Msg::Patience(patience) => self.turn.patience(patience),
             Msg::Banned(words) => {
                 self.banned = Banned::new(&words);
                 self.log.record(&Entry::Banned {

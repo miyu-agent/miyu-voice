@@ -11,12 +11,13 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 
-use miyu_ext::{Extension, Method, MethodError};
+use miyu_ext::{Core, Extension, Method, MethodError};
 use serde_json::{Value, json};
-use voice_engine::{Control, Written};
+use voice_engine::{Control, Patience, Written};
 
 use super::{Service, lock};
 use crate::host::desk::{SPOKEN, SceneRequest, Text, Work};
+use crate::host::settings::{Settings, TALK_MS};
 use crate::host::words::since::{Item, Kind};
 
 /// 总线上的三个方法（清单 `[export] methods`）。
@@ -37,6 +38,8 @@ pub const BANNED_WORD_MAX: usize = 64;
 pub const PLAIN_AFTER_MAX: u64 = 600_000;
 /// `speak_max_ms` 最大多少（总线约定，施工 LV-23）：10 分钟。
 pub const SPEAK_MAX_MAX: u64 = 600_000;
+/// 场景里有弹幕等着的，主播安静多久就开始想（毫秒，施工 LV-92）。
+const CHAT_MS: u64 = 1_000;
 /// 场所编号、身份最多多少字节（同核心的场所编号）。
 const ID_BYTES: usize = 128;
 
@@ -215,6 +218,7 @@ impl Service {
         // 切成了：引擎换会话（打断、以前的都不回了、关掉「对它说」，施工 LV-11）；禁词换成这一份，关场景的作废（施工 LV-14）。
         // 场景里一条回答只念头一段（施工 LV-81）：在换会话以前交，换了以后开的轮都照它。
         self.handle()?.brief(on);
+        self.handle()?.patience(self.patience(on));
         self.control(Control::Scene)?;
         self.plain_after
             .store(pace.unwrap_or_else(plain_after_default), Ordering::SeqCst);
@@ -232,6 +236,28 @@ impl Service {
             )
         } else {
             Ok(json!({}))
+        }
+    }
+
+    /// 开始想以前要安静多久（施工 LV-92）：场景里没叫它的话照设置，有弹幕的最多等 [`CHAT_MS`]；没有场景的不等。
+    fn patience(&self, on: bool) -> Patience {
+        if !on {
+            return Patience::default();
+        }
+        let talk_ms = lock(&self.settings).talk_ms.unwrap_or(TALK_MS);
+        Patience {
+            talk_ms,
+            chat_ms: talk_ms.min(CHAT_MS),
+        }
+    }
+
+    /// 改了设置「直播时等多久再接话」（施工 LV-92）：当场换上，正在直播的也照新的。
+    pub fn wait_changed(&self, core: &Core) {
+        let new = Settings::from_config_in(&core.config(), &self.options.prefix);
+        lock(&self.settings).talk_ms = new.talk_ms;
+        let on = lock(&self.shared.scene).is_some();
+        if let Ok(handle) = self.handle() {
+            handle.patience(self.patience(on));
         }
     }
 

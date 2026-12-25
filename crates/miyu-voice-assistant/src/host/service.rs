@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use miyu_ext::{Core, Extension, Method, MethodError, Reply, Tool};
 use serde_json::{Value, json};
-use voice_engine::{Control, Engine, EngineConfig, Handle, Parts};
+use voice_engine::{Control, Engine, EngineConfig, Handle, Parts, Patience};
 use voice_hear::sherpa::{Silero, Speaker as Voiceprint};
 use voice_hear::{Embedder, Hearer, Roster, Vad};
 
@@ -272,6 +272,7 @@ impl Service {
         let _ = self.shared.unban.set(Box::new(move || {
             unban.banned(Vec::new());
             unban.brief(false);
+            unban.patience(Patience::default());
             unban.control(Control::Scene);
         }));
         self.known.attach(Arc::new(handle.clone()) as Arc<dyn Ear>);

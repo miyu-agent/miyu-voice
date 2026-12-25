@@ -29,6 +29,18 @@ pub(crate) enum Quiet {
     Held,
 }
 
+/// 开始想以前等多久（规则 1，[`crate::Patience`]）。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wait {
+    /// 不等：叫了它的、外面开的。
+    #[default]
+    No,
+    /// 照 `chat_ms`。
+    Chat,
+    /// 照 `talk_ms`。
+    Talk,
+}
+
 /// 一条是哪里来的；付费的看 [`Item::paid`]。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum From {
@@ -49,6 +61,7 @@ pub(crate) struct Item {
     pub(crate) owner: bool,
     pub(crate) from: From,
     pub(crate) quiet: Quiet,
+    pub(crate) wait: Wait,
     /// 付费的，和要念到的名字。
     pub(crate) paid: Option<Vec<String>>,
     /// 没算回过，又来了几次。

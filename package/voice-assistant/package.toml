@@ -114,6 +114,18 @@ applies = "program_start"
 name = { en = "AI names", zh = "AI 的名字", ja = "AI の名前" }
 description = { en = "When listening all the time, saying one of these names means talking to the AI. If you leave it empty, the AI can only tell from what you say whether you are talking to it, and calling its name does not wake it in the 30 seconds after you tell it to stop.", zh = "一直在听时，有人说到这些名字，AI 知道是在叫它。不填写时，AI 只能根据内容判断是不是在叫它；让它停下之后的 30 秒内，叫名字也叫不醒它。", ja = "常に聞いているとき、この名前を言うと AI に話しかけたことになります。空欄の場合、AI は話の内容だけで自分への呼びかけかどうかを判断し、止めてから 30 秒間は名前で呼んでも反応しません。" }
 
+# 直播里主播一句话会停好几次（施工 LV-92）：每停一下就问一次模型的话，接着说又作废，一段话问几十次。
+[settings.reply_wait]
+type = "number"
+min = 0
+max = 30
+step = 0.5
+default = 4
+layers = ["system"]
+applies = "now"
+name = { en = "Wait before replying on a stream (seconds)", zh = "直播时等多久再接话（秒）", ja = "配信中に返事を待つ時間（秒）" }
+description = { en = "On a livestream, when you have not called the AI by name, it waits until you have been quiet this long before it thinks about replying. A shorter wait replies sooner and costs more. Calling its name does not wait, and chat messages wait at most 1 second.", zh = "直播时，没有叫 AI 的名字，要安静这么久，AI 才考虑接话。时间越短，接话越快，费用也越高。叫名字时不用等，有弹幕时最多等 1 秒。", ja = "配信中に名前を呼ばずに話したとき、この時間だけ静かになってから AI が返事を考えます。短いほど早く返事をしますが、費用も増えます。名前を呼んだときは待たず、コメントがあるときは最長 1 秒です。" }
+
 [settings.full_duplex]
 type = "bool"
 default = true

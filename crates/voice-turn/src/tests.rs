@@ -2,6 +2,7 @@
 
 mod anew;
 mod foreign;
+mod patience;
 mod random;
 mod rules;
 mod rules_later;

@@ -25,6 +25,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use voice_hear::{Embedder, Hearer, Vad};
+use voice_turn::Patience;
 
 use crate::types::samples_to_ms;
 use crate::{
@@ -171,6 +172,11 @@ impl Handle {
     /// 一条回答只念头一段（施工 LV-81，场景里）：之后开始的轮照它。
     pub fn brief(&self, on: bool) {
         self.shared.inbox.send(Msg::Brief(on));
+    }
+
+    /// 开始想以前要安静多久（施工 LV-92，场景里）：还没开始想的也照它。
+    pub fn patience(&self, patience: Patience) {
+        self.shared.inbox.send(Msg::Patience(patience));
     }
 
     /// 换一份念之前的禁词（施工 LV-14）：带了词表里的词的句子不念、不上字幕；空的就是不过滤。

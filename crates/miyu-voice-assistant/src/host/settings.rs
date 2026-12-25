@@ -7,6 +7,11 @@ use serde_json::{Map, Value};
 /// 配置键的前缀（同清单 `[package] prefix`）。
 pub const PREFIX: &str = "voice-assistant";
 
+/// 直播里没叫它的话，默认安静多久才问一次模型（毫秒，施工 LV-92）：项目主人 2026-12-26 定。
+pub const TALK_MS: u64 = 4_000;
+/// 最多多久（毫秒，同清单里的 `max`）。
+const TALK_MAX_MS: f64 = 30_000.0;
+
 /// 包的配置。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
@@ -16,6 +21,8 @@ pub struct Settings {
     pub persona: String,
     /// 会话用的预设，空的照核心的默认。
     pub preset: String,
+    /// 直播里没叫它的话，安静多久才问一次模型（毫秒，施工 LV-92）；没设的是 [`TALK_MS`]。
+    pub talk_ms: Option<u64>,
     /// 麦克风的设备名，空的用系统默认的。
     pub microphone: String,
     /// 以前的设置「主人的声音」（施工 LV-33 起清单里删掉了）：只在以前的 `people.json` 头一回读进来时照它标出主人。核心只把
@@ -59,10 +66,24 @@ impl Settings {
             names,
             persona: text("persona"),
             preset: text("preset"),
+            talk_ms: config
+                .get(&format!("{prefix}.reply_wait"))
+                .and_then(Value::as_f64)
+                .map(millis),
             microphone: text("microphone"),
             owner_voice: text("owner_voice"),
         }
     }
+}
+
+/// 配置里的秒换成毫秒。
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "夹在 0 到 TALK_MAX_MS 之间"
+)]
+fn millis(seconds: f64) -> u64 {
+    (seconds * 1_000.0).clamp(0.0, TALK_MAX_MS).round() as u64
 }
 
 #[cfg(test)]
