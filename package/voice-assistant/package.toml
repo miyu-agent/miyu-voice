@@ -120,7 +120,7 @@ type = "number"
 min = 0
 max = 30
 step = 0.5
-default = 4
+default = 3
 layers = ["system"]
 applies = "now"
 name = { en = "Wait before replying on a stream (seconds)", zh = "直播时等多久再接话（秒）", ja = "配信中に返事を待つ時間（秒）" }

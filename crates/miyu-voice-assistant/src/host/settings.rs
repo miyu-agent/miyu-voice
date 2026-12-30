@@ -7,8 +7,8 @@ use serde_json::{Map, Value};
 /// 配置键的前缀（同清单 `[package] prefix`）。
 pub const PREFIX: &str = "voice-assistant";
 
-/// 直播里没叫它的话，默认安静多久才问一次模型（毫秒，施工 LV-92）：项目主人 2026-12-26 定。
-pub const TALK_MS: u64 = 4_000;
+/// 直播里没叫它的话，默认安静多久才问一次模型（毫秒，施工 LV-92）：项目主人 2026-12-26 定 4 秒，2026-12-30 改成 3 秒。
+pub const TALK_MS: u64 = 3_000;
 /// 最多多久（毫秒，同清单里的 `max`）。
 const TALK_MAX_MS: f64 = 30_000.0;
 
